@@ -2,6 +2,11 @@
 
 엄빠 앱의 AI 레포.
 
+## Commands
+
+- 로컬 실행: `cp .env.example .env && uv run uvicorn app.main:app --reload`
+- 전체 검사 (CI와 동일): `./scripts/check.sh`
+
 ## Docs
 
 - `docs/plan/` — 제품 기획서. 기능·범위를 판단하기 전에 `docs/plan/README.md` 목차를 보고 필요한 파일만 읽는다 (기능 목록·V1 범위는 `03`, 화면 구성은 `08`). 기준 문서는 docx이고 md는 변환본이다. 에이전트는 기획서를 수정하지 않는다.
