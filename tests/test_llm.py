@@ -85,3 +85,15 @@ def test_client_errors_are_not_hidden_as_upstream_outage(monkeypatch: pytest.Mon
 
     with pytest.raises(anthropic.APIStatusError):
         llm.complete(SETTINGS, model="m", system="s", prompt="p")
+
+
+def test_output_schema_requests_structured_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _use(monkeypatch, SimpleNamespace(content=[]))
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+
+    llm.complete(SETTINGS, model="m", system="s", prompt="p", output_schema=schema)
+
+    assert fake.kwargs["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": schema},
+    }
