@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -12,12 +12,37 @@ class ChatTurn(CamelModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class ParentProfileItem(CamelModel):
+    """clone ProfileItem과 같은 모양에 server의 항목 id를 더한다."""
+
+    id: str = Field(min_length=1, max_length=100, description="server의 프로필 항목 id")
+    text: str = Field(min_length=1, max_length=500, description="부모가 승인한 항목 요약")
+    quotes: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        min_length=1,
+        max_length=5,
+        description="부모 답변 원문 인용. AI는 이것만 부모 말로 인용한다",
+    )
+
+
+ProfileItems = Annotated[list[ParentProfileItem], Field(default=[], max_length=20)]
+
+
+class ParentProfile(CamelModel):
+    label: Literal["엄마", "아빠"] = Field(description="답변에서 부를 부모 호칭")
+    lifestyle_tips: ProfileItems
+    advice: ProfileItems
+    expression_traits: ProfileItems
+
+
 class ChatRequest(CamelModel):
     message: str = Field(min_length=1, max_length=2000, description="이번 사용자 메시지")
     history: list[ChatTurn] = Field(
         default=[], max_length=20, description="최근 대화. 오래된 것부터. server가 고른다"
     )
     style: StyleId = Field(description="안내 스타일 (AI-02)")
+    parent_profile: ParentProfile | None = Field(
+        default=None, description="부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
+    )
 
 
 class ChatDelta(CamelModel):
@@ -27,11 +52,19 @@ class ChatDelta(CamelModel):
 
 
 class ChatSource(CamelModel):
+    origin: Literal["common"] = Field(description="공통 지식")
     id: str = Field(description="공통 지식 청크 id")
     title: str
     category: Category
     source_name: str
     source_url: str
+
+
+class ProfileSource(CamelModel):
+    origin: Literal["parentProfile"] = Field(description="승인된 부모 프로필")
+    id: str = Field(description="부모 프로필 항목 id")
+    label: Literal["엄마", "아빠"]
+    text: str = Field(description="항목 요약")
 
 
 class TaskCandidate(CamelModel):
@@ -48,5 +81,10 @@ class TaskCandidate(CamelModel):
 class ChatDone(CamelModel):
     """SSE `done` 이벤트. 스트림의 마지막 이벤트다."""
 
-    sources: list[ChatSource] = Field(description="답변 근거로 넘긴 공통 지식 청크")
+    sources: list[Annotated[ChatSource | ProfileSource, Field(discriminator="origin")]] = Field(
+        description=(
+            "답변 근거. 공통 지식은 검색해 넘긴 청크 전부, 부모 프로필은 답변이 쓴 것으로 "
+            "추출된 항목만"
+        )
+    )
     task_candidates: list[TaskCandidate] = Field(description="사용자가 작업으로 등록할 만한 일")

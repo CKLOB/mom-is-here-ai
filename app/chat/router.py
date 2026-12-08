@@ -68,8 +68,17 @@ def create_chat(
             output=service.TaskList,
         )
 
+    def extract_with_profile(system: str, prompt: str) -> service.ProfileTaskList | None:
+        return llm.complete_json(
+            settings,
+            model=settings.light_model,
+            system=system,
+            prompt=prompt,
+            output=service.ProfileTaskList,
+        )
+
     try:
-        for event in service.chat(body, retrieve, stream, extract):
+        for event in service.chat(body, retrieve, stream, extract, extract_with_profile):
             yield _event("delta" if isinstance(event, ChatDelta) else "done", event)
     except ProblemError as e:
         yield _event("error", Problem.of(e, request))
