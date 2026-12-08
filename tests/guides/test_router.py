@@ -81,6 +81,7 @@ def test_streams_delta_then_structured_done_in_camel_case(
                 "checklist": ["14일 안에 신고"],
                 "sources": [
                     {
+                        "origin": "common",
                         "id": HIT.id,
                         "title": "이사 준비",
                         "category": "주거",

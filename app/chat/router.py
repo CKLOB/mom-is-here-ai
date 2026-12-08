@@ -60,4 +60,14 @@ def create_chat(
             output=service.TaskList,
         )
 
-    yield from sse_events(service.chat(body, retrieve, stream, extract), ChatDelta, request)
+    def extract_with_profile(system: str, prompt: str) -> service.ProfileTaskList | None:
+        return llm.complete_json(
+            settings,
+            model=settings.light_model,
+            system=system,
+            prompt=prompt,
+            output=service.ProfileTaskList,
+        )
+
+    events = service.chat(body, retrieve, stream, extract, extract_with_profile)
+    yield from sse_events(events, ChatDelta, request)

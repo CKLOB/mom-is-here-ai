@@ -1029,11 +1029,25 @@
         "properties": {
           "sources": {
             "items": {
-              "$ref": "#/components/schemas/ChatSource"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatSource"
+                },
+                {
+                  "$ref": "#/components/schemas/ProfileSource"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "origin",
+                "mapping": {
+                  "common": "#/components/schemas/ChatSource",
+                  "parentProfile": "#/components/schemas/ProfileSource"
+                }
+              }
             },
             "type": "array",
             "title": "Sources",
-            "description": "답변 근거로 넘긴 공통 지식 청크"
+            "description": "답변 근거. 공통 지식은 검색해 넘긴 청크 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만"
           },
           "taskCandidates": {
             "items": {
@@ -1081,6 +1095,17 @@
             ],
             "title": "Style",
             "description": "안내 스타일 (AI-02)"
+          },
+          "parentProfile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParentProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
           }
         },
         "type": "object",
@@ -1092,6 +1117,12 @@
       },
       "ChatSource": {
         "properties": {
+          "origin": {
+            "type": "string",
+            "const": "common",
+            "title": "Origin",
+            "description": "공통 지식"
+          },
           "id": {
             "type": "string",
             "title": "Id",
@@ -1123,6 +1154,7 @@
         },
         "type": "object",
         "required": [
+          "origin",
           "id",
           "title",
           "category",
@@ -1846,6 +1878,89 @@
         ],
         "title": "NagSituation"
       },
+      "ParentProfile": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "enum": [
+              "엄마",
+              "아빠"
+            ],
+            "title": "Label",
+            "description": "답변에서 부를 부모 호칭"
+          },
+          "lifestyleTips": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Lifestyletips",
+            "default": []
+          },
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Advice",
+            "default": []
+          },
+          "expressionTraits": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Expressiontraits",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "ParentProfile"
+      },
+      "ParentProfileItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Id",
+            "description": "server의 프로필 항목 id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "description": "부모가 승인한 항목 요약"
+          },
+          "quotes": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Quotes",
+            "description": "부모 답변 원문 인용. AI는 이것만 부모 말로 인용한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "quotes"
+        ],
+        "title": "ParentProfileItem",
+        "description": "clone ProfileItem과 같은 모양에 server의 항목 id를 더한다."
+      },
       "PatternRequest": {
         "properties": {
           "tasks": {
@@ -2036,6 +2151,42 @@
           "quotes"
         ],
         "title": "ProfileItem"
+      },
+      "ProfileSource": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "parentProfile",
+            "title": "Origin",
+            "description": "승인된 부모 프로필"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "부모 프로필 항목 id"
+          },
+          "label": {
+            "type": "string",
+            "enum": [
+              "엄마",
+              "아빠"
+            ],
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "항목 요약"
+          }
+        },
+        "type": "object",
+        "required": [
+          "origin",
+          "id",
+          "label",
+          "text"
+        ],
+        "title": "ProfileSource"
       },
       "Recipe": {
         "properties": {
