@@ -2304,7 +2304,7 @@
               "address"
             ],
             "title": "Type",
-            "description": "rrn: 주민등록번호, phone: 전화번호, email: 이메일, account: 계좌번호, address: 번지·동호수 주소"
+            "description": "rrn: 주민등록번호, phone: 전화번호, email: 이메일, account: 계좌번호, address: 번지·동호수·도로명 주소"
           },
           "field": {
             "type": "string",

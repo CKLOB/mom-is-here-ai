@@ -17,7 +17,7 @@ class TipReviewRequest(CamelModel):
 class PiiFinding(CamelModel):
     type: PiiType = Field(
         description="rrn: 주민등록번호, phone: 전화번호, email: 이메일, "
-        "account: 계좌번호, address: 번지·동호수 주소"
+        "account: 계좌번호, address: 번지·동호수·도로명 주소"
     )
     field: Literal["title", "body"] = Field(description="발견한 필드")
     start: int = Field(description="필드 원문에서 시작 위치 (유니코드 코드 포인트 기준, 포함)")

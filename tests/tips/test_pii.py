@@ -55,6 +55,10 @@ def test_finds_resident_registration_numbers(text: str, found: str) -> None:
         ("상도리 7번지에서", "상도리 7번지"),
         ("우리 101동 1203호", "101동 1203호"),
         ("3동1004호", "3동1004호"),
+        ("서울 테헤란로 427", "테헤란로 427"),
+        ("세종대로 110에서 만나요", "세종대로 110"),
+        ("성미산로12길 3", "성미산로12길 3"),
+        ("중앙로 12-3, 2층", "중앙로 12-3"),
     ],
 )
 def test_finds_street_addresses(text: str, found: str) -> None:
@@ -93,6 +97,15 @@ def test_finds_account_numbers(text: str, found: str) -> None:
         "990101 이라는 숫자",
         "메일 주소는 @ 뒤에",
         "모델명 SKU-2026-1208",
+        "3번길 따라 5분",
+        "가로 30cm 세로 20cm",
+        "그대로 5분 두세요",
+        "앞으로 3일은 괜찮아요",
+        "찬물로 2번 헹궈요",
+        "세종대로 가는 길",
+        "골목길 2개 지나서",
+        "1,000원으로 3개",
+        "2026년 12월 8일",
     ],
 )
 def test_ignores_dates_prices_and_ordinary_numbers(text: str) -> None:
