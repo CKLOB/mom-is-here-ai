@@ -301,10 +301,99 @@
           }
         ]
       }
+    },
+    "/v1/shopping-lists": {
+      "post": {
+        "tags": [
+          "shopping-lists"
+        ],
+        "summary": "레시피와 보유 물품으로 부족한 장보기 목록 생성",
+        "operationId": "create_shopping_list_v1_shopping_lists_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShoppingListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShoppingListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "Amount": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "재료·물품 이름 (예: 양파)"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "수량. 없으면 양을 정하지 않은 것(예: 소금 약간)"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "단위. g·kg·mg, ml·L·cc, 개는 환산하고 그 밖의 단위는 같은 단위끼리만 더한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "Amount"
+      },
       "BriefingItem": {
         "properties": {
           "id": {
@@ -950,6 +1039,130 @@
           "quotes"
         ],
         "title": "ProfileItem"
+      },
+      "Recipe": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "레시피 이름"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ingredients"
+        ],
+        "title": "Recipe"
+      },
+      "ShoppingItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "레시피에 처음 나온 이름"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "더 사야 할 양. 레시피에 양이 없으면 null"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "g·kg·ml·L·개 또는 레시피의 단위 그대로. 없으면 null"
+          },
+          "recipes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recipes",
+            "description": "이 재료가 필요한 레시피 이름"
+          },
+          "unitConflict": {
+            "type": "boolean",
+            "title": "Unitconflict",
+            "description": "같은 재료가 서로 환산할 수 없는 단위로 나와 부족 여부를 확정하지 못함. 사용자 확인이 필요하다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "quantity",
+          "unit",
+          "recipes",
+          "unitConflict"
+        ],
+        "title": "ShoppingItem"
+      },
+      "ShoppingListRequest": {
+        "properties": {
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/Recipe"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Recipes"
+          },
+          "pantry": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Pantry",
+            "description": "사용자가 확인한 보유 물품. 수량이 없으면 충분히 있다고 본다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recipes"
+        ],
+        "title": "ShoppingListRequest"
+      },
+      "ShoppingListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ShoppingItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ShoppingListResponse"
       },
       "TaskHistory": {
         "properties": {
