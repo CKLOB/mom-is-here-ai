@@ -7,11 +7,11 @@ import psycopg
 
 from app.config import get_settings
 from app.knowledge.embedding import voyage_embedder
-from app.knowledge.schemas import KnowledgeHit, KnowledgeSearchRequest
+from app.knowledge.schemas import KnowledgeHit, KnowledgeSearchRequest, SearchHit
 from app.knowledge.service import search
 
 
-def hits(query: str, limit: int = 5) -> list[KnowledgeHit]:
+def hits(query: str, limit: int = 5) -> list[SearchHit]:
     settings = get_settings()
     req = KnowledgeSearchRequest(query=query, limit=limit)
     with psycopg.connect(settings.database_url.get_secret_value()) as conn:
@@ -19,4 +19,4 @@ def hits(query: str, limit: int = 5) -> list[KnowledgeHit]:
 
 
 def categories(query: str) -> list[str]:
-    return [h.category for h in hits(query)]
+    return [h.category for h in hits(query) if isinstance(h, KnowledgeHit)]
