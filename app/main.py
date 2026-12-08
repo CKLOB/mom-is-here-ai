@@ -8,6 +8,7 @@ from app.errors import add_problem_handlers
 from app.knowledge import router as knowledge
 from app.nags import router as nags
 from app.patterns import router as patterns
+from app.shopping import router as shopping
 
 app = FastAPI(title="mom-is-here-ai", version="0.1.0")
 add_problem_handlers(app)
@@ -18,3 +19,4 @@ app.include_router(knowledge.router, prefix="/v1")
 app.include_router(briefings.router, prefix="/v1")
 app.include_router(clone.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
+app.include_router(shopping.router, prefix="/v1")
