@@ -6,6 +6,8 @@
 
 - 로컬 실행: `cp .env.example .env && uv run uvicorn app.main:app --reload`
 - 전체 검사 (CI와 동일): `./scripts/check.sh`
+- 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
+- 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 분류를 순위대로 돌려주는 함수의 hit@k·MRR을 잰다.
 
 ## Docs
 
