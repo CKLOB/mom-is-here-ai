@@ -9,6 +9,10 @@
 - 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
 - 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 분류를 순위대로 돌려주는 함수의 hit@k·MRR을 잰다.
 
+## Conventions
+
+- API JSON 필드는 camelCase다. 요청·응답 모델은 `app/schemas.py`의 `CamelModel`을 상속한다.
+
 ## Docs
 
 - `docs/plan/` — 제품 기획서. 기능·범위를 판단하기 전에 `docs/plan/README.md` 목차를 보고 필요한 파일만 읽는다 (기능 목록·V1 범위는 `03`, 화면 구성은 `08`). 기준 문서는 docx이고 md는 변환본이다. 에이전트는 기획서를 수정하지 않는다.
