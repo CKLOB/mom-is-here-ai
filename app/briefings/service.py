@@ -224,7 +224,9 @@ def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
         lines.append("날씨: " + ", ".join(facts))
     lines.append("정한 항목:" + ("" if items else " 없음"))
     lines += [f"- [{_KIND_LABEL[i.kind]}] {i.title}: {i.reason}" for i in items]
-    return "<브리핑자료>\n" + "\n".join(lines) + "\n</브리핑자료>"
+    # 사용자 문자열이 태그를 닫고 지시를 끼워 넣지 못하게 꺾쇠를 바꾼다
+    body = "\n".join(lines).replace("<", "‹").replace(">", "›")
+    return f"<브리핑자료>\n{body}\n</브리핑자료>"
 
 
 def _usable(draft: BriefingDraft | None) -> BriefingDraft | None:
