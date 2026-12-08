@@ -1,10 +1,11 @@
 """LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any
 
 import anthropic
-from anthropic.types import OutputConfigParam
+import pydantic
 
 from app.config import Settings
 from app.errors import ProblemError
@@ -19,31 +20,15 @@ def _client(api_key: str | None) -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=api_key, timeout=_TIMEOUT_SECONDS, max_retries=_MAX_RETRIES)
 
 
-def complete(
-    settings: Settings,
-    *,
-    model: str,
-    system: str,
-    prompt: str,
-    max_tokens: int = 1024,
-    output_schema: dict[str, Any] | None = None,
-) -> str:
-    """한 번의 요청으로 텍스트 응답을 받는다. 텍스트 블록이 없으면 빈 문자열이다.
-
-    output_schema를 주면 구조화 출력(output_config.format)으로 그 스키마의 JSON 문자열을 받는다.
-    """
+def _key(settings: Settings) -> str | None:
     key = settings.anthropic_api_key
-    output_config: OutputConfigParam = {"effort": "low"}
-    if output_schema is not None:
-        output_config["format"] = {"type": "json_schema", "schema": output_schema}
+    return key.get_secret_value() if key else None
+
+
+@contextmanager
+def _upstream_errors() -> Iterator[None]:
     try:
-        response = _client(key.get_secret_value() if key else None).messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": prompt}],
-            output_config=output_config,
-        )
+        yield
     except anthropic.APITimeoutError as e:
         raise ProblemError(
             504, "UPSTREAM_TIMEOUT", "LLM 응답 시간이 초과되었습니다.", retryable=True
@@ -56,4 +41,47 @@ def complete(
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "LLM 제공자를 사용할 수 없습니다.", retryable=True
         ) from e
+
+
+def complete(
+    settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int = 1024
+) -> str:
+    """한 번의 요청으로 텍스트 응답을 받는다. 텍스트 블록이 없으면 빈 문자열이다."""
+    with _upstream_errors():
+        response = _client(_key(settings)).messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": "low"},
+        )
     return "".join(block.text for block in response.content if block.type == "text")
+
+
+def complete_json[T: pydantic.BaseModel](
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    prompt: str,
+    output: type[T],
+    max_tokens: int = 2048,
+    timeout: float = _TIMEOUT_SECONDS,
+) -> T | None:
+    """구조화 출력(output_config.format)으로 output 스키마에 맞는 응답을 받는다.
+
+    거절이나 max_tokens 잘림으로 스키마 응답이 없으면 None이다.
+    """
+    try:
+        with _upstream_errors():
+            response = _client(_key(settings)).messages.parse(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_format=output,
+                timeout=timeout,
+            )
+    except pydantic.ValidationError:
+        return None
+    return response.parsed_output

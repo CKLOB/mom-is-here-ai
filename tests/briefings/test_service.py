@@ -1,10 +1,10 @@
-import json
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from app.briefings.schemas import BriefingRequest
-from app.briefings.service import build_briefing, rule_items
+from app.briefings.service import BriefingDraft, build_briefing, rule_items
 from app.errors import ProblemError
 
 DAY = "2026-12-08"
@@ -25,13 +25,19 @@ def _ids(req: BriefingRequest) -> list[str]:
 
 
 class FakeLlm:
+    """dict는 SDK처럼 스키마로 검증해 돌려주고, 맞지 않거나 문자열이면 None(거절·잘림)이다."""
+
     def __init__(self, *outputs: Any) -> None:
-        self.outputs = [o if isinstance(o, str) else json.dumps(o) for o in outputs]
+        self.outputs = list(outputs)
         self.calls: list[tuple[str, str]] = []
 
-    def __call__(self, system: str, prompt: str) -> str:
+    def __call__(self, system: str, prompt: str) -> BriefingDraft | None:
         self.calls.append((system, prompt))
-        return self.outputs.pop(0)
+        out = self.outputs.pop(0)
+        try:
+            return BriefingDraft.model_validate(out)
+        except ValidationError:
+            return None
 
 
 def _out(summary: str = "오늘 할 일을 정리했어요.", *suggestions: dict[str, str]) -> dict[str, Any]:
@@ -229,10 +235,10 @@ def test_ai_suggestions_are_capped_at_three() -> None:
     [
         _out("그것도 못 챙겨? 한심하다."),
         _out("요약", {"kind": "outing", "title": "정신 좀 차려", "reason": "r"}),
-        "not json",
+        "refused",
         _out(""),
     ],
-    ids=["forbidden-summary", "forbidden-suggestion", "invalid-json", "empty-summary"],
+    ids=["forbidden-summary", "forbidden-suggestion", "no-schema-output", "empty-summary"],
 )
 def test_regenerates_once_when_output_is_unusable(first: Any) -> None:
     llm = FakeLlm(first, _out("오늘은 세탁만 하면 돼요."))

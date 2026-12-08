@@ -8,9 +8,9 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from app.briefings.schemas import (
     BriefingItem,
@@ -24,8 +24,8 @@ from app.style import find_forbidden_expressions, style_prompt
 
 logger = logging.getLogger(__name__)
 
-# (system, prompt) -> 모델 출력
-Llm = Callable[[str, str], str]
+# (system, prompt) -> 구조화 출력. 거절·잘림·스키마 불일치면 None
+Llm = Callable[[str, str], "BriefingDraft | None"]
 
 # ponytail: 고정 임계값. 지역·계절별로 달라야 하면 요청 파라미터로 올린다.
 _RAIN_CHANCE = 60
@@ -36,29 +36,6 @@ _TEMP_SWING = 10
 _MAX_SUGGESTIONS = 3
 # 금지 표현이나 형식 오류가 나오면 한 번만 다시 만든다
 _ATTEMPTS = 2
-
-# 구조화 출력 스키마 (output_config.format). 길이 제한은 API가 지원하지 않아 _Draft에서 검사한다.
-OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "summary": {"type": "string"},
-        "suggestions": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["supplies", "outing"]},
-                    "title": {"type": "string"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["kind", "title", "reason"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["summary", "suggestions"],
-    "additionalProperties": False,
-}
 
 _TASK = (
     "너는 생활 앱 '엄빠'의 하루 브리핑을 쓴다. JSON으로만 답한다. "
@@ -78,15 +55,17 @@ _KIND_LABEL = {
 _CONDITION_LABEL = {"clear": "맑음", "cloudy": "흐림", "rain": "비", "snow": "눈"}
 
 
-class _Suggestion(BaseModel):
+class Suggestion(BaseModel):
     kind: Literal["supplies", "outing"]
     title: str = Field(min_length=1, max_length=40)
     reason: str = Field(min_length=1, max_length=100)
 
 
-class _Draft(BaseModel):
+class BriefingDraft(BaseModel):
+    """LLM 구조화 출력. 길이 제한은 API가 지원하지 않아 SDK가 받은 뒤 검사한다."""
+
     summary: str = Field(min_length=1, max_length=200)
-    suggestions: list[_Suggestion]
+    suggestions: list[Suggestion]
 
 
 def _key(text: str) -> str:
@@ -248,10 +227,8 @@ def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
     return "<브리핑자료>\n" + "\n".join(lines) + "\n</브리핑자료>"
 
 
-def _draft(raw: str) -> _Draft | None:
-    try:
-        draft = _Draft.model_validate_json(raw)
-    except ValidationError:
+def _usable(draft: BriefingDraft | None) -> BriefingDraft | None:
+    if draft is None:
         logger.warning("브리핑 출력이 스키마와 맞지 않아 다시 생성한다")
         return None
     texts = [draft.summary] + [f"{s.title} {s.reason}" for s in draft.suggestions]
@@ -267,7 +244,7 @@ def build_briefing(req: BriefingRequest, llm: Llm) -> BriefingResponse:
     prompt = _prompt(req, items)
 
     for _ in range(_ATTEMPTS):
-        draft = _draft(llm(system, prompt))
+        draft = _usable(llm(system, prompt))
         if draft:
             break
     else:

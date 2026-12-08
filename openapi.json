@@ -209,6 +209,98 @@
           }
         ]
       }
+    },
+    "/v1/clone/interview/next": {
+      "post": {
+        "tags": [
+          "clone"
+        ],
+        "summary": "부모 인터뷰 다음 질문 생성",
+        "operationId": "interview_next_v1_clone_interview_next_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InterviewNextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewNextResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/clone/profile-draft": {
+      "post": {
+        "tags": [
+          "clone"
+        ],
+        "summary": "인터뷰 기록으로 부모 프로필 초안 생성",
+        "operationId": "profile_draft_v1_clone_profile_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -433,6 +525,88 @@
           "status"
         ],
         "title": "HealthResponse"
+      },
+      "InterviewNextRequest": {
+        "properties": {
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewTurn"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Turns",
+            "description": "지금까지의 인터뷰 기록 (시간순)"
+          }
+        },
+        "type": "object",
+        "title": "InterviewNextRequest"
+      },
+      "InterviewNextResponse": {
+        "properties": {
+          "finished": {
+            "type": "boolean",
+            "title": "Finished",
+            "description": "세 주제를 충분히 다뤄 인터뷰를 마쳐도 되면 true"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question",
+            "description": "부모에게 할 다음 질문. 끝났으면 null"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lifestyle",
+                  "advice",
+                  "expression"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "질문 주제: 생활 방식, 조언, 표현. 끝났으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "finished"
+        ],
+        "title": "InterviewNextResponse"
+      },
+      "InterviewTurn": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "description": "AI가 부모에게 한 질문"
+          },
+          "answer": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Answer",
+            "description": "부모의 답변 원문"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "title": "InterviewTurn"
       },
       "KnowledgeHit": {
         "properties": {
@@ -699,6 +873,83 @@
           "taskType"
         ],
         "title": "PendingTask"
+      },
+      "ProfileDraft": {
+        "properties": {
+          "lifestyleTips": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            },
+            "type": "array",
+            "title": "Lifestyletips",
+            "description": "생활 방식·생활 팁"
+          },
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            },
+            "type": "array",
+            "title": "Advice",
+            "description": "자주 하는 조언"
+          },
+          "expressionTraits": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            },
+            "type": "array",
+            "title": "Expressiontraits",
+            "description": "말투·표현 특징"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lifestyleTips",
+          "advice",
+          "expressionTraits"
+        ],
+        "title": "ProfileDraft"
+      },
+      "ProfileDraftRequest": {
+        "properties": {
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewTurn"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Turns",
+            "description": "전체 인터뷰 기록 (시간순)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "turns"
+        ],
+        "title": "ProfileDraftRequest"
+      },
+      "ProfileItem": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "부모가 검토할 항목 요약"
+          },
+          "quotes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Quotes",
+            "description": "근거가 된 부모 답변 원문 인용. 1개 이상"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "quotes"
+        ],
+        "title": "ProfileItem"
       },
       "TaskHistory": {
         "properties": {

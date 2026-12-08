@@ -1,4 +1,3 @@
-import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -7,12 +6,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app import llm
+from app.briefings.service import BriefingDraft
 from app.config import Settings, get_settings
 from app.main import app
 
 AUTH = {"Authorization": "Bearer token"}
 BODY = {"date": "2026-12-08", "style": "gentle", "weather": {"condition": "rain"}}
-OUT = json.dumps({"summary": "비가 와요. 우산 챙겨요.", "suggestions": []})
+OUT = BriefingDraft(summary="비가 와요. 우산 챙겨요.", suggestions=[])
 
 
 @pytest.fixture
@@ -27,11 +27,11 @@ def test_returns_briefing_with_light_model_and_structured_output(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    def fake(settings: Settings, **kwargs: Any) -> str:
+    def fake(settings: Settings, **kwargs: Any) -> BriefingDraft:
         seen.update(kwargs)
         return OUT
 
-    monkeypatch.setattr(llm, "complete", fake)
+    monkeypatch.setattr(llm, "complete_json", fake)
 
     res = client.post("/v1/briefings", json=BODY, headers=AUTH)
 
@@ -47,14 +47,14 @@ def test_returns_briefing_with_light_model_and_structured_output(
         "source": "rule",
     }
     assert seen["model"] == "claude-haiku-5-5"
-    assert seen["output_schema"]["required"] == ["summary", "suggestions"]
+    assert seen["output"] is BriefingDraft
 
 
 def test_blocked_content_is_problem_json(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    blocked = json.dumps({"summary": "한심하다", "suggestions": []})
-    monkeypatch.setattr(llm, "complete", lambda settings, **kwargs: blocked)
+    blocked = BriefingDraft(summary="한심하다", suggestions=[])
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kwargs: blocked)
 
     res = client.post("/v1/briefings", json=BODY, headers=AUTH)
 

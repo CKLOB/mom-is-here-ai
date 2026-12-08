@@ -4,7 +4,7 @@ from typing import Any
 import anthropic
 import httpx2
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from app import llm
 from app.config import Settings
@@ -32,6 +32,8 @@ class FakeClient:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+    parse = create
 
 
 def _use(monkeypatch: pytest.MonkeyPatch, result: Any) -> FakeClient:
@@ -87,13 +89,39 @@ def test_client_errors_are_not_hidden_as_upstream_outage(monkeypatch: pytest.Mon
         llm.complete(SETTINGS, model="m", system="s", prompt="p")
 
 
-def test_output_schema_requests_structured_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = _use(monkeypatch, SimpleNamespace(content=[]))
-    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+class Answer(BaseModel):
+    text: str
 
-    llm.complete(SETTINGS, model="m", system="s", prompt="p", output_schema=schema)
 
-    assert fake.kwargs["output_config"] == {
-        "effort": "low",
-        "format": {"type": "json_schema", "schema": schema},
-    }
+def test_complete_json_requests_schema_and_returns_parsed_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _use(monkeypatch, SimpleNamespace(parsed_output=Answer(text="네")))
+
+    out = llm.complete_json(SETTINGS, model="m", system="sys", prompt="p", output=Answer)
+
+    assert out == Answer(text="네")
+    assert fake.kwargs["output_format"] is Answer
+    assert fake.kwargs["system"] == "sys"
+    assert fake.kwargs["messages"] == [{"role": "user", "content": "p"}]
+
+
+def test_complete_json_maps_upstream_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use(monkeypatch, anthropic.APITimeoutError(request=_REQ))
+
+    with pytest.raises(ProblemError) as exc:
+        llm.complete_json(SETTINGS, model="m", system="s", prompt="p", output=Answer)
+
+    assert exc.value.code == "UPSTREAM_TIMEOUT"
+
+
+def test_complete_json_returns_none_when_output_does_not_match_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 거절·max_tokens 잘림이면 SDK가 스키마 검증 오류를 던진다
+    try:
+        Answer.model_validate_json('{"text": "잘')
+    except ValidationError as e:
+        _use(monkeypatch, e)
+
+    assert llm.complete_json(SETTINGS, model="m", system="s", prompt="p", output=Answer) is None
