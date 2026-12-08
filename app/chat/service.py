@@ -2,7 +2,7 @@
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 
 from anthropic.types import MessageParam
 
@@ -72,7 +72,8 @@ _IMPERSONATION = re.compile(
 )
 
 
-def _blocked(text: str) -> bool:
+def blocked(text: str) -> bool:
+    """금지 표현이나 사용자의 실제 부모 사칭이 있으면 True."""
     return bool(find_forbidden_expressions(text) or _IMPERSONATION.search(text))
 
 
@@ -109,7 +110,29 @@ def _task_candidates(question: str, answer: str, extract: ExtractTasks) -> list[
     if out is None:
         logger.warning("작업 후보 구조화 출력이 없어 비운다")
         return []
-    return [t for t in out.tasks if t.title.strip() and not _blocked(t.title)]
+    return [t for t in out.tasks if t.title.strip() and not blocked(t.title)]
+
+
+def sources(hits: list[KnowledgeHit]) -> list[ChatSource]:
+    return [ChatSource.model_validate(h, from_attributes=True) for h in hits]
+
+
+def guarded_deltas(chunks: Iterator[str]) -> Generator[ChatDelta, None, str]:
+    """조각을 ChatDelta로 내보내고 이어 붙인 전체 텍스트를 돌려준다.
+
+    지금까지의 텍스트가 금지 표현·부모 사칭에 걸리면 그 조각을 내보내지 않고 CONTENT_BLOCKED를
+    던진다. 이미 받은 조각은 server가 버린다. 스트림 도중이라 다시 생성하지 않는다.
+    """
+    text = ""
+    for chunk in chunks:
+        if blocked(text + chunk):
+            logger.warning("스트림 답변이 가드에 걸려 멈춘다")
+            raise ProblemError(
+                422, "CONTENT_BLOCKED", "안전한 답변을 만들지 못했습니다.", retryable=False
+            )
+        text += chunk
+        yield ChatDelta(text=chunk)
+    return text
 
 
 def chat(
@@ -117,28 +140,10 @@ def chat(
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거와 작업 후보를 담은 ChatDone으로 끝난다.
 
-    금지 표현이 나오면 그 조각을 내보내지 않고 CONTENT_BLOCKED를 던진다. 이미 받은 조각은
-    server가 버린다. 스트림 도중이라 다시 생성하지 않는다.
+    금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas).
     """
     # ponytail: 점수 하한 없이 상위 5개를 모두 근거로 넘긴다. 엉뚱한 근거가 섞이면 하한을 둔다
     hits = retrieve(req.message)
-    answer = ""
-    for chunk in stream(_system(req, hits), _messages(req)):
-        if _blocked(answer + chunk):
-            logger.warning("대화 답변이 가드에 걸려 스트림을 멈춘다")
-            raise ProblemError(
-                422, "CONTENT_BLOCKED", "안전한 답변을 만들지 못했습니다.", retryable=False
-            )
-        answer += chunk
-        yield ChatDelta(text=chunk)
-    sources = [
-        ChatSource(
-            id=h.id,
-            title=h.title,
-            category=h.category,
-            source_name=h.source_name,
-            source_url=h.source_url,
-        )
-        for h in hits
-    ]
-    yield ChatDone(sources=sources, task_candidates=_task_candidates(req.message, answer, extract))
+    answer = yield from guarded_deltas(stream(_system(req, hits), _messages(req)))
+    tasks = _task_candidates(req.message, answer, extract)
+    yield ChatDone(sources=sources(hits), task_candidates=tasks)
