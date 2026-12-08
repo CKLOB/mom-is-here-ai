@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "엄빠 앱 AI 서비스"
 requires-python = ">=3.13"
 dependencies = [
+    "anthropic>=2.18.0",
     "fastapi>=0.165.2",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
