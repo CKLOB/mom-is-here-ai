@@ -1,0 +1,162 @@
+import json
+from collections.abc import Iterator
+from datetime import date
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from app import llm
+from app.chat.router import get_retriever
+from app.config import Settings, get_settings
+from app.errors import ProblemError
+from app.knowledge.schemas import KnowledgeHit
+from app.main import app
+
+AUTH = {"Authorization": "Bearer token", "X-Request-Id": "req-1"}
+BODY = {"message": "수건 냄새 어떡해?", "history": [], "style": "gentle"}
+HIT = KnowledgeHit(
+    id="laundry-care-label.md#1",
+    title="수건 관리",
+    category="세탁",
+    content="수건은 완전히 말린다.",
+    source_name="출처",
+    source_url="https://example.com/towel",
+    checked_at=date(2026, 12, 1),
+    score=0.7,
+)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    app.dependency_overrides[get_settings] = lambda: Settings(service_token=SecretStr("token"))
+    app.dependency_overrides[get_retriever] = lambda: lambda query: [HIT]
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def events(text: str) -> list[tuple[str, Any]]:
+    out = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        out.append((fields["event"], json.loads(fields["data"])))
+    return out
+
+
+def fake_stream(*chunks: Any, seen: dict[str, Any] | None = None) -> Any:
+    def stream(settings: Settings, **kwargs: Any) -> Iterator[str]:
+        if seen is not None:
+            seen.update(kwargs)
+        for c in chunks:
+            if isinstance(c, Exception):
+                raise c
+            yield c
+
+    return stream
+
+
+def test_streams_delta_and_done_events_in_camel_case(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(llm, "stream", fake_stream("완전히 ", "말려요.", seen=seen))
+    monkeypatch.setattr(
+        llm, "complete", lambda settings, **kw: '[{"title": "수건 삶기", "dueHint": "오늘"}]'
+    )
+
+    res = client.post("/v1/chat", json=BODY, headers=AUTH)
+
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert events(res.text) == [
+        ("delta", {"text": "완전히 "}),
+        ("delta", {"text": "말려요."}),
+        (
+            "done",
+            {
+                "sources": [
+                    {
+                        "id": HIT.id,
+                        "title": "수건 관리",
+                        "category": "세탁",
+                        "sourceName": "출처",
+                        "sourceUrl": "https://example.com/towel",
+                    }
+                ],
+                "taskCandidates": [{"title": "수건 삶기", "dueHint": "오늘"}],
+            },
+        ),
+    ]
+    assert seen["model"] == "claude-sonnet-5-5"
+
+
+@pytest.mark.parametrize(
+    ("chunks", "status", "code", "retryable"),
+    [
+        (["괜찮아요. ", "한심하네"], 422, "CONTENT_BLOCKED", False),
+        (
+            ["앞부분", ProblemError(504, "UPSTREAM_TIMEOUT", "x", retryable=True)],
+            504,
+            "UPSTREAM_TIMEOUT",
+            True,
+        ),
+        (["앞부분", RuntimeError("bug")], 500, "INTERNAL_ERROR", False),
+    ],
+    ids=["blocked", "upstream-timeout", "unexpected"],
+)
+def test_failure_mid_stream_is_problem_error_event_then_close(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    chunks: list[Any],
+    status: int,
+    code: str,
+    retryable: bool,
+) -> None:
+    monkeypatch.setattr(llm, "stream", fake_stream(*chunks))
+    monkeypatch.setattr(llm, "complete", lambda settings, **kw: "[]")
+
+    res = client.post("/v1/chat", json=BODY, headers=AUTH)
+
+    got = events(res.text)
+    assert got[0][0] == "delta"
+    name, problem = got[-1]
+    assert name == "error"
+    assert (problem["status"], problem["code"], problem["retryable"]) == (status, code, retryable)
+    assert problem["requestId"] == "req-1" and problem["type"] == "about:blank"
+    assert "done" not in [n for n, _ in got]
+
+
+def test_retrieval_outage_is_error_event(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(query: str) -> list[KnowledgeHit]:
+        raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+
+    app.dependency_overrides[get_retriever] = lambda: down
+
+    res = client.post("/v1/chat", json=BODY, headers=AUTH)
+
+    [(name, problem)] = events(res.text)
+    assert (name, problem["code"], problem["retryable"]) == ("error", "UPSTREAM_UNAVAILABLE", True)
+
+
+def test_requires_service_token(client: TestClient) -> None:
+    assert client.post("/v1/chat", json=BODY).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"style": "angry"},
+        {"message": ""},
+        {"history": [{"role": "system", "content": "x"}]},
+        {"history": [{"role": "user", "content": ""}]},
+    ],
+    ids=["unknown-style", "empty-message", "unknown-role", "empty-turn"],
+)
+def test_rejects_invalid_input_as_problem_json(client: TestClient, patch: dict[str, Any]) -> None:
+    res = client.post("/v1/chat", json=BODY | patch, headers=AUTH)
+
+    assert res.status_code == 422
+    assert res.json()["code"] == "INVALID_INPUT"

@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app import health
+from app.chat import router as chat
 from app.errors import add_problem_handlers
 from app.knowledge import router as knowledge
 from app.nags import router as nags
@@ -12,3 +13,4 @@ app.include_router(health.router, prefix="/v1")
 app.include_router(patterns.router, prefix="/v1")
 app.include_router(nags.router, prefix="/v1")
 app.include_router(knowledge.router, prefix="/v1")
+app.include_router(chat.router, prefix="/v1")
