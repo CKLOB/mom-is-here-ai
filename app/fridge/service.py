@@ -25,6 +25,7 @@ from app.fridge.schemas import (
     RecipeResponse,
 )
 from app.llm import Image, ImageType
+from app.prompt import untagged
 from app.shopping.schemas import Amount
 
 logger = logging.getLogger(__name__)
@@ -194,15 +195,13 @@ def _line(a: Amount) -> str:
 
 
 def _prompt(req: RecipeRequest) -> str:
-    owned = "\n".join(_line(a) for a in req.ingredients)
+    owned = untagged("\n".join(_line(a) for a in req.ingredients))
     parts = [f"<보유 재료>\n{owned}\n</보유 재료>"]
     for i, r in enumerate(req.family_recipes, start=1):
         ingredients = "\n".join(_line(a) for a in r.ingredients)
         steps = "\n".join(f"{n}. {s}" for n, s in enumerate(r.steps, start=1))
-        parts.append(
-            f"<가족 레시피 {i}>\n이름: {r.title}\n재료:\n{ingredients}\n단계:\n{steps}\n"
-            f"</가족 레시피 {i}>"
-        )
+        body = untagged(f"이름: {r.title}\n재료:\n{ingredients}\n단계:\n{steps}")
+        parts.append(f"<가족 레시피 {i}>\n{body}\n</가족 레시피 {i}>")
     return "\n\n".join(parts)
 
 
