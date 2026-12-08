@@ -1,6 +1,6 @@
 """evals.retrieval에 넘길 검색 함수. 색인된 DB와 Voyage API를 그대로 쓴다.
 
-실행: uv run python -m evals.retrieval scripts.knowledge_search:categories
+실행: uv run python -m evals.retrieval scripts.knowledge_search:chunk_ids
 """
 
 import psycopg
@@ -18,5 +18,5 @@ def hits(query: str, limit: int = 5) -> list[KnowledgeHit]:
         return search(conn, req, voyage_embedder(settings), settings.embedding_model)
 
 
-def categories(query: str) -> list[str]:
-    return [h.category for h in hits(query)]
+def chunk_ids(query: str) -> list[str]:
+    return [h.id for h in hits(query)]
