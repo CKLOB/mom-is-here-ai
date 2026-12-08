@@ -15,7 +15,7 @@ import psycopg
 from anthropic.types import MessageParam
 
 from app import llm
-from app.chat.schemas import ChatDelta, ChatRequest
+from app.chat.schemas import ChatDelta, ChatRequest, ChatSource
 from app.chat.service import ExtractTasks, Retrieve, StreamLlm, TaskList, chat
 from app.config import get_settings
 from app.errors import ProblemError
@@ -37,7 +37,11 @@ def answer_line(
             if isinstance(event, ChatDelta):
                 text += event.text
             else:
-                sources = [{"id": s.id, "category": s.category} for s in event.sources]
+                sources = [
+                    {"id": s.id, "category": s.category}
+                    for s in event.sources
+                    if isinstance(s, ChatSource)
+                ]
     except ProblemError as e:
         print(f"{case.id}: {e.code}", file=sys.stderr)
         text, sources = "", []

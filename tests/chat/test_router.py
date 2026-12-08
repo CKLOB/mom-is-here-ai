@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from app import llm
 from app.chat.router import get_retriever
-from app.chat.service import TaskList
+from app.chat.service import ProfileTaskList, TaskList
 from app.config import Settings, get_settings
 from app.errors import ProblemError
 from app.knowledge.schemas import KnowledgeHit
@@ -82,6 +82,7 @@ def test_streams_delta_and_done_events_in_camel_case(
             {
                 "sources": [
                     {
+                        "origin": "common",
                         "id": HIT.id,
                         "title": "수건 관리",
                         "category": "세탁",
@@ -166,3 +167,47 @@ def test_rejects_invalid_input_as_problem_json(client: TestClient, patch: dict[s
 
     assert res.status_code == 422
     assert res.json()["code"] == "INVALID_INPUT"
+
+
+PROFILE = {
+    "label": "엄마",
+    "advice": [{"id": "p1", "text": "수건은 삶는다", "quotes": ["수건은 삶아라"]}],
+}
+
+
+def test_parent_profile_items_used_in_answer_come_back_as_sources(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(llm, "stream", fake_stream('엄마 프로필에 따르면 "수건은 삶아라"예요.'))
+    seen_json: dict[str, Any] = {}
+
+    def fake_json(settings: Settings, **kwargs: Any) -> ProfileTaskList:
+        seen_json.update(kwargs)
+        return ProfileTaskList.model_validate({"tasks": [], "profileItemIds": ["p1"]})
+
+    monkeypatch.setattr(llm, "complete_json", fake_json)
+
+    res = client.post("/v1/chat", json=BODY | {"parentProfile": PROFILE}, headers=AUTH)
+
+    name, done = events(res.text)[-1]
+    assert name == "done" and seen_json["output"] is ProfileTaskList
+    assert done["sources"][-1] == {
+        "origin": "parentProfile",
+        "id": "p1",
+        "label": "엄마",
+        "text": "수건은 삶는다",
+    }
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        PROFILE | {"label": "할머니"},
+        PROFILE | {"advice": [{"id": "p1", "text": "x", "quotes": []}]},
+    ],
+    ids=["unknown-label", "no-quotes"],
+)
+def test_rejects_invalid_parent_profile(client: TestClient, profile: dict[str, Any]) -> None:
+    res = client.post("/v1/chat", json=BODY | {"parentProfile": profile}, headers=AUTH)
+
+    assert res.status_code == 422 and res.json()["code"] == "INVALID_INPUT"
