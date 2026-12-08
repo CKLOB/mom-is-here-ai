@@ -71,6 +71,11 @@ _IMPERSONATION = re.compile(
 )
 
 
+def _untagged(text: str) -> str:
+    # 태그 안 문자열이 태그를 닫고 지시를 끼워 넣지 못하게 꺾쇠를 바꾼다
+    return text.replace("<", "‹").replace(">", "›")
+
+
 def _blocked(text: str) -> bool:
     return bool(find_forbidden_expressions(text) or _IMPERSONATION.search(text))
 
@@ -78,7 +83,9 @@ def _blocked(text: str) -> bool:
 def _system(req: ChatRequest, hits: list[KnowledgeHit]) -> str:
     if not hits:
         return f"{_IDENTITY} {style_prompt(req.style)} {_NO_HITS}"
-    docs = "\n\n".join(f"[{h.id}] {h.title} ({h.source_name})\n{h.content}" for h in hits)
+    docs = _untagged(
+        "\n\n".join(f"[{h.id}] {h.title} ({h.source_name})\n{h.content}" for h in hits)
+    )
     return f"{_IDENTITY} {style_prompt(req.style)} {_GROUNDING}\n\n<참고자료>\n{docs}\n</참고자료>"
 
 
@@ -97,7 +104,8 @@ def _messages(req: ChatRequest) -> list[MessageParam]:
 
 
 def _task_candidates(question: str, answer: str, extract: ExtractTasks) -> list[TaskCandidate]:
-    prompt = f"<대화>\n질문: {question}\nAI 답변: {answer}\n</대화>"
+    body = _untagged(f"질문: {question}\nAI 답변: {answer}")
+    prompt = f"<대화>\n{body}\n</대화>"
     try:
         out = extract(_TASKS, prompt)
     except ProblemError:
