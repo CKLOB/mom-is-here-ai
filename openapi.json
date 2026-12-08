@@ -335,6 +335,68 @@
         }
       }
     },
+    "/v1/knowledge/family/answers/structure": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "부모 답변을 가족 지식 등록 형식으로 정리 (CON-03)",
+        "description": "응답 본문은 `PUT /v1/knowledge/family/{family_id}/items/{item_id}` 본문과 같다. 저장하지 않는다. server는 답변 제공자가 동의한 뒤에만 그대로 등록한다. 답변에서 쓸 수 있는 결과를 만들지 못하면 422 `CONTENT_BLOCKED`다.",
+        "operationId": "structure_answer_v1_knowledge_family_answers_structure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerStructureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/FamilyTip"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FamilyRecipe-Output"
+                    }
+                  ],
+                  "title": "Response Structure Answer V1 Knowledge Family Answers Structure Post",
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "tip": "#/components/schemas/FamilyTip",
+                      "recipe": "#/components/schemas/FamilyRecipe-Output"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/briefings": {
       "post": {
         "tags": [
@@ -479,7 +541,7 @@
           "chat"
         ],
         "summary": "기본 엄빠 AI 대화 (SSE)",
-        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 답변 텍스트 조각. 0개 이상\n- `done`: `ChatDone`. 근거와 작업 후보. 성공하면 마지막에 한 번\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
+        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 답변 텍스트 조각. 0개 이상\n- `done`: `ChatDone`. 근거, 작업 후보, 부모 질문 전달 제안. 성공하면 마지막에 한 번\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
         "operationId": "create_chat_v1_chat_post",
         "requestBody": {
           "content": {
@@ -817,6 +879,51 @@
         ],
         "title": "Amount"
       },
+      "AnswerStructureRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "description": "부모에게 보낸 질문"
+          },
+          "answer": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Answer",
+            "description": "부모가 쓴 답변 원문"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "title": "AnswerStructureRequest"
+      },
+      "AskParent": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "description": "부모에게 보낼 질문. 자녀가 부모에게 묻는 말투로 다듬었다"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "제안 이유. 사용자에게 보여 준다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "reason"
+        ],
+        "title": "AskParent",
+        "description": "실제 부모에게 질문 전달 제안 (CON-03). server는 사용자가 승인한 뒤에만 보낸다."
+      },
       "BriefingItem": {
         "properties": {
           "id": {
@@ -1034,6 +1141,9 @@
                   "$ref": "#/components/schemas/ChatSource"
                 },
                 {
+                  "$ref": "#/components/schemas/FamilySource"
+                },
+                {
                   "$ref": "#/components/schemas/ProfileSource"
                 }
               ],
@@ -1041,13 +1151,14 @@
                 "propertyName": "origin",
                 "mapping": {
                   "common": "#/components/schemas/ChatSource",
+                  "family": "#/components/schemas/FamilySource",
                   "parentProfile": "#/components/schemas/ProfileSource"
                 }
               }
             },
             "type": "array",
             "title": "Sources",
-            "description": "답변 근거. 공통 지식은 검색해 넘긴 청크 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만"
+            "description": "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만"
           },
           "taskCandidates": {
             "items": {
@@ -1056,6 +1167,17 @@
             "type": "array",
             "title": "Taskcandidates",
             "description": "사용자가 작업으로 등록할 만한 일"
+          },
+          "askParent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskParent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "부모 연결(familyId나 parentProfile)이 있는데 가족 지식과 부모 프로필이 이 질문을 다루지 못했을 때만 있다. 자동으로 보내지 않는다"
           }
         },
         "type": "object",
@@ -1106,6 +1228,20 @@
               }
             ],
             "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
+          },
+          "familyId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Familyid",
+            "description": "주면 이 가족이 승인한 팁·레시피(KNW-03)도 찾아 근거로 쓴다. 없으면 공통 지식만 쓴다"
           }
         },
         "type": "object",
@@ -1301,6 +1437,93 @@
           "score"
         ],
         "title": "FamilyKnowledgeHit"
+      },
+      "FamilyRecipe-Output": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "recipe",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Content",
+            "description": "레시피 소개나 요령"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Ingredient"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Steps",
+            "description": "조리 단계. 순서대로"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "content",
+          "ingredients",
+          "steps"
+        ],
+        "title": "FamilyRecipe"
+      },
+      "FamilySource": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "family",
+            "title": "Origin",
+            "description": "가족이 승인한 팁·레시피"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "server가 준 가족 지식 itemId"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "tip",
+              "recipe"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "origin",
+          "id",
+          "kind",
+          "title"
+        ],
+        "title": "FamilySource"
       },
       "FamilyTip": {
         "properties": {

@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app import llm
-from app.chat.router import get_retriever
-from app.chat.service import ProfileTaskList, TaskList
+from app.chat.router import get_family_retriever
+from app.chat.service import ParentQuestion, ProfileTaskList, TaskList
 from app.config import Settings, get_settings
 from app.errors import ProblemError
 from app.knowledge.schemas import KnowledgeHit
@@ -32,7 +32,7 @@ HIT = KnowledgeHit(
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     app.dependency_overrides[get_settings] = lambda: Settings(service_token=SecretStr("token"))
-    app.dependency_overrides[get_retriever] = lambda: lambda query: [HIT]
+    app.dependency_overrides[get_family_retriever] = lambda: lambda query, family_id: [HIT]
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -91,6 +91,7 @@ def test_streams_delta_and_done_events_in_camel_case(
                     }
                 ],
                 "taskCandidates": [{"title": "수건 삶기", "dueHint": "오늘"}],
+                "askParent": None,
             },
         ),
     ]
@@ -137,10 +138,10 @@ def test_failure_mid_stream_is_problem_error_event_then_close(
 def test_retrieval_outage_is_error_event(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def down(query: str) -> list[KnowledgeHit]:
+    def down(query: str, family_id: str | None) -> list[KnowledgeHit]:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 
-    app.dependency_overrides[get_retriever] = lambda: down
+    app.dependency_overrides[get_family_retriever] = lambda: down
 
     res = client.post("/v1/chat", json=BODY, headers=AUTH)
 
@@ -211,3 +212,33 @@ def test_rejects_invalid_parent_profile(client: TestClient, profile: dict[str, A
     res = client.post("/v1/chat", json=BODY | {"parentProfile": profile}, headers=AUTH)
 
     assert res.status_code == 422 and res.json()["code"] == "INVALID_INPUT"
+
+
+def test_family_id_reaches_retrieval_and_done_carries_ask_parent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str | None] = []
+
+    def retrieve(query: str, family_id: str | None) -> list[KnowledgeHit]:
+        seen.append(family_id)
+        return [HIT]
+
+    app.dependency_overrides[get_family_retriever] = lambda: retrieve
+    monkeypatch.setattr(llm, "stream", fake_stream("완전히 말려요."))
+    outputs: list[Any] = []
+
+    def fake_json(settings: Settings, **kwargs: Any) -> Any:
+        outputs.append(kwargs["output"])
+        if kwargs["output"] is ParentQuestion:
+            return ParentQuestion(question="엄마, 수건 냄새 어떻게 빼요?")
+        return TaskList(tasks=[])
+
+    monkeypatch.setattr(llm, "complete_json", fake_json)
+
+    res = client.post("/v1/chat", json=BODY | {"familyId": "fam-a"}, headers=AUTH)
+
+    name, done = events(res.text)[-1]
+    assert seen == ["fam-a"] and tuple(outputs) == (TaskList, ParentQuestion)
+    assert name == "done"
+    assert done["askParent"]["question"] == "엄마, 수건 냄새 어떻게 빼요?"
+    assert "가족 지식" in done["askParent"]["reason"]

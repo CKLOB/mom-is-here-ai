@@ -43,6 +43,14 @@ class ChatRequest(CamelModel):
     parent_profile: ParentProfile | None = Field(
         default=None, description="부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
     )
+    family_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description=(
+            "주면 이 가족이 승인한 팁·레시피(KNW-03)도 찾아 근거로 쓴다. 없으면 공통 지식만 쓴다"
+        ),
+    )
 
 
 class ChatDelta(CamelModel):
@@ -67,6 +75,20 @@ class ProfileSource(CamelModel):
     text: str = Field(description="항목 요약")
 
 
+class FamilySource(CamelModel):
+    origin: Literal["family"] = Field(description="가족이 승인한 팁·레시피")
+    id: str = Field(description="server가 준 가족 지식 itemId")
+    kind: Literal["tip", "recipe"]
+    title: str
+
+
+class AskParent(CamelModel):
+    """실제 부모에게 질문 전달 제안 (CON-03). server는 사용자가 승인한 뒤에만 보낸다."""
+
+    question: str = Field(description="부모에게 보낼 질문. 자녀가 부모에게 묻는 말투로 다듬었다")
+    reason: str = Field(description="제안 이유. 사용자에게 보여 준다")
+
+
 class TaskCandidate(CamelModel):
     # 구조화 출력 스키마로도 쓰므로 길이 제약을 두지 않는다. 길이는 프롬프트로 정한다
     title: str = Field(description="작업 이름 (예: 수건 삶기)")
@@ -81,10 +103,19 @@ class TaskCandidate(CamelModel):
 class ChatDone(CamelModel):
     """SSE `done` 이벤트. 스트림의 마지막 이벤트다."""
 
-    sources: list[Annotated[ChatSource | ProfileSource, Field(discriminator="origin")]] = Field(
+    sources: list[
+        Annotated[ChatSource | FamilySource | ProfileSource, Field(discriminator="origin")]
+    ] = Field(
         description=(
-            "답변 근거. 공통 지식은 검색해 넘긴 청크 전부, 부모 프로필은 답변이 쓴 것으로 "
-            "추출된 항목만"
+            "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 "
+            "것으로 추출된 항목만"
         )
     )
     task_candidates: list[TaskCandidate] = Field(description="사용자가 작업으로 등록할 만한 일")
+    ask_parent: AskParent | None = Field(
+        default=None,
+        description=(
+            "부모 연결(familyId나 parentProfile)이 있는데 가족 지식과 부모 프로필이 이 질문을 "
+            "다루지 못했을 때만 있다. 자동으로 보내지 않는다"
+        ),
+    )

@@ -81,3 +81,8 @@ class KnowledgeSearchResponse(CamelModel):
     results: list[SearchHit] = Field(
         description="가족 지식이 먼저, 그다음 공통 지식. 각각 가까운 순"
     )
+
+
+class AnswerStructureRequest(CamelModel):
+    question: str = Field(min_length=1, max_length=2000, description="부모에게 보낸 질문")
+    answer: str = Field(min_length=1, max_length=5000, description="부모가 쓴 답변 원문")
