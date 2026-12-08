@@ -72,6 +72,52 @@
         ]
       }
     },
+    "/v1/nags": {
+      "post": {
+        "tags": [
+          "nags"
+        ],
+        "summary": "잔소리 알림 문구 생성",
+        "operationId": "create_nag_v1_nags_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NagResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/knowledge/search": {
       "post": {
         "tags": [
@@ -265,6 +311,92 @@
           "results"
         ],
         "title": "KnowledgeSearchResponse"
+      },
+      "NagRequest": {
+        "properties": {
+          "situation": {
+            "$ref": "#/components/schemas/NagSituation"
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          },
+          "intensity": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Intensity",
+            "description": "1: 가볍게, 2: 분명하게, 3: 단호하게"
+          }
+        },
+        "type": "object",
+        "required": [
+          "situation",
+          "style",
+          "intensity"
+        ],
+        "title": "NagRequest"
+      },
+      "NagResponse": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "알림에 바로 쓸 한국어 문구"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "NagResponse"
+      },
+      "NagSituation": {
+        "properties": {
+          "task": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Task",
+            "description": "할 일 (예: 분리수거)"
+          },
+          "overdueDays": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Overduedays",
+            "description": "예정일에서 지난 일수",
+            "default": 0
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context",
+            "description": "추가 상황 (예: 오늘 밤이 수거일)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task"
+        ],
+        "title": "NagSituation"
       },
       "PatternRequest": {
         "properties": {

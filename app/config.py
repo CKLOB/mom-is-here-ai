@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     service_token: SecretStr
     # 무중단 교체용 직전 토큰 (ADR 0002 §2)
     service_token_previous: SecretStr | None = None
+    # 비우면 SDK가 ANTHROPIC_API_KEY 환경변수를 읽는다
+    anthropic_api_key: SecretStr | None = None
+    # 문구 생성·분류 같은 대량 경량 작업 모델 (ADR 0001)
+    light_model: str = "claude-haiku-5-5"
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
     # None이면 voyageai가 VOYAGE_API_KEY 환경변수를 읽는다
