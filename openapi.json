@@ -472,10 +472,179 @@
           }
         ]
       }
+    },
+    "/v1/chat": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "기본 엄빠 AI 대화 (SSE)",
+        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 답변 텍스트 조각. 0개 이상\n- `done`: `ChatDone`. 근거와 작업 후보. 성공하면 마지막에 한 번\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
+        "operationId": "create_chat_v1_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/ChatDelta"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ChatDone"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Problem"
+                          }
+                        ],
+                        "title": "Streamitem Create Chat V1 Chat Post"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/shopping-lists": {
+      "post": {
+        "tags": [
+          "shopping-lists"
+        ],
+        "summary": "레시피와 보유 물품으로 부족한 장보기 목록 생성",
+        "operationId": "create_shopping_list_v1_shopping_lists_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShoppingListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShoppingListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "Amount": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "재료·물품 이름 (예: 양파)"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "수량. 없으면 양을 정하지 않은 것(예: 소금 약간)"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "단위. g·kg·mg, ml·L·cc, 개는 환산하고 그 밖의 단위는 같은 단위끼리만 더한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "Amount"
+      },
       "BriefingItem": {
         "properties": {
           "id": {
@@ -669,6 +838,150 @@
           "start"
         ],
         "title": "CalendarEvent"
+      },
+      "ChatDelta": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ChatDelta",
+        "description": "SSE `delta` 이벤트. 답변 텍스트 조각이다. 이어 붙이면 답변 전체가 된다."
+      },
+      "ChatDone": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "답변 근거로 넘긴 공통 지식 청크"
+          },
+          "taskCandidates": {
+            "items": {
+              "$ref": "#/components/schemas/TaskCandidate"
+            },
+            "type": "array",
+            "title": "Taskcandidates",
+            "description": "사용자가 작업으로 등록할 만한 일"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sources",
+          "taskCandidates"
+        ],
+        "title": "ChatDone",
+        "description": "SSE `done` 이벤트. 스트림의 마지막 이벤트다."
+      },
+      "ChatRequest": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message",
+            "description": "이번 사용자 메시지"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatTurn"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "History",
+            "description": "최근 대화. 오래된 것부터. server가 고른다",
+            "default": []
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "style"
+        ],
+        "title": "ChatRequest"
+      },
+      "ChatSource": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "공통 지식 청크 id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "요리",
+              "세탁",
+              "청소",
+              "주거",
+              "장보기"
+            ],
+            "title": "Category"
+          },
+          "sourceName": {
+            "type": "string",
+            "title": "Sourcename"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "title": "Sourceurl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "category",
+          "sourceName",
+          "sourceUrl"
+        ],
+        "title": "ChatSource"
+      },
+      "ChatTurn": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatTurn"
       },
       "FamilyKnowledgeHit": {
         "properties": {
@@ -1253,6 +1566,58 @@
         ],
         "title": "PendingTask"
       },
+      "Problem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "기계용 코드. 예: INVALID_INPUT, CONTENT_BLOCKED, UPSTREAM_TIMEOUT"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable"
+          },
+          "requestId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "status",
+          "detail",
+          "code",
+          "retryable",
+          "requestId"
+        ],
+        "title": "Problem",
+        "description": "RFC 9457 Problem Details 본문. SSE `error` 이벤트도 같은 본문을 쓴다 (ADR 0002 §6)."
+      },
       "ProfileDraft": {
         "properties": {
           "lifestyleTips": {
@@ -1329,6 +1694,156 @@
           "quotes"
         ],
         "title": "ProfileItem"
+      },
+      "Recipe": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "레시피 이름"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ingredients"
+        ],
+        "title": "Recipe"
+      },
+      "ShoppingItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "레시피에 처음 나온 이름"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "더 사야 할 양. 레시피에 양이 없으면 null"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "g·kg·ml·L·개 또는 레시피의 단위 그대로. 없으면 null"
+          },
+          "recipes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recipes",
+            "description": "이 재료가 필요한 레시피 이름"
+          },
+          "unitConflict": {
+            "type": "boolean",
+            "title": "Unitconflict",
+            "description": "같은 재료가 서로 환산할 수 없는 단위로 나와 부족 여부를 확정하지 못함. 사용자 확인이 필요하다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "quantity",
+          "unit",
+          "recipes",
+          "unitConflict"
+        ],
+        "title": "ShoppingItem"
+      },
+      "ShoppingListRequest": {
+        "properties": {
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/Recipe"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Recipes"
+          },
+          "pantry": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Pantry",
+            "description": "사용자가 확인한 보유 물품. 수량이 없으면 충분히 있다고 본다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recipes"
+        ],
+        "title": "ShoppingListRequest"
+      },
+      "ShoppingListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ShoppingItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ShoppingListResponse"
+      },
+      "TaskCandidate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "작업 이름 (예: 수건 삶기)"
+          },
+          "dueHint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duehint",
+            "description": "답변에 나온 시점 표현 그대로 (예: 오늘 저녁, 이번 주말). 날짜 계산은 server가 한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "TaskCandidate"
       },
       "TaskHistory": {
         "properties": {

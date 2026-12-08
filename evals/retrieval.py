@@ -1,7 +1,8 @@
 """검색 평가: hit@k, MRR@k. 임베딩 모델 비교용 (ADR 0001, #11).
 
 실행: uv run python -m evals.retrieval <module>:<function> [--k 5]
-함수는 질문을 받아 검색 결과 청크의 분류를 순위대로 돌려준다.
+함수는 질문을 받아 검색 결과 청크 id를 순위대로 돌려준다.
+정답 청크(`chunks`)가 없는 질문은 채점하지 않고 `skipped`에 남긴다.
 """
 
 import argparse
@@ -20,23 +21,25 @@ class RetrievalReport:
     hit_at_k: float
     mrr: float
     misses: list[str]
+    skipped: list[str]
 
 
 def score_retrieval(cases: Sequence[Case], search: Search, k: int = 5) -> RetrievalReport:
+    scored = [c for c in cases if c.chunks]
     reciprocal_ranks: list[float] = []
     misses: list[str] = []
-    for case in cases:
+    for case in scored:
         top = list(search(case.question))[:k]
-        if case.category in top:
-            reciprocal_ranks.append(1 / (top.index(case.category) + 1))
-        else:
-            reciprocal_ranks.append(0.0)
+        rank = next((i for i, chunk_id in enumerate(top, 1) if chunk_id in case.chunks), None)
+        reciprocal_ranks.append(1 / rank if rank else 0.0)
+        if rank is None:
             misses.append(case.id)
-    n = len(cases)
+    n = len(scored) or 1
     return RetrievalReport(
-        hit_at_k=(n - len(misses)) / n,
+        hit_at_k=(len(scored) - len(misses)) / n,
         mrr=sum(reciprocal_ranks) / n,
         misses=misses,
+        skipped=[c.id for c in cases if not c.chunks],
     )
 
 
@@ -57,6 +60,8 @@ def main() -> int:
     print(f"MRR@{args.k}: {report.mrr:.3f}")
     if report.misses:
         print("놓친 질문:", ", ".join(report.misses))
+    if report.skipped:
+        print("정답 청크가 없어 뺀 질문:", ", ".join(report.skipped))
     return 0
 
 

@@ -167,6 +167,14 @@ def delete_family(conn: psycopg.Connection, family_id: str) -> None:
 
 def search(
     conn: psycopg.Connection, req: KnowledgeSearchRequest, embed: Embed, model: str
+) -> list[KnowledgeHit]:
+    """공통 지식만 찾는다. req.family_id는 보지 않는다."""
+    [vector] = embed([req.query], "query")
+    return _search_common(conn, req, json.dumps(vector), model)
+
+
+def search_with_family(
+    conn: psycopg.Connection, req: KnowledgeSearchRequest, embed: Embed, model: str
 ) -> list[SearchHit]:
     """가족 지식을 먼저, 공통 지식을 뒤에 두고 limit만큼 자른다. familyId가 없으면 공통 지식만."""
     [vector] = embed([req.query], "query")
@@ -186,8 +194,15 @@ def search(
             )
             for r in conn.execute(FAMILY_SEARCH, params).fetchall()
         ]
+    return [*family, *_search_common(conn, req, v, model)][: req.limit]
+
+
+def _search_common(
+    conn: psycopg.Connection, req: KnowledgeSearchRequest, v: str, model: str
+) -> list[KnowledgeHit]:
     params = {"v": v, "model": model, "category": req.category, "limit": req.limit}
-    common: list[SearchHit] = [
+    rows = conn.execute(SEARCH, params).fetchall()
+    return [
         KnowledgeHit(
             id=r[0],
             title=r[1],
@@ -198,6 +213,5 @@ def search(
             checked_at=r[6],
             score=r[7],
         )
-        for r in conn.execute(SEARCH, params).fetchall()
+        for r in rows
     ]
-    return [*family, *common][: req.limit]

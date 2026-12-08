@@ -23,7 +23,7 @@ def search_knowledge(
     req: KnowledgeSearchRequest, conn: ConnDep, embed: EmbedderDep, settings: SettingsDep
 ) -> KnowledgeSearchResponse:
     return KnowledgeSearchResponse(
-        results=service.search(conn, req, embed, settings.embedding_model)
+        results=service.search_with_family(conn, req, embed, settings.embedding_model)
     )
 
 

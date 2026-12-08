@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from app.errors import ProblemError
 from app.nags.schemas import NagRequest
+from app.prompt import untagged
 from app.style import find_forbidden_expressions, style_prompt
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ def generate_nag(req: NagRequest, llm: Llm) -> str:
         lines.append(f"예정일에서 {s.overdue_days}일 지남")
     if s.context:
         lines.append(f"상황: {s.context}")
-    prompt = "<상황>\n" + "\n".join(lines) + "\n</상황>"
+    prompt = "<상황>\n" + untagged("\n".join(lines)) + "\n</상황>"
 
     for _ in range(_ATTEMPTS):
         text = llm(system, prompt).strip().strip("\"'“”").strip()
