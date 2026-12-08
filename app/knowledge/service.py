@@ -37,7 +37,7 @@ ON CONFLICT (id, embedding_model) DO UPDATE SET
 """
 
 SEARCH = """
-SELECT title, category, content, source_name, source_url, checked_at,
+SELECT id, title, category, content, source_name, source_url, checked_at,
        1 - (embedding <=> %(v)s::vector) AS score
 FROM knowledge_chunks
 WHERE embedding_model = %(model)s AND (%(category)s::text IS NULL OR category = %(category)s)
@@ -86,13 +86,14 @@ def search(
     rows = conn.execute(SEARCH, params).fetchall()
     return [
         KnowledgeHit(
-            title=r[0],
-            category=r[1],
-            content=r[2],
-            source_name=r[3],
-            source_url=r[4],
-            checked_at=r[5],
-            score=r[6],
+            id=r[0],
+            title=r[1],
+            category=r[2],
+            content=r[3],
+            source_name=r[4],
+            source_url=r[5],
+            checked_at=r[6],
+            score=r[7],
         )
         for r in rows
     ]

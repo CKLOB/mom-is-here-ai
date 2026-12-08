@@ -150,6 +150,11 @@
       },
       "KnowledgeHit": {
         "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "청크 id. `<원본 파일 이름>#<순번>`"
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -191,6 +196,7 @@
         },
         "type": "object",
         "required": [
+          "id",
           "title",
           "category",
           "content",

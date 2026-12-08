@@ -13,6 +13,7 @@ class KnowledgeSearchRequest(CamelModel):
 
 
 class KnowledgeHit(CamelModel):
+    id: str = Field(description="청크 id. `<원본 파일 이름>#<순번>`")
     title: str
     category: Category
     content: str

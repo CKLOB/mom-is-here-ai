@@ -111,6 +111,7 @@ def test_search_returns_closest_chunk_with_source(
 
     assert res.status_code == 200
     top = res.json()["results"][0]
+    assert top["id"] == "cleaning#0"
     assert top["title"] == "cleaning#0 제목"
     assert top["category"] == "청소"
     assert top["sourceName"] == "출처"
