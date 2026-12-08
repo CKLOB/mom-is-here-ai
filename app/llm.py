@@ -110,7 +110,9 @@ def stream(
         ):
             yield from s.text_stream
     except anthropic.APIStatusError as e:
-        # 스트림 도중 SSE error 이벤트(과부하 등)는 HTTP 200 위에서 일반 APIStatusError로 온다
+        # 스트림 도중 SSE error 이벤트(과부하 등)는 HTTP 200 위에서 일반 APIStatusError로 온다.
+        # 4xx(잘못된 키·요청)는 complete()와 같이 그대로 올린다. 재시도해도 안 되는 우리 쪽
+        # 버그이므로 UPSTREAM_*로 숨기지 않고 INTERNAL_ERROR로 기록한다
         if e.status_code >= 400:
             raise
         raise ProblemError(
