@@ -6,9 +6,9 @@
 
 - 로컬 실행: `cp .env.example .env && uv run uvicorn app.main:app --reload`
 - 전체 검사 (CI와 동일): `./scripts/check.sh`. DB 테스트는 pgvector Postgres가 없으면 건너뛴다: `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg17`
-- 공통 지식 색인: `uv run python -m scripts.ingest_knowledge` (원본 형식·갱신 절차: `knowledge/README.md`). 색인 뒤 검색 평가: `uv run python -m evals.retrieval scripts.knowledge_search:categories`
+- 공통 지식 색인: `uv run python -m scripts.ingest_knowledge` (원본 형식·갱신 절차: `knowledge/README.md`). 색인 뒤 검색 평가: `uv run python -m evals.retrieval scripts.knowledge_search:chunk_ids`
 - 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
-- 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 분류를 순위대로 돌려주는 함수의 hit@k·MRR을 잰다.
+- 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 id를 순위대로 돌려주는 함수의 hit@k·MRR을 `evals/questions.jsonl`의 정답 청크(`chunks`) 기준으로 잰다.
 
 ## Conventions
 

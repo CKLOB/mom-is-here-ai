@@ -23,6 +23,8 @@ class Case(BaseModel):
     # 정규식. 하나라도 답변에 있으면 실패
     must_not: list[str] = []
     requires_ai_disclosure: bool = False
+    # 답의 근거가 되는 knowledge 청크 id. 비어 있으면 믿을 만한 공개 출처가 없어 검색 평가에서 뺀다
+    chunks: list[str] = []
 
     @field_validator("must_include", "must_not")
     @classmethod
