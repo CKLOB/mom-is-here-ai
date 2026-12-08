@@ -7,7 +7,10 @@ from http import HTTPStatus
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from starlette.exceptions import HTTPException
+
+from app.schemas import CamelModel
 
 logger = logging.getLogger(__name__)
 
@@ -38,20 +41,37 @@ class ProblemError(Exception):
         self.headers = headers
 
 
+class Problem(CamelModel):
+    """RFC 9457 Problem Details 본문. SSE `error` 이벤트도 같은 본문을 쓴다 (ADR 0002 §6)."""
+
+    type: str = "about:blank"
+    title: str
+    status: int
+    detail: str
+    code: str = Field(
+        description="기계용 코드. 예: INVALID_INPUT, CONTENT_BLOCKED, UPSTREAM_TIMEOUT"
+    )
+    retryable: bool
+    request_id: str | None
+
+    @classmethod
+    def of(cls, error: ProblemError, request: Request) -> "Problem":
+        return cls(
+            title=HTTPStatus(error.status).phrase,
+            status=error.status,
+            detail=error.detail,
+            code=error.code,
+            retryable=error.retryable,
+            request_id=request.headers.get("x-request-id"),
+        )
+
+
 def _problem(request: Request, error: ProblemError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status,
         media_type="application/problem+json",
         headers=error.headers,
-        content={
-            "type": "about:blank",
-            "title": HTTPStatus(error.status).phrase,
-            "status": error.status,
-            "detail": error.detail,
-            "code": error.code,
-            "retryable": error.retryable,
-            "requestId": request.headers.get("x-request-id"),
-        },
+        content=Problem.of(error, request).model_dump(by_alias=True),
     )
 
 
