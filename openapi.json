@@ -25,10 +25,69 @@
           }
         }
       }
+    },
+    "/v1/patterns": {
+      "post": {
+        "tags": [
+          "patterns"
+        ],
+        "summary": "반복 패턴 추정",
+        "operationId": "estimate_patterns_v1_patterns_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatternRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatternResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
       "HealthResponse": {
         "properties": {
           "status": {
@@ -42,6 +101,201 @@
           "status"
         ],
         "title": "HealthResponse"
+      },
+      "PatternRequest": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskHistory"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Tasks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tasks"
+        ],
+        "title": "PatternRequest"
+      },
+      "PatternResponse": {
+        "properties": {
+          "patterns": {
+            "items": {
+              "$ref": "#/components/schemas/TaskPattern"
+            },
+            "type": "array",
+            "title": "Patterns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "patterns"
+        ],
+        "title": "PatternResponse"
+      },
+      "TaskHistory": {
+        "properties": {
+          "taskType": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Tasktype",
+            "description": "작업 종류 (예: 세탁)"
+          },
+          "userIntervalDays": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 366.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Userintervaldays",
+            "description": "사용자가 설정한 주기(일). 있으면 이력보다 우선한다."
+          },
+          "completedOn": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Completedon",
+            "description": "완료 날짜 이력. 순서와 중복은 상관없다."
+          }
+        },
+        "type": "object",
+        "required": [
+          "taskType"
+        ],
+        "title": "TaskHistory"
+      },
+      "TaskPattern": {
+        "properties": {
+          "taskType": {
+            "type": "string",
+            "title": "Tasktype"
+          },
+          "intervalDays": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervaldays",
+            "description": "반복 주기(일). 추정할 근거가 없으면 null"
+          },
+          "nextDueOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextdueon",
+            "description": "다음 예정일. 주기나 최근 완료일이 없으면 null"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "estimated"
+            ],
+            "title": "Kind",
+            "description": "observed: 사용자 설정이거나 규칙적인 이력이 충분함. estimated: 그 밖의 추정"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "user_set",
+              "history",
+              "none"
+            ],
+            "title": "Basis",
+            "description": "user_set: 사용자 설정 주기, history: 완료 이력의 간격 중앙값, none: 근거 없음"
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "description": "0~1. 간격 수가 많고 고를수록 높다"
+          },
+          "sampleSize": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Samplesize",
+            "description": "계산에 쓴 완료 간격 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "taskType",
+          "intervalDays",
+          "nextDueOn",
+          "kind",
+          "basis",
+          "confidence",
+          "sampleSize"
+        ],
+        "title": "TaskPattern"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
       }
     }
   }
