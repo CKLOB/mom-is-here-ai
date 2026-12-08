@@ -164,6 +164,52 @@
         ]
       }
     },
+    "/v1/briefings": {
+      "post": {
+        "tags": [
+          "briefings"
+        ],
+        "summary": "하루 생활 브리핑 생성",
+        "operationId": "create_briefing_v1_briefings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/clone/interview/next": {
       "post": {
         "tags": [
@@ -259,6 +305,200 @@
   },
   "components": {
     "schemas": {
+      "BriefingItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "항목 키. 같은 입력이면 같다. 수락·제외 기록에 쓴다"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "supplies",
+              "chore",
+              "conflict",
+              "outing"
+            ],
+            "title": "Kind",
+            "description": "supplies: 준비물, chore: 집안일, conflict: 일정 충돌, outing: 외출 준비"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "할 일"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "추천 근거"
+          },
+          "priority": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Priority",
+            "description": "1: 높음, 2: 보통, 3: 낮음"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "ai"
+            ],
+            "title": "Source",
+            "description": "rule: 규칙 판단, ai: AI 제안"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "reason",
+          "priority",
+          "source"
+        ],
+        "title": "BriefingItem"
+      },
+      "BriefingRequest": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date",
+            "description": "브리핑 날짜"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CalendarEvent"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events",
+            "description": "오늘 일정. null이면 캘린더 미연동"
+          },
+          "weather": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Weather"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "선택 지역 날씨. null이면 미연동"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/PendingTask"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Tasks",
+            "description": "미완료·밀린 작업"
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "style"
+        ],
+        "title": "BriefingRequest"
+      },
+      "BriefingResponse": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "description": "선택한 스타일로 쓴 한두 문장 요약"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BriefingItem"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "우선순위 순. 중복은 제거된다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary",
+          "items"
+        ],
+        "title": "BriefingResponse"
+      },
+      "CalendarEvent": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "description": "일정 제목"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start",
+            "description": "시작 시각 (시간대 포함)"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End",
+            "description": "종료 시각. 없으면 시작 시각만 쓴다"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location",
+            "description": "장소"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "start"
+        ],
+        "title": "CalendarEvent"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -605,6 +845,35 @@
         ],
         "title": "PatternResponse"
       },
+      "PendingTask": {
+        "properties": {
+          "taskType": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Tasktype",
+            "description": "작업 종류 (예: 세탁)"
+          },
+          "nextDueOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextdueon",
+            "description": "예정일. /v1/patterns 응답의 nextDueOn을 그대로 넣는다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "taskType"
+        ],
+        "title": "PendingTask"
+      },
       "ProfileDraft": {
         "properties": {
           "lifestyleTips": {
@@ -837,6 +1106,68 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "Weather": {
+        "properties": {
+          "condition": {
+            "type": "string",
+            "enum": [
+              "clear",
+              "cloudy",
+              "rain",
+              "snow"
+            ],
+            "title": "Condition",
+            "description": "대표 날씨"
+          },
+          "precipitationChance": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precipitationchance",
+            "description": "강수확률(%)"
+          },
+          "tempMin": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 60.0,
+                "minimum": -60.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tempmin",
+            "description": "최저기온(℃)"
+          },
+          "tempMax": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 60.0,
+                "minimum": -60.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tempmax",
+            "description": "최고기온(℃)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "condition"
+        ],
+        "title": "Weather"
       }
     },
     "securitySchemes": {

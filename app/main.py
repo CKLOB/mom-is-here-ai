@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app import health
+from app.briefings import router as briefings
 from app.clone import router as clone
 from app.errors import add_problem_handlers
 from app.knowledge import router as knowledge
@@ -13,4 +14,5 @@ app.include_router(health.router, prefix="/v1")
 app.include_router(patterns.router, prefix="/v1")
 app.include_router(nags.router, prefix="/v1")
 app.include_router(knowledge.router, prefix="/v1")
+app.include_router(briefings.router, prefix="/v1")
 app.include_router(clone.router, prefix="/v1")
