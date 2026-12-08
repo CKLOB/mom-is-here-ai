@@ -20,6 +20,7 @@ from app.briefings.schemas import (
     Weather,
 )
 from app.errors import ProblemError
+from app.prompt import untagged
 from app.style import find_forbidden_expressions, style_prompt
 
 logger = logging.getLogger(__name__)
@@ -224,8 +225,7 @@ def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
         lines.append("날씨: " + ", ".join(facts))
     lines.append("정한 항목:" + ("" if items else " 없음"))
     lines += [f"- [{_KIND_LABEL[i.kind]}] {i.title}: {i.reason}" for i in items]
-    # 사용자 문자열이 태그를 닫고 지시를 끼워 넣지 못하게 꺾쇠를 바꾼다
-    body = "\n".join(lines).replace("<", "‹").replace(">", "›")
+    body = untagged("\n".join(lines))
     return f"<브리핑자료>\n{body}\n</브리핑자료>"
 
 
