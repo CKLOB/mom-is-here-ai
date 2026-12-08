@@ -8,6 +8,7 @@
 - 전체 검사 (CI와 동일): `./scripts/check.sh`. DB 테스트는 pgvector Postgres가 없으면 건너뛴다: `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg17`
 - 공통 지식 색인: `uv run python -m scripts.ingest_knowledge` (원본 형식·갱신 절차: `knowledge/README.md`). 색인 뒤 검색 평가: `uv run python -m evals.retrieval scripts.knowledge_search:categories`
 - 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
+- 답변 생성: `uv run python -m evals.chat_answers answers.jsonl` — 평가셋 질문을 대화 서비스(`/v1/chat`과 같은 경로)로 답해 위 형식으로 쓴다. 색인된 DB와 Anthropic·Voyage 키가 필요하다.
 - 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 분류를 순위대로 돌려주는 함수의 hit@k·MRR을 잰다.
 
 ## Conventions
