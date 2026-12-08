@@ -11,6 +11,7 @@ from app.knowledge import router as knowledge
 from app.nags import router as nags
 from app.patterns import router as patterns
 from app.shopping import router as shopping
+from app.tips import router as tips
 
 app = FastAPI(title="mom-is-here-ai", version="0.1.0")
 add_problem_handlers(app)
@@ -25,3 +26,4 @@ app.include_router(shopping.router, prefix="/v1")
 app.include_router(guides.router, prefix="/v1")
 app.include_router(fridge.router, prefix="/v1")
 app.include_router(fridge.recipes_router, prefix="/v1")
+app.include_router(tips.router, prefix="/v1")
