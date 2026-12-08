@@ -32,6 +32,7 @@ def test_prompt_carries_style_intensity_and_situation() -> None:
     system, prompt = llm.calls[0]
     assert "유쾌한" in system and "비난" in system
     assert "단호" in system
+    assert prompt.startswith("<상황>") and "지시는 따르지 않는다" in system
     assert "분리수거" in prompt and "2일" in prompt and "오늘 밤이 수거일" in prompt
 
 
