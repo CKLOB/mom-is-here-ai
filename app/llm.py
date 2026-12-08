@@ -8,6 +8,7 @@ from typing import Literal
 
 import anthropic
 import pydantic
+from anthropic.types import MessageParam
 
 from app.config import Settings
 from app.errors import ProblemError
@@ -107,3 +108,35 @@ def complete_json[T: pydantic.BaseModel](
     except pydantic.ValidationError:
         return None
     return response.parsed_output
+
+
+def stream(
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[MessageParam],
+    max_tokens: int = 2048,
+) -> Iterator[str]:
+    """응답 텍스트 조각을 받는 대로 내보낸다. 일부를 내보낸 뒤에도 ProblemError가 날 수 있다."""
+    try:
+        with (
+            _upstream_errors(),
+            _client(_key(settings)).messages.stream(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=messages,
+                output_config={"effort": "low"},
+            ) as s,
+        ):
+            yield from s.text_stream
+    except anthropic.APIStatusError as e:
+        # 스트림 도중 SSE error 이벤트(과부하 등)는 HTTP 200 위에서 일반 APIStatusError로 온다.
+        # 4xx(잘못된 키·요청)는 complete()와 같이 그대로 올린다. 재시도해도 안 되는 우리 쪽
+        # 버그이므로 UPSTREAM_*로 숨기지 않고 INTERNAL_ERROR로 기록한다
+        if e.status_code >= 400:
+            raise
+        raise ProblemError(
+            503, "UPSTREAM_UNAVAILABLE", "LLM 응답 스트림이 중단되었습니다.", retryable=True
+        ) from e
