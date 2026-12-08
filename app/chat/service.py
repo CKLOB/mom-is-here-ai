@@ -5,7 +5,7 @@ AI-03 승인된 부모 프로필이 오면 출처를 밝혀 쓰고, 승인된 �
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 
 from anthropic.types import MessageParam
 
@@ -165,6 +165,11 @@ def _blocked(text: str, quotes: Quotes | None = None) -> bool:
     )
 
 
+def blocked(text: str) -> bool:
+    """부모 프로필이 없는 출력 검사. 금지 표현이나 사용자의 실제 부모 사칭이 있으면 True."""
+    return _blocked(text)
+
+
 def _system(req: ChatRequest, hits: list[KnowledgeHit]) -> str:
     profile = req.parent_profile
     parent = _profile_rule(profile.label) if profile else _NO_PROFILE
@@ -229,6 +234,31 @@ def _profile_sources(profile: ParentProfile | None, ids: list[str]) -> list[Prof
     ]
 
 
+def sources(hits: list[KnowledgeHit]) -> list[ChatSource]:
+    """검색해 넘긴 공통 지식 청크를 근거로 바꾼다."""
+    return [ChatSource.model_validate(h, from_attributes=True) for h in hits]
+
+
+def guarded_deltas(
+    chunks: Iterator[str], quotes: Quotes | None = None
+) -> Generator[ChatDelta, None, str]:
+    """조각을 ChatDelta로 내보내고 이어 붙인 전체 텍스트를 돌려준다.
+
+    지금까지의 텍스트가 가드(_blocked)에 걸리면 그 조각을 내보내지 않고 CONTENT_BLOCKED를
+    던진다. 이미 받은 조각은 server가 버린다. 스트림 도중이라 다시 생성하지 않는다.
+    """
+    text = ""
+    for chunk in chunks:
+        if _blocked(text + chunk, quotes):
+            logger.warning("스트림 답변이 가드에 걸려 멈춘다")
+            raise ProblemError(
+                422, "CONTENT_BLOCKED", "안전한 답변을 만들지 못했습니다.", retryable=False
+            )
+        text += chunk
+        yield ChatDelta(text=chunk)
+    return text
+
+
 def chat(
     req: ChatRequest,
     retrieve: Retrieve,
@@ -238,32 +268,12 @@ def chat(
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거와 작업 후보를 담은 ChatDone으로 끝난다.
 
-    금지 표현이 나오면 그 조각을 내보내지 않고 CONTENT_BLOCKED를 던진다. 이미 받은 조각은
-    server가 버린다. 스트림 도중이라 다시 생성하지 않는다.
+    금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas).
     """
     # ponytail: 점수 하한 없이 상위 5개를 모두 근거로 넘긴다. 엉뚱한 근거가 섞이면 하한을 둔다
     hits = retrieve(req.message)
     profile = req.parent_profile
     quotes = Quotes(profile) if profile else None
-    answer = ""
-    for chunk in stream(_system(req, hits), _messages(req)):
-        if _blocked(answer + chunk, quotes):
-            logger.warning("대화 답변이 가드에 걸려 스트림을 멈춘다")
-            raise ProblemError(
-                422, "CONTENT_BLOCKED", "안전한 답변을 만들지 못했습니다.", retryable=False
-            )
-        answer += chunk
-        yield ChatDelta(text=chunk)
-    sources = [
-        ChatSource(
-            origin="common",
-            id=h.id,
-            title=h.title,
-            category=h.category,
-            source_name=h.source_name,
-            source_url=h.source_url,
-        )
-        for h in hits
-    ]
+    answer = yield from guarded_deltas(stream(_system(req, hits), _messages(req)), quotes)
     tasks, ids = _extract(req.message, answer, profile, extract, extract_with_profile)
-    yield ChatDone(sources=[*sources, *_profile_sources(profile, ids)], task_candidates=tasks)
+    yield ChatDone(sources=[*sources(hits), *_profile_sources(profile, ids)], task_candidates=tasks)

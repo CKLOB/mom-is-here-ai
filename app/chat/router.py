@@ -1,11 +1,9 @@
-import logging
 from collections.abc import Iterator
-from typing import Annotated, Any
+from typing import Annotated
 
 from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, Request
-from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
+from fastapi.sse import EventSourceResponse
 
 from app import llm
 from app.auth import require_service_token
@@ -13,12 +11,11 @@ from app.chat import service
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
 from app.config import SettingsDep
 from app.db import ConnDep
-from app.errors import Problem, ProblemError
+from app.errors import Problem
 from app.knowledge import service as knowledge
 from app.knowledge.embedding import EmbedderDep
 from app.knowledge.schemas import KnowledgeHit, KnowledgeSearchRequest
-
-logger = logging.getLogger(__name__)
+from app.sse import sse_events
 
 router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(require_service_token)])
 
@@ -33,11 +30,6 @@ def get_retriever(conn: ConnDep, embed: EmbedderDep, settings: SettingsDep) -> s
 
 
 RetrieverDep = Annotated[service.Retrieve, Depends(get_retriever)]
-
-
-def _event(name: str, data: BaseModel) -> Any:
-    # ServerSentEvent는 반환 주석 검사를 거치지 않는다. 주석은 openapi itemSchema 문서용이다
-    return ServerSentEvent(event=name, data=data.model_dump(mode="json", by_alias=True))
 
 
 @router.post(
@@ -77,12 +69,5 @@ def create_chat(
             output=service.ProfileTaskList,
         )
 
-    try:
-        for event in service.chat(body, retrieve, stream, extract, extract_with_profile):
-            yield _event("delta" if isinstance(event, ChatDelta) else "done", event)
-    except ProblemError as e:
-        yield _event("error", Problem.of(e, request))
-    except Exception:
-        logger.exception("대화 스트림 처리 중 예외")
-        error = ProblemError(500, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다.")
-        yield _event("error", Problem.of(error, request))
+    events = service.chat(body, retrieve, stream, extract, extract_with_profile)
+    yield from sse_events(events, ChatDelta, request)
