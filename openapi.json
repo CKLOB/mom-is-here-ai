@@ -598,6 +598,52 @@
           }
         ]
       }
+    },
+    "/v1/tips/review": {
+      "post": {
+        "tags": [
+          "tips"
+        ],
+        "summary": "공유 노하우 게시 전 검토 보조",
+        "operationId": "create_review_v1_tips_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TipReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TipReviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1566,6 +1612,49 @@
         ],
         "title": "PendingTask"
       },
+      "PiiFinding": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "rrn",
+              "phone",
+              "email",
+              "account",
+              "address"
+            ],
+            "title": "Type",
+            "description": "rrn: 주민등록번호, phone: 전화번호, email: 이메일, account: 계좌번호, address: 번지·동호수 주소"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "title",
+              "body"
+            ],
+            "title": "Field",
+            "description": "발견한 필드"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start",
+            "description": "필드 원문에서 시작 위치 (유니코드 코드 포인트 기준, 포함)"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End",
+            "description": "필드 원문에서 끝 위치 (유니코드 코드 포인트 기준, 제외)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "field",
+          "start",
+          "end"
+        ],
+        "title": "PiiFinding"
+      },
       "Problem": {
         "properties": {
           "type": {
@@ -1960,6 +2049,111 @@
           "sampleSize"
         ],
         "title": "TaskPattern"
+      },
+      "TipReviewRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "description": "노하우 제목"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "description": "노하우 본문"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "body"
+        ],
+        "title": "TipReviewRequest"
+      },
+      "TipReviewResponse": {
+        "properties": {
+          "piiFindings": {
+            "items": {
+              "$ref": "#/components/schemas/PiiFinding"
+            },
+            "type": "array",
+            "title": "Piifindings",
+            "description": "개인정보 위치. 필드별 글 순서"
+          },
+          "maskedTitle": {
+            "type": "string",
+            "title": "Maskedtitle",
+            "description": "개인정보를 [전화번호] 같은 이름으로 가린 제목"
+          },
+          "maskedBody": {
+            "type": "string",
+            "title": "Maskedbody",
+            "description": "개인정보를 가린 본문"
+          },
+          "reliability": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "needs_check",
+              "risky"
+            ],
+            "title": "Reliability",
+            "description": "verified: 확인된 상식, needs_check: 확인 필요, risky: 위험 가능(안전 관련)"
+          },
+          "reliabilityReason": {
+            "type": "string",
+            "title": "Reliabilityreason",
+            "description": "신뢰성 판단 근거 한 문장 (AI)"
+          },
+          "safetyTopics": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "gas",
+                "electricity",
+                "chemicals",
+                "food"
+              ]
+            },
+            "type": "array",
+            "title": "Safetytopics",
+            "description": "안전 관련 주제. gas: 가스, electricity: 전기, chemicals: 화학제품 혼합, food: 식품 안전. 하나라도 있으면 publish를 권고하지 않는다"
+          },
+          "recommendation": {
+            "type": "string",
+            "enum": [
+              "publish",
+              "needs_review",
+              "reject"
+            ],
+            "title": "Recommendation",
+            "description": "권고일 뿐이다. 게시·반려는 server와 운영자가 정한다"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "description": "권고 근거 (운영자용)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "piiFindings",
+          "maskedTitle",
+          "maskedBody",
+          "reliability",
+          "reliabilityReason",
+          "safetyTopics",
+          "recommendation",
+          "reasons"
+        ],
+        "title": "TipReviewResponse"
       },
       "ValidationError": {
         "properties": {
