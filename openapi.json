@@ -347,6 +347,98 @@
           }
         ]
       }
+    },
+    "/v1/fridge": {
+      "post": {
+        "tags": [
+          "fridge"
+        ],
+        "summary": "냉장고 사진에서 식재료 후보 추정",
+        "operationId": "recognize_v1_fridge_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "냉장고 사진 (JPEG·PNG·GIF·WebP, 5MB 이하). 분석 뒤 버리고 저장하지 않는다"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "image"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/recipes": {
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "확인된 재료로 요리·부족 재료·조리 단계 추천",
+        "operationId": "recommend_v1_recipes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -588,6 +680,113 @@
         ],
         "title": "CalendarEvent"
       },
+      "Dish": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "요리 이름"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "family",
+              "common"
+            ],
+            "title": "Source",
+            "description": "family: 가족 레시피 그대로, common: AI가 제안한 일반 요리"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "title": "Ingredients",
+            "description": "필요한 재료 전체. name과 함께 /v1/shopping-lists의 recipes 항목이 된다"
+          },
+          "missingIngredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "title": "Missingingredients",
+            "description": "보유 재료에 없는 재료"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "조리 단계 (순서대로)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "source",
+          "ingredients",
+          "missingIngredients",
+          "steps"
+        ],
+        "title": "Dish"
+      },
+      "FamilyRecipe": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "description": "가족 레시피 이름"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Steps",
+            "description": "조리 단계 (순서대로)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "ingredients",
+          "steps"
+        ],
+        "title": "FamilyRecipe"
+      },
+      "FridgeResponse": {
+        "properties": {
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/IngredientCandidate"
+            },
+            "type": "array",
+            "title": "Ingredients",
+            "description": "사용자가 확인·수정할 재료 후보. 신선도·소비기한·섭취 안전은 판정하지 않는다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredients"
+        ],
+        "title": "FridgeResponse"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -614,6 +813,52 @@
           "status"
         ],
         "title": "HealthResponse"
+      },
+      "IngredientCandidate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "사진에서 추정한 식재료 이름"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "사진으로 짐작한 대략의 수량. 보장하지 않으며 모르면 null"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "수량 단위 (예: 개, 모, 봉지). 없으면 null"
+          },
+          "uncertain": {
+            "type": "boolean",
+            "title": "Uncertain",
+            "description": "가려지거나 흐려 확실하지 않은 후보. 사용자가 확인해야 한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "quantity",
+          "unit",
+          "uncertain"
+        ],
+        "title": "IngredientCandidate"
       },
       "InterviewNextRequest": {
         "properties": {
@@ -1065,6 +1310,51 @@
           "ingredients"
         ],
         "title": "Recipe"
+      },
+      "RecipeRequest": {
+        "properties": {
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients",
+            "description": "사용자가 확인·수정한 보유 재료. 사진 인식 없이 직접 입력해도 된다"
+          },
+          "familyRecipes": {
+            "items": {
+              "$ref": "#/components/schemas/FamilyRecipe"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Familyrecipes",
+            "description": "server가 넘기는 승인된 가족 레시피"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredients"
+        ],
+        "title": "RecipeRequest"
+      },
+      "RecipeResponse": {
+        "properties": {
+          "dishes": {
+            "items": {
+              "$ref": "#/components/schemas/Dish"
+            },
+            "type": "array",
+            "title": "Dishes",
+            "description": "가족 레시피가 먼저 온다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dishes"
+        ],
+        "title": "RecipeResponse"
       },
       "ShoppingItem": {
         "properties": {
