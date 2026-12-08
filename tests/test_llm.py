@@ -202,3 +202,18 @@ def test_complete_json_returns_none_when_output_does_not_match_schema(
         _use(monkeypatch, e)
 
     assert llm.complete_json(SETTINGS, model="m", system="s", prompt="p", output=Answer) is None
+
+
+def test_complete_json_sends_image_block_before_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _use(monkeypatch, SimpleNamespace(parsed_output=Answer(text="네")))
+
+    llm.complete_json(
+        SETTINGS, model="m", system="s", prompt="p", output=Answer, image=("image/png", b"\x89PNG")
+    )
+
+    image, text = fake.kwargs["messages"][0]["content"]
+    assert image == {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="},
+    }
+    assert text == {"type": "text", "text": "p"}

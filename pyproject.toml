@@ -9,6 +9,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.34",
     "uvicorn>=0.56.0",
     "voyageai>=0.6.1",
 ]

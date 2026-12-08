@@ -5,6 +5,7 @@ from app.briefings import router as briefings
 from app.chat import router as chat
 from app.clone import router as clone
 from app.errors import add_problem_handlers
+from app.fridge import router as fridge
 from app.guides import router as guides
 from app.knowledge import router as knowledge
 from app.nags import router as nags
@@ -22,3 +23,5 @@ app.include_router(clone.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
 app.include_router(shopping.router, prefix="/v1")
 app.include_router(guides.router, prefix="/v1")
+app.include_router(fridge.router, prefix="/v1")
+app.include_router(fridge.recipes_router, prefix="/v1")
