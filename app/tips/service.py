@@ -42,6 +42,8 @@ _TOPIC_LABEL: dict[SafetyTopic, str] = {
 
 # 형식 오류가 나오면 한 번만 다시 만든다
 _ATTEMPTS = 2
+# 자동 판정에 실패하면 사람 검토로 넘긴다 (fail closed)
+_FALLBACK = "자동 판정 실패"
 
 _TASK = (
     "너는 생활 앱 '엄빠'에 사용자가 공개하려는 생활 노하우를 운영자가 검토하기 전에 분류한다. "
@@ -65,14 +67,15 @@ class TipJudgement(BaseModel):
 
 
 def _judge(prompt: str, llm: Llm) -> TipJudgement:
-    for _ in range(_ATTEMPTS):
-        judgement = llm(_TASK, prompt)
-        if judgement and judgement.reason.strip():
-            return judgement
-        logger.warning("노하우 검토 출력이 스키마와 맞지 않아 다시 생성한다")
-    raise ProblemError(
-        422, "CONTENT_BLOCKED", "노하우 신뢰성을 분류하지 못했습니다.", retryable=False
-    )
+    try:
+        for _ in range(_ATTEMPTS):
+            judgement = llm(_TASK, prompt)
+            if judgement and judgement.reason.strip():
+                return judgement
+            logger.warning("노하우 검토 출력이 스키마와 맞지 않아 다시 생성한다")
+    except ProblemError as e:
+        logger.warning("노하우 검토 LLM 호출 실패: %s", e.code)
+    return TipJudgement(reliability="needs_check", safety_related=False, reason=_FALLBACK)
 
 
 def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
@@ -93,6 +96,8 @@ def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
     reasons = []
     if judgement.reliability == "risky":
         reasons.append("위험 가능 내용")
+    elif judgement.reason == _FALLBACK:
+        reasons.append("신뢰성 자동 판정 실패")
     elif judgement.reliability == "needs_check":
         reasons.append("신뢰성 확인 필요")
     if findings:

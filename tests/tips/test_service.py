@@ -118,15 +118,25 @@ def test_regenerates_once_when_output_is_unusable(first: TipJudgement | None) ->
     assert len(llm.calls) == 2
 
 
-def test_blocks_when_regenerated_output_is_unusable_again() -> None:
+def test_falls_back_to_human_review_when_output_is_unusable_again() -> None:
+    req = TipReviewRequest(title="문의", body="010-1234-5678로 연락 주세요.")
     llm = FakeLlm(None, None)
 
-    with pytest.raises(ProblemError) as exc:
-        review_tip(SAFE, llm)
+    res = review_tip(req, llm)
 
-    assert (exc.value.status, exc.value.code, exc.value.retryable) == (
-        422,
-        "CONTENT_BLOCKED",
-        False,
-    )
     assert len(llm.calls) == 2
+    assert (res.recommendation, res.reliability) == ("needs_review", "needs_check")
+    assert res.reliability_reason == "자동 판정 실패"
+    assert [f.type for f in res.pii_findings] == ["phone"]
+    assert res.masked_body == "[전화번호]로 연락 주세요."
+
+
+@pytest.mark.parametrize("code", ["UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE"])
+def test_falls_back_to_human_review_when_llm_is_unavailable(code: str) -> None:
+    def failing(system: str, prompt: str) -> TipJudgement | None:
+        raise ProblemError(503, code, "LLM 오류", retryable=True)
+
+    res = review_tip(SAFE, failing)
+
+    assert (res.recommendation, res.reliability) == ("needs_review", "needs_check")
+    assert res.reliability_reason == "자동 판정 실패"

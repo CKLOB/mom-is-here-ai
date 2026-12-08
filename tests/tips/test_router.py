@@ -50,16 +50,16 @@ def test_returns_camel_case_review_with_light_model(
     assert seen["output"] is TipJudgement
 
 
-def test_unusable_output_is_problem_json(
+def test_unusable_output_falls_back_to_needs_review(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(llm, "complete_json", lambda settings, **kwargs: None)
 
     res = client.post("/v1/tips/review", json=BODY, headers=AUTH)
 
-    assert res.status_code == 422
-    assert res.headers["content-type"] == "application/problem+json"
-    assert res.json()["code"] == "CONTENT_BLOCKED"
+    assert res.status_code == 200
+    assert res.json()["recommendation"] == "needs_review"
+    assert res.json()["reliability"] == "needs_check"
 
 
 def test_requires_service_token(client: TestClient) -> None:
