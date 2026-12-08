@@ -2,9 +2,11 @@ from fastapi import FastAPI
 
 from app import health
 from app.errors import add_problem_handlers
+from app.nags import router as nags
 from app.patterns import router as patterns
 
 app = FastAPI(title="mom-is-here-ai", version="0.1.0")
 add_problem_handlers(app)
 app.include_router(health.router, prefix="/v1")
 app.include_router(patterns.router, prefix="/v1")
+app.include_router(nags.router, prefix="/v1")
