@@ -117,6 +117,52 @@
           }
         ]
       }
+    },
+    "/v1/knowledge/search": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "공통 생활 지식 검색",
+        "operationId": "search_knowledge_v1_knowledge_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -147,6 +193,124 @@
           "status"
         ],
         "title": "HealthResponse"
+      },
+      "KnowledgeHit": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "청크 id. `<원본 파일 이름>#<순번>`"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "요리",
+              "세탁",
+              "청소",
+              "주거",
+              "장보기"
+            ],
+            "title": "Category"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "sourceName": {
+            "type": "string",
+            "title": "Sourcename"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "title": "Sourceurl"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date",
+            "title": "Checkedat",
+            "description": "출처 내용을 마지막으로 확인한 날짜"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "description": "코사인 유사도. 클수록 질문과 가깝다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "category",
+          "content",
+          "sourceName",
+          "sourceUrl",
+          "checkedAt",
+          "score"
+        ],
+        "title": "KnowledgeHit"
+      },
+      "KnowledgeSearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Query",
+            "description": "검색할 생활 질문"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "요리",
+                  "세탁",
+                  "청소",
+                  "주거",
+                  "장보기"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "이 카테고리 안에서만 찾는다"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "description": "돌려받을 최대 청크 수",
+            "default": 5
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "KnowledgeSearchRequest"
+      },
+      "KnowledgeSearchResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeHit"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "title": "KnowledgeSearchResponse"
       },
       "NagRequest": {
         "properties": {

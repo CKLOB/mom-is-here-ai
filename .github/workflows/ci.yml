@@ -10,8 +10,18 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       UV_LOCKED: "1"
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
       # 이 레포는 SHA-256 객체 형식이라 actions/checkout을 쓸 수 없다 (actions/checkout#1843)
       - name: Checkout
