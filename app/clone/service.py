@@ -10,6 +10,7 @@ from app.clone.schemas import (
     ProfileItem,
 )
 from app.errors import ProblemError
+from app.prompt import untagged
 from app.style import find_forbidden_expressions
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ _DRAFT = (
 
 
 def _transcript(turns: list[InterviewTurn]) -> str:
-    body = "\n".join(f"질문: {t.question}\n답변: {t.answer}" for t in turns)
+    body = untagged("\n".join(f"질문: {t.question}\n답변: {t.answer}" for t in turns))
     return f"<인터뷰>\n{body}\n</인터뷰>"
 
 
@@ -80,7 +81,7 @@ def _grounded(items: list[ProfileItem], answers: list[str]) -> list[ProfileItem]
     for item in items:
         quotes = [_norm(q.strip("\"'“”‘’")) for q in item.quotes]
         # ponytail: 부분 문자열 일치만 본다. 짧은 인용이 근거를 부풀리면 최소 길이를 둔다
-        quotes = [q for q in quotes if q and any(q in a for a in answers)]
+        quotes = [q for q in quotes if q and any(untagged(q) in untagged(a) for a in answers)]
         if quotes:
             kept.append(ProfileItem(text=item.text, quotes=quotes))
     return kept
