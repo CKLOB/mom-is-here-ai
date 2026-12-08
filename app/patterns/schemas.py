@@ -1,15 +1,12 @@
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic.alias_generators import to_camel
+from pydantic import Field
+
+from app.schemas import CamelModel
 
 
-class _Camel(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True)
-
-
-class TaskHistory(_Camel):
+class TaskHistory(CamelModel):
     task_type: str = Field(min_length=1, max_length=50, description="작업 종류 (예: 세탁)")
     user_interval_days: int | None = Field(
         default=None,
@@ -22,11 +19,11 @@ class TaskHistory(_Camel):
     )
 
 
-class PatternRequest(_Camel):
+class PatternRequest(CamelModel):
     tasks: list[TaskHistory] = Field(max_length=100)
 
 
-class TaskPattern(_Camel):
+class TaskPattern(CamelModel):
     task_type: str
     interval_days: int | None = Field(description="반복 주기(일). 추정할 근거가 없으면 null")
     next_due_on: date | None = Field(description="다음 예정일. 주기나 최근 완료일이 없으면 null")
@@ -40,5 +37,5 @@ class TaskPattern(_Camel):
     sample_size: int = Field(ge=0, description="계산에 쓴 완료 간격 수")
 
 
-class PatternResponse(_Camel):
+class PatternResponse(CamelModel):
     patterns: list[TaskPattern]
