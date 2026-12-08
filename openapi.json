@@ -962,15 +962,13 @@
         "properties": {
           "title": {
             "type": "string",
-            "maxLength": 50,
             "title": "Title",
             "description": "작업 이름 (예: 수건 삶기)"
           },
           "dueHint": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 30
+                "type": "string"
               },
               {
                 "type": "null"

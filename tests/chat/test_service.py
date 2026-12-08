@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
-from app.chat.service import chat
+from app.chat.service import TaskList, chat
 from app.errors import ProblemError
 from app.knowledge.schemas import KnowledgeHit
 
@@ -28,7 +28,10 @@ def req(**patch: Any) -> ChatRequest:
 
 class Fakes:
     def __init__(
-        self, chunks: list[str], tasks: str = "[]", hits: list[KnowledgeHit] | None = None
+        self,
+        chunks: list[str],
+        tasks: TaskList | None = None,
+        hits: list[KnowledgeHit] | None = None,
     ) -> None:
         self.chunks = chunks
         self.tasks = tasks
@@ -45,13 +48,13 @@ class Fakes:
         self.stream_calls.append((system, messages))
         yield from self.chunks
 
-    def complete(self, system: str, prompt: str) -> str:
+    def extract(self, system: str, prompt: str) -> TaskList | None:
         self.complete_calls.append((system, prompt))
         return self.tasks
 
 
 def run(r: ChatRequest, f: Fakes) -> list[ChatDelta | ChatDone]:
-    return list(chat(r, f.retrieve, f.stream, f.complete))
+    return list(chat(r, f.retrieve, f.stream, f.extract))
 
 
 def test_streams_deltas_then_done_with_sources() -> None:
@@ -119,7 +122,7 @@ def test_sends_history_then_message_and_drops_leading_assistant_turns() -> None:
 )
 def test_blocks_forbidden_or_impersonating_text_mid_stream(chunks: list[str]) -> None:
     f = Fakes(chunks)
-    gen = chat(req(), f.retrieve, f.stream, f.complete)
+    gen = chat(req(), f.retrieve, f.stream, f.extract)
     seen: list[Any] = []
 
     with pytest.raises(ProblemError) as exc:
@@ -140,19 +143,24 @@ def test_ai_self_description_is_not_impersonation() -> None:
     assert isinstance(events[-1], ChatDone)
 
 
+def tasks(*items: tuple[str, str | None]) -> TaskList:
+    return TaskList.model_validate({"tasks": [{"title": t, "dueHint": d} for t, d in items]})
+
+
 @pytest.mark.parametrize(
-    ("raw", "expected"),
+    ("out", "expected"),
     [
-        ('[{"title": "니트 손세탁", "dueHint": "이번 주말"}]', [("니트 손세탁", "이번 주말")]),
-        ('```json\n[{"title": "수건 삶기"}]\n```', [("수건 삶기", None)]),
-        ("작업 없음", []),
-        ('[{"title": ""}]', []),
-        ('[{"title": "한심한 빨래 정리"}]', []),
+        (tasks(("니트 손세탁", "이번 주말")), [("니트 손세탁", "이번 주말")]),
+        (tasks(("수건 삶기", None), ("  ", None)), [("수건 삶기", None)]),
+        (tasks(("한심한 빨래 정리", None)), []),
+        (None, []),
     ],
-    ids=["plain", "fenced", "not-json", "empty-title", "blocked-title"],
+    ids=["with-due-hint", "blank-title-dropped", "blocked-title-dropped", "no-schema-output"],
 )
-def test_task_candidates_come_from_answer(raw: str, expected: list[Any]) -> None:
-    f = Fakes(["울 코스로 ", "돌려요."], tasks=raw)
+def test_task_candidates_come_from_answer(
+    out: TaskList | None, expected: list[tuple[str, str | None]]
+) -> None:
+    f = Fakes(["울 코스로 ", "돌려요."], tasks=out)
 
     done = run(req(), f)[-1]
 
@@ -166,7 +174,7 @@ def test_task_candidates_come_from_answer(raw: str, expected: list[Any]) -> None
 def test_task_extraction_outage_keeps_answer_and_sources() -> None:
     f = Fakes(["답"])
 
-    def down(system: str, prompt: str) -> str:
+    def down(system: str, prompt: str) -> TaskList | None:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 
     done = list(chat(req(), f.retrieve, f.stream, down))[-1]

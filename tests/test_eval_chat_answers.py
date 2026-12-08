@@ -29,7 +29,7 @@ def test_writes_line_that_evals_answers_reads() -> None:
     def stream(system: str, messages: list[Any]) -> Iterator[str]:
         yield from ["울 코스로 ", "돌려요."]
 
-    line = answer_line(CASE, "gentle", retrieve, stream, lambda s, p: "[]")
+    line = answer_line(CASE, "gentle", retrieve, stream, lambda s, p: None)
 
     answer = Answer.model_validate_json(line)
     assert answer.id == "wash-02" and answer.answer == "울 코스로 돌려요."
@@ -42,7 +42,7 @@ def test_failed_chat_becomes_empty_answer() -> None:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 
     answer = Answer.model_validate_json(
-        answer_line(CASE, "gentle", retrieve, stream, lambda s, p: "[]")
+        answer_line(CASE, "gentle", retrieve, stream, lambda s, p: None)
     )
 
     assert (answer.answer, answer.sources) == ("", [])

@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from app import llm
 from app.chat.router import get_retriever
+from app.chat.service import TaskList
 from app.config import Settings, get_settings
 from app.errors import ProblemError
 from app.knowledge.schemas import KnowledgeHit
@@ -61,9 +62,13 @@ def test_streams_delta_and_done_events_in_camel_case(
 ) -> None:
     seen: dict[str, Any] = {}
     monkeypatch.setattr(llm, "stream", fake_stream("완전히 ", "말려요.", seen=seen))
-    monkeypatch.setattr(
-        llm, "complete", lambda settings, **kw: '[{"title": "수건 삶기", "dueHint": "오늘"}]'
-    )
+    seen_json: dict[str, Any] = {}
+
+    def fake_json(settings: Settings, **kwargs: Any) -> TaskList:
+        seen_json.update(kwargs)
+        return TaskList.model_validate({"tasks": [{"title": "수건 삶기", "dueHint": "오늘"}]})
+
+    monkeypatch.setattr(llm, "complete_json", fake_json)
 
     res = client.post("/v1/chat", json=BODY, headers=AUTH)
 
@@ -89,6 +94,7 @@ def test_streams_delta_and_done_events_in_camel_case(
         ),
     ]
     assert seen["model"] == "claude-sonnet-5-5"
+    assert (seen_json["model"], seen_json["output"]) == ("claude-haiku-5-5", TaskList)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +120,7 @@ def test_failure_mid_stream_is_problem_error_event_then_close(
     retryable: bool,
 ) -> None:
     monkeypatch.setattr(llm, "stream", fake_stream(*chunks))
-    monkeypatch.setattr(llm, "complete", lambda settings, **kw: "[]")
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: None)
 
     res = client.post("/v1/chat", json=BODY, headers=AUTH)
 

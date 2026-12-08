@@ -59,11 +59,17 @@ def create_chat(
     def stream(system: str, messages: list[MessageParam]) -> Iterator[str]:
         return llm.stream(settings, model=settings.main_model, system=system, messages=messages)
 
-    def complete(system: str, prompt: str) -> str:
-        return llm.complete(settings, model=settings.light_model, system=system, prompt=prompt)
+    def extract(system: str, prompt: str) -> service.TaskList | None:
+        return llm.complete_json(
+            settings,
+            model=settings.light_model,
+            system=system,
+            prompt=prompt,
+            output=service.TaskList,
+        )
 
     try:
-        for event in service.chat(body, retrieve, stream, complete):
+        for event in service.chat(body, retrieve, stream, extract):
             yield _event("delta" if isinstance(event, ChatDelta) else "done", event)
     except ProblemError as e:
         yield _event("error", Problem.of(e, request))

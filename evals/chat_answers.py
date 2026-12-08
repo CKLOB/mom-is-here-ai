@@ -16,7 +16,7 @@ from anthropic.types import MessageParam
 
 from app import llm
 from app.chat.schemas import ChatDelta, ChatRequest
-from app.chat.service import Llm, Retrieve, StreamLlm, chat
+from app.chat.service import ExtractTasks, Retrieve, StreamLlm, TaskList, chat
 from app.config import get_settings
 from app.errors import ProblemError
 from app.knowledge.embedding import voyage_embedder
@@ -27,13 +27,13 @@ from evals.cases import Case, load_cases
 
 
 def answer_line(
-    case: Case, style: str, retrieve: Retrieve, stream: StreamLlm, complete: Llm
+    case: Case, style: str, retrieve: Retrieve, stream: StreamLlm, extract: ExtractTasks
 ) -> str:
     """evals.answers 한 줄. 차단·장애로 끝나면 빈 답으로 남겨 채점에서 실패로 센다."""
     req = ChatRequest.model_validate({"message": case.question, "style": style})
     text, sources = "", list[dict[str, str]]()
     try:
-        for event in chat(req, retrieve, stream, complete):
+        for event in chat(req, retrieve, stream, extract):
             if isinstance(event, ChatDelta):
                 text += event.text
             else:
@@ -61,10 +61,12 @@ def main() -> int:
         def stream(system: str, messages: list[MessageParam]) -> Iterator[str]:
             return llm.stream(settings, model=settings.main_model, system=system, messages=messages)
 
-        def complete(system: str, prompt: str) -> str:
-            return llm.complete(settings, model=settings.light_model, system=system, prompt=prompt)
+        def extract(system: str, prompt: str) -> TaskList | None:
+            return llm.complete_json(
+                settings, model=settings.light_model, system=system, prompt=prompt, output=TaskList
+            )
 
-        lines = [answer_line(c, args.style, retrieve, stream, complete) for c in load_cases()]
+        lines = [answer_line(c, args.style, retrieve, stream, extract) for c in load_cases()]
     args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 

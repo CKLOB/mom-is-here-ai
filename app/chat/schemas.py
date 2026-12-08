@@ -35,10 +35,10 @@ class ChatSource(CamelModel):
 
 
 class TaskCandidate(CamelModel):
-    title: str = Field(max_length=50, description="작업 이름 (예: 수건 삶기)")
+    # 구조화 출력 스키마로도 쓰므로 길이 제약을 두지 않는다. 길이는 프롬프트로 정한다
+    title: str = Field(description="작업 이름 (예: 수건 삶기)")
     due_hint: str | None = Field(
         default=None,
-        max_length=30,
         description=(
             "답변에 나온 시점 표현 그대로 (예: 오늘 저녁, 이번 주말). 날짜 계산은 server가 한다"
         ),
