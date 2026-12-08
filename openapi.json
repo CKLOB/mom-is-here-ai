@@ -427,6 +427,86 @@
           }
         ]
       }
+    },
+    "/v1/guides": {
+      "post": {
+        "tags": [
+          "guides"
+        ],
+        "summary": "맞춤형 생활 가이드 (SSE)",
+        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 가이드 텍스트 조각. 0개 이상\n- `done`: `GuideDone`. 준비물·단계·체크리스트·근거·작업 후보. 성공하면 마지막에 한 번. 구조화에 실패하면 준비물·단계·체크리스트·작업 후보는 빈 목록이다\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
+        "operationId": "create_guide_v1_guides_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/ChatDelta"
+                          },
+                          {
+                            "$ref": "#/components/schemas/GuideDone"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Problem"
+                          }
+                        ],
+                        "title": "Streamitem Create Guide V1 Guides Post"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -811,6 +891,114 @@
           "content"
         ],
         "title": "ChatTurn"
+      },
+      "GuideDone": {
+        "properties": {
+          "supplies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supplies",
+            "description": "준비물"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "단계별 안내. 순서대로"
+          },
+          "checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Checklist",
+            "description": "마친 뒤 확인할 항목"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "가이드 근거로 넘긴 공통 지식 청크"
+          },
+          "taskCandidates": {
+            "items": {
+              "$ref": "#/components/schemas/TaskCandidate"
+            },
+            "type": "array",
+            "title": "Taskcandidates",
+            "description": "사용자가 작업으로 등록할 만한 일"
+          }
+        },
+        "type": "object",
+        "required": [
+          "supplies",
+          "steps",
+          "checklist",
+          "sources",
+          "taskCandidates"
+        ],
+        "title": "GuideDone",
+        "description": "SSE `done` 이벤트. 스트림으로 보낸 가이드를 구조화한 결과다. 스트림의 마지막 이벤트다."
+      },
+      "GuideRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "description": "생활 질문이나 예정 작업 (예: 첫 이사 준비, 욕실 곰팡이 청소)"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment",
+            "description": "사용자 환경 (예: 원룸, 드럼 세탁기, 반려묘)"
+          },
+          "experience": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience",
+            "description": "관련 경험 (예: 처음 해 봄, 지난번에 얼룩이 남음)"
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "style"
+        ],
+        "title": "GuideRequest"
       },
       "HTTPValidationError": {
         "properties": {
