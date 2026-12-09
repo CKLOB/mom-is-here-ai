@@ -123,7 +123,7 @@
         "tags": [
           "knowledge"
         ],
-        "summary": "공통 생활 지식 검색",
+        "summary": "생활 지식 검색 (공통, familyId를 주면 가족 지식 포함)",
         "operationId": "search_knowledge_v1_knowledge_search_post",
         "requestBody": {
           "content": {
@@ -142,6 +142,239 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KnowledgeSearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/knowledge/family/{family_id}/items/{item_id}": {
+      "put": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "가족 승인 팁·레시피 색인",
+        "operationId": "upsert_family_item_v1_knowledge_family__family_id__items__item_id__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "family_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Family Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FamilyTip"
+                  },
+                  {
+                    "$ref": "#/components/schemas/app__knowledge__schemas__FamilyRecipe"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "tip": "#/components/schemas/FamilyTip",
+                    "recipe": "#/components/schemas/app__knowledge__schemas__FamilyRecipe"
+                  }
+                },
+                "title": "Item"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "가족 지식 한 건 삭제. 2xx는 삭제가 반영된 뒤 돌려준다",
+        "operationId": "delete_family_item_v1_knowledge_family__family_id__items__item_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "family_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Family Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge/family/{family_id}": {
+      "delete": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "가족 지식 전체 삭제 (동의 철회). 2xx는 삭제가 반영된 뒤 돌려준다",
+        "operationId": "delete_family_v1_knowledge_family__family_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "family_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Family Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge/family/answers/structure": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "부모 답변을 가족 지식 등록 형식으로 정리 (CON-03)",
+        "description": "응답 본문은 `PUT /v1/knowledge/family/{family_id}/items/{item_id}` 본문과 같다. 저장하지 않는다. server는 답변 제공자가 동의한 뒤에만 그대로 등록한다. 답변에서 쓸 수 있는 결과를 만들지 못하면 422 `CONTENT_BLOCKED`다.",
+        "operationId": "structure_answer_v1_knowledge_family_answers_structure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerStructureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/FamilyTip"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FamilyRecipe-Output"
+                    }
+                  ],
+                  "title": "Response Structure Answer V1 Knowledge Family Answers Structure Post",
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "tip": "#/components/schemas/FamilyTip",
+                      "recipe": "#/components/schemas/FamilyRecipe-Output"
+                    }
+                  }
                 }
               }
             }
@@ -302,6 +535,86 @@
         ]
       }
     },
+    "/v1/chat": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "기본 엄빠 AI 대화 (SSE)",
+        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 답변 텍스트 조각. 0개 이상\n- `done`: `ChatDone`. 근거, 작업 후보, 부모 질문 전달 제안. 성공하면 마지막에 한 번\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
+        "operationId": "create_chat_v1_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/ChatDelta"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ChatDone"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Problem"
+                          }
+                        ],
+                        "title": "Streamitem Create Chat V1 Chat Post"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/shopping-lists": {
       "post": {
         "tags": [
@@ -326,6 +639,224 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ShoppingListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/guides": {
+      "post": {
+        "tags": [
+          "guides"
+        ],
+        "summary": "맞춤형 생활 가이드 (SSE)",
+        "description": "`text/event-stream`으로 답한다. 이벤트 이름과 data 스키마:\n\n- `delta`: `ChatDelta`. 가이드 텍스트 조각. 0개 이상\n- `done`: `GuideDone`. 준비물·단계·체크리스트·근거·작업 후보. 성공하면 마지막에 한 번. 구조화에 실패하면 준비물·단계·체크리스트·작업 후보는 빈 목록이다\n- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. 그때까지 받은 `delta`는 버린다\n\n인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다.",
+        "operationId": "create_guide_v1_guides_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string",
+                      "contentMediaType": "application/json",
+                      "contentSchema": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/ChatDelta"
+                          },
+                          {
+                            "$ref": "#/components/schemas/GuideDone"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Problem"
+                          }
+                        ],
+                        "title": "Streamitem Create Guide V1 Guides Post"
+                      }
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/fridge": {
+      "post": {
+        "tags": [
+          "fridge"
+        ],
+        "summary": "냉장고 사진에서 식재료 후보 추정",
+        "operationId": "recognize_v1_fridge_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "냉장고 사진 (JPEG·PNG·GIF·WebP, 5MB 이하). 분석 뒤 버리고 저장하지 않는다"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "image"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/recipes": {
+      "post": {
+        "tags": [
+          "recipes"
+        ],
+        "summary": "확인된 재료로 요리·부족 재료·조리 단계 추천",
+        "operationId": "recommend_v1_recipes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/tips/review": {
+      "post": {
+        "tags": [
+          "tips"
+        ],
+        "summary": "공유 노하우 게시 전 검토 보조",
+        "operationId": "create_review_v1_tips_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TipReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TipReviewResponse"
                 }
               }
             }
@@ -393,6 +924,51 @@
           "name"
         ],
         "title": "Amount"
+      },
+      "AnswerStructureRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "description": "부모에게 보낸 질문"
+          },
+          "answer": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Answer",
+            "description": "부모가 쓴 답변 원문"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "title": "AnswerStructureRequest"
+      },
+      "AskParent": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "description": "부모에게 보낼 질문. 자녀가 부모에게 묻는 말투로 다듬었다"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "제안 이유. 사용자에게 보여 준다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "reason"
+        ],
+        "title": "AskParent",
+        "description": "실제 부모에게 질문 전달 제안 (CON-03). server는 사용자가 승인한 뒤에만 보낸다."
       },
       "BriefingItem": {
         "properties": {
@@ -588,6 +1164,566 @@
         ],
         "title": "CalendarEvent"
       },
+      "ChatDelta": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ChatDelta",
+        "description": "SSE `delta` 이벤트. 답변 텍스트 조각이다. 이어 붙이면 답변 전체가 된다."
+      },
+      "ChatDone": {
+        "properties": {
+          "sources": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatSource"
+                },
+                {
+                  "$ref": "#/components/schemas/FamilySource"
+                },
+                {
+                  "$ref": "#/components/schemas/ProfileSource"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "origin",
+                "mapping": {
+                  "common": "#/components/schemas/ChatSource",
+                  "family": "#/components/schemas/FamilySource",
+                  "parentProfile": "#/components/schemas/ProfileSource"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만"
+          },
+          "taskCandidates": {
+            "items": {
+              "$ref": "#/components/schemas/TaskCandidate"
+            },
+            "type": "array",
+            "title": "Taskcandidates",
+            "description": "사용자가 작업으로 등록할 만한 일"
+          },
+          "askParent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskParent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "부모 연결(familyId나 parentProfile)이 있는데 가족 지식과 부모 프로필이 이 질문을 다루지 못했을 때만 있다. 자동으로 보내지 않는다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sources",
+          "taskCandidates"
+        ],
+        "title": "ChatDone",
+        "description": "SSE `done` 이벤트. 스트림의 마지막 이벤트다."
+      },
+      "ChatRequest": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message",
+            "description": "이번 사용자 메시지"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatTurn"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "History",
+            "description": "최근 대화. 오래된 것부터. server가 고른다",
+            "default": []
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          },
+          "parentProfile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParentProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
+          },
+          "familyId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Familyid",
+            "description": "주면 이 가족이 승인한 팁·레시피(KNW-03)도 찾아 근거로 쓴다. 없으면 공통 지식만 쓴다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "style"
+        ],
+        "title": "ChatRequest"
+      },
+      "ChatSource": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "common",
+            "title": "Origin",
+            "description": "공통 지식"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "공통 지식 청크 id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "요리",
+              "세탁",
+              "청소",
+              "주거",
+              "장보기"
+            ],
+            "title": "Category"
+          },
+          "sourceName": {
+            "type": "string",
+            "title": "Sourcename"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "title": "Sourceurl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "origin",
+          "id",
+          "title",
+          "category",
+          "sourceName",
+          "sourceUrl"
+        ],
+        "title": "ChatSource"
+      },
+      "ChatTurn": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatTurn"
+      },
+      "Dish": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "요리 이름"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "family",
+              "common"
+            ],
+            "title": "Source",
+            "description": "family: 가족 레시피 그대로, common: AI가 제안한 일반 요리"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "title": "Ingredients",
+            "description": "필요한 재료 전체. name과 함께 /v1/shopping-lists의 recipes 항목이 된다"
+          },
+          "missingIngredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "title": "Missingingredients",
+            "description": "보유 재료에 없는 재료"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "조리 단계 (순서대로)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "source",
+          "ingredients",
+          "missingIngredients",
+          "steps"
+        ],
+        "title": "Dish"
+      },
+      "FamilyKnowledgeHit": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "family",
+            "title": "Origin",
+            "description": "가족이 승인한 지식",
+            "default": "family"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "server가 준 가족 지식 itemId"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "tip",
+              "recipe"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Ingredient"
+            },
+            "type": "array",
+            "title": "Ingredients",
+            "description": "레시피 재료. 팁이면 빈 목록"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "레시피 조리 단계. 팁이면 빈 목록"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "description": "코사인 유사도. 클수록 질문과 가깝다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "content",
+          "ingredients",
+          "steps",
+          "score"
+        ],
+        "title": "FamilyKnowledgeHit"
+      },
+      "FamilyRecipe-Output": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "recipe",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Content",
+            "description": "레시피 소개나 요령"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Ingredient"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Steps",
+            "description": "조리 단계. 순서대로"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "content",
+          "ingredients",
+          "steps"
+        ],
+        "title": "FamilyRecipe"
+      },
+      "FamilySource": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "family",
+            "title": "Origin",
+            "description": "가족이 승인한 팁·레시피"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "server가 준 가족 지식 itemId"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "tip",
+              "recipe"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "origin",
+          "id",
+          "kind",
+          "title"
+        ],
+        "title": "FamilySource"
+      },
+      "FamilyTip": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "tip",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "content"
+        ],
+        "title": "FamilyTip"
+      },
+      "FridgeResponse": {
+        "properties": {
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/IngredientCandidate"
+            },
+            "type": "array",
+            "title": "Ingredients",
+            "description": "사용자가 확인·수정할 재료 후보. 신선도·소비기한·섭취 안전은 판정하지 않는다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredients"
+        ],
+        "title": "FridgeResponse"
+      },
+      "GuideDone": {
+        "properties": {
+          "supplies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supplies",
+            "description": "준비물"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "단계별 안내. 순서대로"
+          },
+          "checklist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Checklist",
+            "description": "마친 뒤 확인할 항목"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ChatSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "가이드 근거로 넘긴 공통 지식 청크"
+          },
+          "taskCandidates": {
+            "items": {
+              "$ref": "#/components/schemas/TaskCandidate"
+            },
+            "type": "array",
+            "title": "Taskcandidates",
+            "description": "사용자가 작업으로 등록할 만한 일"
+          }
+        },
+        "type": "object",
+        "required": [
+          "supplies",
+          "steps",
+          "checklist",
+          "sources",
+          "taskCandidates"
+        ],
+        "title": "GuideDone",
+        "description": "SSE `done` 이벤트. 스트림으로 보낸 가이드를 구조화한 결과다. 스트림의 마지막 이벤트다."
+      },
+      "GuideRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "description": "생활 질문이나 예정 작업 (예: 첫 이사 준비, 욕실 곰팡이 청소)"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment",
+            "description": "사용자 환경 (예: 원룸, 드럼 세탁기, 반려묘)"
+          },
+          "experience": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experience",
+            "description": "관련 경험 (예: 처음 해 봄, 지난번에 얼룩이 남음)"
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "description": "안내 스타일 (AI-02)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "style"
+        ],
+        "title": "GuideRequest"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -614,6 +1750,80 @@
           "status"
         ],
         "title": "HealthResponse"
+      },
+      "Ingredient": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount",
+            "description": "예: `2큰술`"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "Ingredient"
+      },
+      "IngredientCandidate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "사진에서 추정한 식재료 이름"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "사진으로 짐작한 대략의 수량. 보장하지 않으며 모르면 null"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "수량 단위 (예: 개, 모, 봉지). 없으면 null"
+          },
+          "uncertain": {
+            "type": "boolean",
+            "title": "Uncertain",
+            "description": "가려지거나 흐려 확실하지 않은 후보. 사용자가 확인해야 한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "quantity",
+          "unit",
+          "uncertain"
+        ],
+        "title": "IngredientCandidate"
       },
       "InterviewNextRequest": {
         "properties": {
@@ -699,6 +1909,13 @@
       },
       "KnowledgeHit": {
         "properties": {
+          "origin": {
+            "type": "string",
+            "const": "common",
+            "title": "Origin",
+            "description": "공통 지식",
+            "default": "common"
+          },
           "id": {
             "type": "string",
             "title": "Id",
@@ -782,15 +1999,29 @@
               }
             ],
             "title": "Category",
-            "description": "이 카테고리 안에서만 찾는다"
+            "description": "공통 지식을 이 카테고리 안에서만 찾는다. 가족 지식은 카테고리가 없어 걸러지지 않는다"
           },
           "limit": {
             "type": "integer",
             "maximum": 20.0,
             "minimum": 1.0,
             "title": "Limit",
-            "description": "돌려받을 최대 청크 수",
+            "description": "돌려받을 최대 결과 수",
             "default": 5
+          },
+          "familyId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Familyid",
+            "description": "주면 이 가족의 지식을 공통 지식과 함께 찾아 앞에 둔다. 없으면 가족 지식은 돌려주지 않는다"
           }
         },
         "type": "object",
@@ -803,10 +2034,25 @@
         "properties": {
           "results": {
             "items": {
-              "$ref": "#/components/schemas/KnowledgeHit"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/KnowledgeHit"
+                },
+                {
+                  "$ref": "#/components/schemas/FamilyKnowledgeHit"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "origin",
+                "mapping": {
+                  "common": "#/components/schemas/KnowledgeHit",
+                  "family": "#/components/schemas/FamilyKnowledgeHit"
+                }
+              }
             },
             "type": "array",
-            "title": "Results"
+            "title": "Results",
+            "description": "가족 지식이 먼저, 그다음 공통 지식. 각각 가까운 순"
           }
         },
         "type": "object",
@@ -901,6 +2147,89 @@
         ],
         "title": "NagSituation"
       },
+      "ParentProfile": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "enum": [
+              "엄마",
+              "아빠"
+            ],
+            "title": "Label",
+            "description": "답변에서 부를 부모 호칭"
+          },
+          "lifestyleTips": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Lifestyletips",
+            "default": []
+          },
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Advice",
+            "default": []
+          },
+          "expressionTraits": {
+            "items": {
+              "$ref": "#/components/schemas/ParentProfileItem"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Expressiontraits",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "ParentProfile"
+      },
+      "ParentProfileItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Id",
+            "description": "server의 프로필 항목 id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "description": "부모가 승인한 항목 요약"
+          },
+          "quotes": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Quotes",
+            "description": "부모 답변 원문 인용. AI는 이것만 부모 말로 인용한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "quotes"
+        ],
+        "title": "ParentProfileItem",
+        "description": "clone ProfileItem과 같은 모양에 server의 항목 id를 더한다."
+      },
       "PatternRequest": {
         "properties": {
           "tasks": {
@@ -962,6 +2291,101 @@
           "taskType"
         ],
         "title": "PendingTask"
+      },
+      "PiiFinding": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "rrn",
+              "phone",
+              "email",
+              "account",
+              "address"
+            ],
+            "title": "Type",
+            "description": "rrn: 주민등록번호, phone: 전화번호, email: 이메일, account: 계좌번호, address: 번지·동호수·도로명 주소"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "title",
+              "body"
+            ],
+            "title": "Field",
+            "description": "발견한 필드"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start",
+            "description": "필드 원문에서 시작 위치 (유니코드 코드 포인트 기준, 포함)"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End",
+            "description": "필드 원문에서 끝 위치 (유니코드 코드 포인트 기준, 제외)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "field",
+          "start",
+          "end"
+        ],
+        "title": "PiiFinding"
+      },
+      "Problem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "기계용 코드. 예: INVALID_INPUT, CONTENT_BLOCKED, UPSTREAM_TIMEOUT"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable"
+          },
+          "requestId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "status",
+          "detail",
+          "code",
+          "retryable",
+          "requestId"
+        ],
+        "title": "Problem",
+        "description": "RFC 9457 Problem Details 본문. SSE `error` 이벤트도 같은 본문을 쓴다 (ADR 0002 §6)."
       },
       "ProfileDraft": {
         "properties": {
@@ -1040,6 +2464,42 @@
         ],
         "title": "ProfileItem"
       },
+      "ProfileSource": {
+        "properties": {
+          "origin": {
+            "type": "string",
+            "const": "parentProfile",
+            "title": "Origin",
+            "description": "승인된 부모 프로필"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "부모 프로필 항목 id"
+          },
+          "label": {
+            "type": "string",
+            "enum": [
+              "엄마",
+              "아빠"
+            ],
+            "title": "Label"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "항목 요약"
+          }
+        },
+        "type": "object",
+        "required": [
+          "origin",
+          "id",
+          "label",
+          "text"
+        ],
+        "title": "ProfileSource"
+      },
       "Recipe": {
         "properties": {
           "name": {
@@ -1065,6 +2525,51 @@
           "ingredients"
         ],
         "title": "Recipe"
+      },
+      "RecipeRequest": {
+        "properties": {
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients",
+            "description": "사용자가 확인·수정한 보유 재료. 사진 인식 없이 직접 입력해도 된다"
+          },
+          "familyRecipes": {
+            "items": {
+              "$ref": "#/components/schemas/app__fridge__schemas__FamilyRecipe"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Familyrecipes",
+            "description": "server가 넘기는 승인된 가족 레시피"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ingredients"
+        ],
+        "title": "RecipeRequest"
+      },
+      "RecipeResponse": {
+        "properties": {
+          "dishes": {
+            "items": {
+              "$ref": "#/components/schemas/Dish"
+            },
+            "type": "array",
+            "title": "Dishes",
+            "description": "가족 레시피가 먼저 온다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dishes"
+        ],
+        "title": "RecipeResponse"
       },
       "ShoppingItem": {
         "properties": {
@@ -1163,6 +2668,32 @@
           "items"
         ],
         "title": "ShoppingListResponse"
+      },
+      "TaskCandidate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "작업 이름 (예: 수건 삶기)"
+          },
+          "dueHint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duehint",
+            "description": "답변에 나온 시점 표현 그대로 (예: 오늘 저녁, 이번 주말). 날짜 계산은 server가 한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "TaskCandidate"
       },
       "TaskHistory": {
         "properties": {
@@ -1280,6 +2811,111 @@
         ],
         "title": "TaskPattern"
       },
+      "TipReviewRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "description": "노하우 제목"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "description": "노하우 본문"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "body"
+        ],
+        "title": "TipReviewRequest"
+      },
+      "TipReviewResponse": {
+        "properties": {
+          "piiFindings": {
+            "items": {
+              "$ref": "#/components/schemas/PiiFinding"
+            },
+            "type": "array",
+            "title": "Piifindings",
+            "description": "개인정보 위치. 필드별 글 순서"
+          },
+          "maskedTitle": {
+            "type": "string",
+            "title": "Maskedtitle",
+            "description": "개인정보를 [전화번호] 같은 이름으로 가린 제목"
+          },
+          "maskedBody": {
+            "type": "string",
+            "title": "Maskedbody",
+            "description": "개인정보를 가린 본문"
+          },
+          "reliability": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "needs_check",
+              "risky"
+            ],
+            "title": "Reliability",
+            "description": "verified: 확인된 상식, needs_check: 확인 필요, risky: 위험 가능(안전 관련)"
+          },
+          "reliabilityReason": {
+            "type": "string",
+            "title": "Reliabilityreason",
+            "description": "신뢰성 판단 근거 한 문장 (AI)"
+          },
+          "safetyTopics": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "gas",
+                "electricity",
+                "chemicals",
+                "food"
+              ]
+            },
+            "type": "array",
+            "title": "Safetytopics",
+            "description": "안전 관련 주제. gas: 가스, electricity: 전기, chemicals: 화학제품 혼합, food: 식품 안전. 하나라도 있으면 publish를 권고하지 않는다"
+          },
+          "recommendation": {
+            "type": "string",
+            "enum": [
+              "publish",
+              "needs_review",
+              "reject"
+            ],
+            "title": "Recommendation",
+            "description": "권고일 뿐이다. 게시·반려는 server와 운영자가 정한다"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "description": "권고 근거 (운영자용)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "piiFindings",
+          "maskedTitle",
+          "maskedBody",
+          "reliability",
+          "reliabilityReason",
+          "safetyTopics",
+          "recommendation",
+          "reasons"
+        ],
+        "title": "TipReviewResponse"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -1381,6 +3017,97 @@
           "condition"
         ],
         "title": "Weather"
+      },
+      "app__fridge__schemas__FamilyRecipe": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "description": "가족 레시피 이름"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Amount"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Steps",
+            "description": "조리 단계 (순서대로)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "ingredients",
+          "steps"
+        ],
+        "title": "FamilyRecipe"
+      },
+      "app__knowledge__schemas__FamilyRecipe": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "recipe",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Content",
+            "description": "레시피 소개나 요령"
+          },
+          "ingredients": {
+            "items": {
+              "$ref": "#/components/schemas/Ingredient"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ingredients"
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Steps",
+            "description": "조리 단계. 순서대로"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "content",
+          "ingredients",
+          "steps"
+        ],
+        "title": "FamilyRecipe"
       }
     },
     "securitySchemes": {

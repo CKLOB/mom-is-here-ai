@@ -1,14 +1,22 @@
 """LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다."""
 
+import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
+from typing import Literal
 
 import anthropic
 import pydantic
+from anthropic.types import MessageParam
 
 from app.config import Settings
 from app.errors import ProblemError
+
+# 이미지 입력이 받는 형식
+ImageType = Literal["image/jpeg", "image/png", "image/gif", "image/webp"]
+# (media_type, 원본 바이트). 요청 안에서만 쓰고 저장하지 않는다 (ADR 0002 §3)
+type Image = tuple[ImageType, bytes]
 
 # ponytail: 고정 타임아웃·재시도. 엔드포인트마다 달라야 하면 complete 인자로 올린다.
 _TIMEOUT_SECONDS = 10.0
@@ -67,21 +75,68 @@ def complete_json[T: pydantic.BaseModel](
     output: type[T],
     max_tokens: int = 2048,
     timeout: float = _TIMEOUT_SECONDS,
+    image: Image | None = None,
 ) -> T | None:
     """구조화 출력(output_config.format)으로 output 스키마에 맞는 응답을 받는다.
 
-    거절이나 max_tokens 잘림으로 스키마 응답이 없으면 None이다.
+    거절이나 max_tokens 잘림으로 스키마 응답이 없으면 None이다. image가 있으면 프롬프트 앞에 붙인다.
     """
+    content: str | list[anthropic.types.ContentBlockParam] = prompt
+    if image:
+        media_type, data = image
+        content = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": media_type,
+                    "data": base64.standard_b64encode(data).decode(),
+                },
+            },
+            {"type": "text", "text": prompt},
+        ]
     try:
         with _upstream_errors():
             response = _client(_key(settings)).messages.parse(
                 model=model,
                 max_tokens=max_tokens,
                 system=system,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": content}],
                 output_format=output,
                 timeout=timeout,
             )
     except pydantic.ValidationError:
         return None
     return response.parsed_output
+
+
+def stream(
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[MessageParam],
+    max_tokens: int = 2048,
+) -> Iterator[str]:
+    """응답 텍스트 조각을 받는 대로 내보낸다. 일부를 내보낸 뒤에도 ProblemError가 날 수 있다."""
+    try:
+        with (
+            _upstream_errors(),
+            _client(_key(settings)).messages.stream(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=messages,
+                output_config={"effort": "low"},
+            ) as s,
+        ):
+            yield from s.text_stream
+    except anthropic.APIStatusError as e:
+        # 스트림 도중 SSE error 이벤트(과부하 등)는 HTTP 200 위에서 일반 APIStatusError로 온다.
+        # 4xx(잘못된 키·요청)는 complete()와 같이 그대로 올린다. 재시도해도 안 되는 우리 쪽
+        # 버그이므로 UPSTREAM_*로 숨기지 않고 INTERNAL_ERROR로 기록한다
+        if e.status_code >= 400:
+            raise
+        raise ProblemError(
+            503, "UPSTREAM_UNAVAILABLE", "LLM 응답 스트림이 중단되었습니다.", retryable=True
+        ) from e
