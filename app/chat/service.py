@@ -160,15 +160,16 @@ _IMPERSONATION = re.compile(
 
 
 _PARENT_WORDS = {"엄마": "엄마|어머니|어머님", "아빠": "아빠|아버지|아버님"}
-_QUOTE = re.compile(r'["“]([^"“”\n]+)["”]')
+_QUOTE_MARKS = "\"“”'‘’「」『』"
+_QUOTE = re.compile(r'["“]([^"“”\n]+)["”]|[\'‘]([^\'‘’\n]+)[\'’]|「([^「」\n]+)」|『([^『』\n]+)』')
 
 
 def _said_by(words: str, before: str, after: str) -> bool:
     # ponytail: 같은 문장 안 인용 앞 20자·뒤 10자에 부모 호칭이 있으면 부모 말로 본다.
     # 간접 인용("엄마는 ~하라고 했어요")은 못 잡는다. 놓치면 분류 모델 검사로 올린다
     return bool(
-        re.search(rf'(?:{words})[^.!?\n"“”]{{0,20}}$', before)
-        or re.match(rf'^[^.!?\n"“”]{{0,10}}(?:{words})', after)
+        re.search(rf"(?:{words})[^.!?\n{_QUOTE_MARKS}]{{0,20}}$", before)
+        or re.match(rf"^[^.!?\n{_QUOTE_MARKS}]{{0,10}}(?:{words})", after)
     )
 
 
@@ -189,7 +190,8 @@ class Quotes:
             before, after = text[: m.start()], text[m.end() :]
             if not _said_by(any_parent, before, after):
                 continue
-            if not (_said_by(self.label, before, after) and _norm_quote(m[1]) in self.approved):
+            quote = next(g for g in m.groups() if g)
+            if not (_said_by(self.label, before, after) and _norm_quote(quote) in self.approved):
                 return True
         return False
 
