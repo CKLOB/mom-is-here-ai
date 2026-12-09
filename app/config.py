@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     tts_model: str = "eleven_v3"
     tts_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
 
+    # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
+    call_ticket_secret: SecretStr | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:
