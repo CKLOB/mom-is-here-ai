@@ -1,19 +1,36 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import psycopg
 from fastapi import FastAPI
 
 from app import health
 from app.briefings import router as briefings
 from app.chat import router as chat
 from app.clone import router as clone
+from app.config import get_settings
 from app.errors import add_problem_handlers
 from app.fridge import router as fridge
 from app.guides import router as guides
 from app.knowledge import router as knowledge
+from app.knowledge.service import ensure_schema
 from app.nags import router as nags
 from app.patterns import router as patterns
 from app.shopping import router as shopping
 from app.tips import router as tips
 
-app = FastAPI(title="mom-is-here-ai", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # ingest 전에도 가족 지식 PUT·검색이 되도록 지식 테이블을 만든다 (#47)
+    settings = app.dependency_overrides.get(get_settings, get_settings)()
+    if "database_url" in settings.model_fields_set:
+        with psycopg.connect(settings.database_url.get_secret_value()) as conn:
+            ensure_schema(conn)
+    yield
+
+
+app = FastAPI(title="mom-is-here-ai", version="0.1.0", lifespan=lifespan)
 add_problem_handlers(app)
 app.include_router(health.router, prefix="/v1")
 app.include_router(patterns.router, prefix="/v1")
