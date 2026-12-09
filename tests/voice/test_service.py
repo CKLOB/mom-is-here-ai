@@ -133,6 +133,18 @@ def test_upstream_failures_map_to_retryable_problems(
             assert (e.value.status, e.value.code, e.value.retryable) == (status, code, True)
 
 
-def test_client_errors_are_not_hidden_as_upstream_problems() -> None:
-    with _client(lambda r: httpx.Response(401)) as client, pytest.raises(httpx.HTTPStatusError):
+@pytest.mark.parametrize("status", [400, 422])
+def test_transcribe_maps_unreadable_audio_to_invalid_input(status: int) -> None:
+    with _client(lambda r: httpx.Response(status)) as client, pytest.raises(ProblemError) as e:
+        transcribe(client, SETTINGS, b"abc", "audio/mp4")
+
+    assert (e.value.status, e.value.code, e.value.retryable) == (422, "INVALID_INPUT", False)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_key_errors_are_not_hidden_as_client_or_upstream_problems(status: int) -> None:
+    with (
+        _client(lambda r: httpx.Response(status)) as client,
+        pytest.raises(httpx.HTTPStatusError),
+    ):
         transcribe(client, SETTINGS, b"abc", "audio/mp4")

@@ -67,13 +67,23 @@ def _post(http: httpx.Client, settings: Settings, path: str, **kwargs: Any) -> h
 
 def transcribe(http: httpx.Client, settings: Settings, audio: bytes, content_type: str) -> str:
     """음성 파일 하나를 한국어 텍스트로 바꾼다 (Scribe 배치)."""
-    response = _post(
-        http,
-        settings,
-        "/speech-to-text",
-        data={"model_id": settings.stt_model, "language_code": "ko", "tag_audio_events": "false"},
-        files={"file": ("audio", audio, content_type)},
-    )
+    try:
+        response = _post(
+            http,
+            settings,
+            "/speech-to-text",
+            data={
+                "model_id": settings.stt_model,
+                "language_code": "ko",
+                "tag_audio_events": "false",
+            },
+            files={"file": ("audio", audio, content_type)},
+        )
+    except httpx.HTTPStatusError as e:
+        # 400·422는 디코딩할 수 없거나 지원하지 않는 음성이다. 401·403(키 문제)은 그대로 올린다
+        if e.response.status_code in (400, 422):
+            raise _invalid(422, "음성을 인식할 수 없는 형식입니다.") from e
+        raise
     return str(response.json()["text"])
 
 
