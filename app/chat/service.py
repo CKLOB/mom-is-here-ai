@@ -161,7 +161,17 @@ _IMPERSONATION = re.compile(
 
 _PARENT_WORDS = {"엄마": "엄마|어머니|어머님", "아빠": "아빠|아버지|아버님"}
 _QUOTE_MARKS = "\"“”'‘’「」『』"
-_QUOTE = re.compile(r'["“]([^"“”\n]+)["”]|[\'‘]([^\'‘’\n]+)[\'’]|「([^「」\n]+)」|『([^『』\n]+)』')
+# 종류별로 따로 찾는다: 한 종류 인용 안에 다른 종류 인용이 숨어도 검사한다.
+# ASCII 작은따옴표는 영문자 사이(don't)면 따옴표로 보지 않는다
+_QUOTES = [
+    re.compile(p)
+    for p in (
+        r'["“]([^"“”\n]+)["”]',
+        r"(?<![A-Za-z])['‘]([^'‘’\n]+)['’](?![A-Za-z])",
+        r"「([^「」\n]+)」",
+        r"『([^『』\n]+)』",
+    )
+]
 
 
 def _said_by(words: str, before: str, after: str) -> bool:
@@ -186,12 +196,11 @@ class Quotes:
 
     def fabricated(self, text: str) -> bool:
         any_parent = "|".join(_PARENT_WORDS.values())
-        for m in _QUOTE.finditer(text):
+        for m in (m for q in _QUOTES for m in q.finditer(text)):
             before, after = text[: m.start()], text[m.end() :]
             if not _said_by(any_parent, before, after):
                 continue
-            quote = next(g for g in m.groups() if g)
-            if not (_said_by(self.label, before, after) and _norm_quote(quote) in self.approved):
+            if not (_said_by(self.label, before, after) and _norm_quote(m[1]) in self.approved):
                 return True
         return False
 

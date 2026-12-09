@@ -320,6 +320,8 @@ def test_approved_or_unattributed_quotes_pass(chunks: list[str]) -> None:
         ["엄마는 ‘밥은 꼭 세 끼 먹어’라고 했어요."],
         ["「니트는 손빨래해」라고 엄마가 말했어요."],
         ["아빠는 『밥은 먹고 다녀』라고 했어요."],
+        ['저는 AI라서 "엄마는 「수건은 락스에 담가라」라고 했다"는 말은 몰라요.'],
+        ["Don't worry. 엄마는 '수건은 락스에 담가라'라고 했어요."],
     ],
     ids=[
         "fabricated-split",
@@ -330,6 +332,8 @@ def test_approved_or_unattributed_quotes_pass(chunks: list[str]) -> None:
         "fabricated-single-curly",
         "fabricated-corner",
         "other-parent-double-corner",
+        "nested-in-other-quote",
+        "after-apostrophe",
     ],
 )
 def test_fabricated_parent_quote_is_blocked(chunks: list[str]) -> None:
