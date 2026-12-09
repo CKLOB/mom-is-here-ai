@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import logging
@@ -20,6 +21,11 @@ from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
 
 SECRET = "call-secret"
+# 가짜 LLM이 여기서 멈춰 AI가 계속 말하는 중인 상태를 만든다
+HANG = "<hang>"
+# 가짜 TTS가 이 글자가 든 문장을 2초 분량 PCM으로 만든다 (16kHz 16비트 = 초당 32000바이트)
+LONG = "긴"
+LONG_PCM = b"\x00" * 64000
 CTX = json.dumps({"style": "gentle", "history": []}, ensure_ascii=False)
 
 
@@ -43,6 +49,7 @@ class Fakes:
         self.frames: list[bytes] = []
         self.spoken: list[tuple[str, str | None]] = []
         self.prompts: list[tuple[str, list[MessageParam]]] = []
+        self.cancelled = 0
 
     async def transcribe(self, audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
         async for frame in audio:
@@ -53,12 +60,18 @@ class Fakes:
 
     async def speak(self, text: str, voice_id: str | None) -> AsyncIterator[bytes]:
         self.spoken.append((text, voice_id))
-        yield f"<{text}>".encode()
+        yield LONG_PCM if LONG in text else f"<{text}>".encode()
 
     async def reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         self.prompts.append((system, messages))
-        for chunk in next(self.replies):
-            yield chunk
+        try:
+            for chunk in next(self.replies):
+                if chunk == HANG:
+                    await asyncio.Event().wait()
+                yield chunk
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
 
     def deps(self) -> service.CallDeps:
         return service.CallDeps(
@@ -230,3 +243,69 @@ def test_audio_and_transcripts_never_reach_logs(
 
     assert "secret question" not in caplog.text and "비밀 답변" not in caplog.text
     assert any("지연" in r.getMessage() for r in caplog.records)
+
+
+def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestClient) -> None:
+    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)  # 첫 문장(1ms 미만 분량) 재생이 끝난 뒤 말한다
+        ws.send_bytes(b"partial:wait")
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        ws.send_json({"type": "end"})
+
+    assert fakes.cancelled == 1
+    assert fakes.prompts[1][1] == [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "첫 문장이에요."},
+        {"role": "user", "content": "q2"},
+    ]
+
+
+def test_app_interrupt_control_cancels_reply(client: TestClient) -> None:
+    fakes = use(Fakes(["첫 문장이에요. ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_json({"type": "interrupt"})
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_json({"type": "end"})
+
+    assert fakes.cancelled == 1
+
+
+def test_barge_in_keeps_only_sentences_already_played(client: TestClient) -> None:
+    fakes = use(Fakes(["짧아요. ", f"{LONG} 문장이에요. ", HANG], ["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<짧아요.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == LONG_PCM
+        # 짧은 문장은 재생이 끝났고, 2초 분량인 긴 문장은 아직 재생 중이다
+        time.sleep(0.05)
+        ws.send_bytes(b"partial:wait")
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_bytes(b"final:q2")
+        ws.receive_bytes()
+        ws.send_json({"type": "end"})
+
+    assert fakes.prompts[1][1][1] == {"role": "assistant", "content": "짧아요."}
+
+
+def test_speech_while_ai_is_silent_does_not_interrupt(client: TestClient) -> None:
+    use(Fakes(["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_json({"type": "interrupt"})
+        ws.send_bytes(b"final:q1")
+        # interrupt 없이 바로 답한다
+        assert ws.receive_bytes() == "<네.>".encode()
+        ws.send_json({"type": "end"})

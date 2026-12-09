@@ -20,13 +20,20 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
-from app.calls.schemas import CallContext, CallControl, CallError, Latency, Listening
+from app.calls.schemas import (
+    CallContext,
+    CallControl,
+    CallError,
+    Interrupt,
+    Latency,
+    Listening,
+)
 from app.calls.ticket import Ticket
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn
 from app.errors import Problem, ProblemError
 from app.knowledge.schemas import SearchHit
-from app.voice.service import Heard
+from app.voice.service import CALL_SAMPLE_RATE, Heard
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +65,7 @@ FALLBACK = "그 이야기는 제가 말씀드리기 어려워요."
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
 _AUDIO_QUEUE = 500
+_BYTES_PER_SECOND = CALL_SAMPLE_RATE * 2
 
 # 문장 끝: 마침표류 바로 뒤 공백, 또는 줄바꿈. 공백이 없으면(3.5, 스트림 끝) 아직 자르지 않는다.
 # 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
@@ -141,11 +149,14 @@ class Call:
         self.muted = False
         self.turn: asyncio.Task[None] | None = None
         self.group: asyncio.TaskGroup | None = None
+        # 이번 AI 답변에서 보낸 문장과 앱 재생이 끝날 것으로 보는 시각. 다음 턴에 기록으로 옮긴다
+        self.said: list[tuple[str, float]] = []
+        self.playing_until = 0.0
 
     async def run(self) -> None:
-        async for pcm in self.deps.speak(
-            intro(custom_voice=bool(self.ticket.voice_id)), self.ticket.voice_id
-        ):
+        voice_id = self.ticket.voice_id
+        # 시작 안내는 끼어들기로 끊지 않는다: 재생 시각(_play)에 넣지 않는다
+        async for pcm in self.deps.speak(intro(custom_voice=bool(voice_id)), voice_id):
             await self.ws.send_bytes(pcm)
         await _send(self.ws, Listening())
         try:
@@ -156,6 +167,39 @@ class Call:
         except* _Ended:
             pass
         await self.ws.close()
+
+    async def _play(self, pcm: bytes) -> None:
+        """오디오를 보내고 앱 재생이 끝날 시각을 늘린다.
+
+        ponytail: 앱이 받자마자 실시간으로 재생한다고 본다. 네트워크 지연·지터만큼 어긋난다.
+        정확히 하려면 앱이 재생 위치를 제어 메시지로 알려 준다.
+        """
+        await self.ws.send_bytes(pcm)
+        now = time.perf_counter()
+        self.playing_until = max(now, self.playing_until) + len(pcm) / _BYTES_PER_SECOND
+
+    def _speaking(self) -> bool:
+        running = self.turn is not None and not self.turn.done()
+        return running or time.perf_counter() < self.playing_until
+
+    async def _interrupt(self) -> None:
+        """끼어들기: Claude 스트림과 TTS를 멈추고 앱에 재생 버퍼를 비우라고 알린다."""
+        if not self._speaking():
+            return
+        if self.turn is not None and not self.turn.done():
+            self.turn.cancel()
+            await asyncio.wait([self.turn])
+        # 재생되지 못한 문장은 기록에서 뺀다
+        now = time.perf_counter()
+        self.said = [(text, end) for text, end in self.said if end <= now]
+        self.playing_until = 0.0
+        await _send(self.ws, Interrupt())
+
+    def _record_said(self) -> None:
+        if self.said:
+            content = " ".join(text for text, _ in self.said)[:4000]
+            self.history.append(ChatTurn(role="assistant", content=content))
+            self.said = []
 
     async def _read(self) -> None:
         while True:
@@ -174,6 +218,8 @@ class Call:
                     continue
                 if control.type == "end":
                     raise _Ended
+                if control.type == "interrupt":
+                    await self._interrupt()
                 self.muted = {"mute": True, "unmute": False}.get(control.type, self.muted)
 
     async def _frames(self) -> AsyncIterator[bytes]:
@@ -183,12 +229,15 @@ class Call:
     async def _listen(self) -> None:
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames()):
-            if not heard.text.strip() or not heard.final:
+            if not heard.text.strip():
                 continue
-            self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
+            # AI가 말하는 중에 사용자 발화(부분 전사 포함)가 들리면 끼어들기다
+            await self._interrupt()
+            if heard.final:
+                self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
 
     async def _turn(self, text: str, heard_at: float) -> None:
-        spoken: list[str] = []
+        self._record_said()
         req = ChatRequest(
             message=text[:2000],
             history=self.history[-20:],
@@ -196,6 +245,7 @@ class Call:
             parent_profile=self.ctx.parent_profile,
             family_id=self.ctx.family_id,
         )
+        self.history.append(ChatTurn(role="user", content=req.message))
 
         async def say(sentence: str) -> bool:
             """문장 하나를 가드 뒤 음성으로 보낸다. 가드에 걸리면 대체 문장을 읽고 False."""
@@ -205,33 +255,27 @@ class Call:
                 logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                 sentence = FALLBACK
             async for pcm in self.deps.speak(sentence, self.ticket.voice_id):
-                await self.ws.send_bytes(pcm)
+                await self._play(pcm)
                 if heard_at:
                     ms = round((time.perf_counter() - heard_at) * 1000)
                     heard_at = 0.0
                     logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                     await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
-            spoken.append(sentence)
+            self.said.append((sentence, self.playing_until))
             return ok
 
-        try:
-            system, messages, _, _ = await asyncio.to_thread(
-                chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
-            )
-            rest = ""
-            async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}", messages):
-                done, rest = split_sentences(rest + chunk)
-                for sentence in done:
-                    # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
-                    if not await say(sentence):
-                        return
-            if rest.strip():
-                await say(rest.strip())
-        finally:
-            # 실제로 보낸 문장까지만 기록한다
-            self.history.append(ChatTurn(role="user", content=req.message))
-            if spoken:
-                self.history.append(ChatTurn(role="assistant", content=" ".join(spoken)[:4000]))
+        system, messages, _, _ = await asyncio.to_thread(
+            chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
+        )
+        rest = ""
+        async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}", messages):
+            done, rest = split_sentences(rest + chunk)
+            for sentence in done:
+                # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
+                if not await say(sentence):
+                    return
+        if rest.strip():
+            await say(rest.strip())
 
 
 async def run_call(ws: WebSocket, ctx: CallContext, ticket: Ticket, deps: CallDeps) -> None:

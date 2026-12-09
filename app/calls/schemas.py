@@ -40,6 +40,12 @@ class Listening(CamelModel):
     type: Literal["listening"] = "listening"
 
 
+class Interrupt(CamelModel):
+    """AI → 앱. 끼어들기로 AI 발화를 멈췄다. 앱은 재생 버퍼를 비운다."""
+
+    type: Literal["interrupt"] = "interrupt"
+
+
 class Latency(CamelModel):
     """AI → 앱. 이번 턴의 STT 확정 → 첫 AI 음성 프레임 전송까지 걸린 시간."""
 
