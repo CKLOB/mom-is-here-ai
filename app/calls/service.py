@@ -1,0 +1,252 @@
+"""AI-06 실시간 통화 (ADR 0003 §1·§2).
+
+앱 오디오 → 실시간 STT → (확정 전사) /v1/chat과 같은 프롬프트 + 통화 지시 → Claude 스트림 →
+문장 분할 → 문장마다 가드 → 스트리밍 TTS → 앱 오디오.
+
+통화 상태(대화 기록)는 이 연결의 메모리에만 둔다. 오디오와 전사문은 저장하지 않고 로그에도
+남기지 않는다 (ADR 0002 §3, 08 §04 녹음 기본 비활성).
+"""
+
+import asyncio
+import hashlib
+import logging
+import re
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+
+from anthropic.types import MessageParam
+from fastapi import WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ValidationError
+
+from app.calls.schemas import CallContext, CallControl, CallError, Latency, Listening
+from app.calls.ticket import Ticket
+from app.chat import service as chat
+from app.chat.schemas import ChatRequest, ChatTurn
+from app.errors import Problem, ProblemError
+from app.knowledge.schemas import SearchHit
+from app.voice.service import Heard
+
+logger = logging.getLogger(__name__)
+
+# 앱 오디오 → 부분·확정 전사
+Transcribe = Callable[[AsyncIterator[bytes]], AsyncIterator[Heard]]
+# (문장, 음성 ID) → PCM 오디오 조각
+Speak = Callable[[str, str | None], AsyncIterator[bytes]]
+# (system, messages) → 답변 텍스트 조각
+Reply = Callable[[str, list[MessageParam]], AsyncIterator[str]]
+# (질문, familyId) → 가족 지식과 공통 지식. 동기 DB 호출이라 스레드에서 부른다
+Retrieve = Callable[[str, str | None], Sequence[SearchHit]]
+
+
+@dataclass(frozen=True)
+class CallDeps:
+    transcribe: Transcribe
+    speak: Speak
+    reply: Reply
+    retrieve: Retrieve
+
+
+CALL_RULE = (
+    "지금은 음성 통화다. 소리 내어 읽을 말만 짧은 구어체로 한두 문장씩 말한다. "
+    "목록·마크다운·표·이모지·URL을 쓰지 않는다."
+)
+# 가드에 걸린 문장 대신 읽는 고정 문장
+FALLBACK = "그 이야기는 제가 말씀드리기 어려워요."
+# 첫 메시지(통화 맥락)를 기다리는 시간
+CONTEXT_TIMEOUT_SECONDS = 10.0
+# ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
+_AUDIO_QUEUE = 500
+
+# 문장 끝: 마침표류 바로 뒤 공백, 또는 줄바꿈. 공백이 없으면(3.5, 스트림 끝) 아직 자르지 않는다.
+# 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
+_SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
+_QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
+
+
+def intro(*, custom_voice: bool) -> str:
+    """통화 시작 고정 안내. LLM이 만들지 않으므로 빠지지 않는다 (ADR 0003 §2)."""
+    voice = " 지금 들리는 목소리는 합성 음성이에요." if custom_voice else ""
+    return (
+        f"안녕하세요, 엄빠 AI예요. 이 통화는 사람이 아닌 AI와 하는 통화예요.{voice} "
+        "무엇이 궁금하세요?"
+    )
+
+
+def _in_quote(text: str) -> bool:
+    return text.count('"') % 2 == 1 or any(text.count(a) > text.count(b) for a, b in _QUOTE_PAIRS)
+
+
+def split_sentences(text: str) -> tuple[list[str], str]:
+    """끝난 문장 목록과 남은 텍스트. 인용 안의 문장 끝에서는 자르지 않는다."""
+    done: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        if _in_quote(text[start : m.end()]):
+            continue
+        if sentence := text[start : m.end()].strip():
+            done.append(sentence)
+        start = m.end()
+    return done, text[start:]
+
+
+def context_hash(raw: bytes) -> str:
+    """티켓 ctxHash와 비교할 값. 앱이 보낸 첫 메시지의 UTF-8 바이트 그대로의 SHA-256 hex."""
+    return hashlib.sha256(raw).hexdigest()
+
+
+async def receive_context(ws: WebSocket, ticket: Ticket) -> CallContext:
+    """첫 메시지를 받아 ctxHash를 확인하고 통화 맥락으로 읽는다."""
+    try:
+        message = await asyncio.wait_for(ws.receive(), CONTEXT_TIMEOUT_SECONDS)
+    except TimeoutError as e:
+        raise ProblemError(422, "INVALID_INPUT", "통화 맥락을 받지 못했습니다.") from e
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    # 텍스트 프레임은 UTF-8이므로 다시 인코딩하면 앱이 보낸 바이트와 같다
+    raw = message.get("bytes") or (message.get("text") or "").encode()
+    if context_hash(raw) != ticket.ctx_hash:
+        raise ProblemError(422, "CONTEXT_MISMATCH", "통화 맥락이 티켓과 맞지 않습니다.")
+    try:
+        return CallContext.model_validate_json(raw)
+    except ValidationError as e:
+        raise ProblemError(422, "INVALID_INPUT", "통화 맥락 형식이 올바르지 않습니다.") from e
+
+
+async def _send(ws: WebSocket, message: BaseModel) -> None:
+    await ws.send_text(message.model_dump_json(by_alias=True))
+
+
+async def close_with_error(ws: WebSocket, error: ProblemError) -> None:
+    """Problem 본문을 error 메시지로 보내고 4000 + status 코드로 닫는다 (ADR 0002 §6)."""
+    with suppress(WebSocketDisconnect, RuntimeError):
+        await _send(ws, CallError(problem=Problem.of(error, ws)))
+        await ws.close(code=4000 + error.status)
+
+
+class _Ended(Exception):
+    """앱이 end를 보냈다."""
+
+
+class Call:
+    def __init__(self, ws: WebSocket, ctx: CallContext, ticket: Ticket, deps: CallDeps) -> None:
+        self.ws = ws
+        self.ctx = ctx
+        self.ticket = ticket
+        self.deps = deps
+        self.history: list[ChatTurn] = list(ctx.history)
+        self.quotes = chat.Quotes(ctx.parent_profile) if ctx.parent_profile else None
+        self.audio: asyncio.Queue[bytes] = asyncio.Queue(_AUDIO_QUEUE)
+        self.muted = False
+        self.turn: asyncio.Task[None] | None = None
+        self.group: asyncio.TaskGroup | None = None
+
+    async def run(self) -> None:
+        async for pcm in self.deps.speak(
+            intro(custom_voice=bool(self.ticket.voice_id)), self.ticket.voice_id
+        ):
+            await self.ws.send_bytes(pcm)
+        await _send(self.ws, Listening())
+        try:
+            async with asyncio.TaskGroup() as group:
+                self.group = group
+                group.create_task(self._listen())
+                group.create_task(self._read())
+        except* _Ended:
+            pass
+        await self.ws.close()
+
+    async def _read(self) -> None:
+        while True:
+            message = await self.ws.receive()
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(message.get("code", 1000))
+            if (pcm := message.get("bytes")) is not None:
+                # 음소거 중에도 무음을 보내 STT 세션이 입력 없음으로 끊기지 않게 한다
+                with suppress(asyncio.QueueFull):
+                    self.audio.put_nowait(bytes(len(pcm)) if self.muted else pcm)
+            elif (text := message.get("text")) is not None:
+                try:
+                    control = CallControl.model_validate_json(text)
+                except ValidationError:
+                    logger.warning("알 수 없는 통화 제어 메시지를 무시한다")
+                    continue
+                if control.type == "end":
+                    raise _Ended
+                self.muted = {"mute": True, "unmute": False}.get(control.type, self.muted)
+
+    async def _frames(self) -> AsyncIterator[bytes]:
+        while True:
+            yield await self.audio.get()
+
+    async def _listen(self) -> None:
+        assert self.group is not None
+        async for heard in self.deps.transcribe(self._frames()):
+            if not heard.text.strip() or not heard.final:
+                continue
+            self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
+
+    async def _turn(self, text: str, heard_at: float) -> None:
+        spoken: list[str] = []
+        req = ChatRequest(
+            message=text[:2000],
+            history=self.history[-20:],
+            style=self.ctx.style,
+            parent_profile=self.ctx.parent_profile,
+            family_id=self.ctx.family_id,
+        )
+
+        async def say(sentence: str) -> bool:
+            """문장 하나를 가드 뒤 음성으로 보낸다. 가드에 걸리면 대체 문장을 읽고 False."""
+            nonlocal heard_at
+            ok = not chat.blocked(sentence, self.quotes)
+            if not ok:
+                logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                sentence = FALLBACK
+            async for pcm in self.deps.speak(sentence, self.ticket.voice_id):
+                await self.ws.send_bytes(pcm)
+                if heard_at:
+                    ms = round((time.perf_counter() - heard_at) * 1000)
+                    heard_at = 0.0
+                    logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
+                    await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
+            spoken.append(sentence)
+            return ok
+
+        try:
+            system, messages, _, _ = await asyncio.to_thread(
+                chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
+            )
+            rest = ""
+            async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}", messages):
+                done, rest = split_sentences(rest + chunk)
+                for sentence in done:
+                    # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
+                    if not await say(sentence):
+                        return
+            if rest.strip():
+                await say(rest.strip())
+        finally:
+            # 실제로 보낸 문장까지만 기록한다
+            self.history.append(ChatTurn(role="user", content=req.message))
+            if spoken:
+                self.history.append(ChatTurn(role="assistant", content=" ".join(spoken)[:4000]))
+
+
+async def run_call(ws: WebSocket, ctx: CallContext, ticket: Ticket, deps: CallDeps) -> None:
+    """통화를 끝까지 돌린다. 실패는 error 메시지로 알리고 닫는다."""
+    try:
+        await Call(ws, ctx, ticket, deps).run()
+    except* WebSocketDisconnect:
+        logger.info("통화 연결이 끊겼다 sid=%s", ticket.sid)
+    except* ProblemError as group:
+        error = group.exceptions[0]
+        assert isinstance(error, ProblemError)
+        logger.warning("통화를 오류로 끝낸다 sid=%s code=%s", ticket.sid, error.code)
+        await close_with_error(ws, error)
+    except* Exception:
+        logger.exception("통화 처리 중 예외 sid=%s", ticket.sid)
+        await close_with_error(
+            ws, ProblemError(500, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다.")
+        )

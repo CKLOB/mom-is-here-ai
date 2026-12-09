@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field
 from starlette.exceptions import HTTPException
+from starlette.requests import HTTPConnection
 
 from app.schemas import CamelModel
 
@@ -55,7 +56,7 @@ class Problem(CamelModel):
     request_id: str | None
 
     @classmethod
-    def of(cls, error: ProblemError, request: Request) -> "Problem":
+    def of(cls, error: ProblemError, request: HTTPConnection) -> "Problem":
         return cls(
             title=HTTPStatus(error.status).phrase,
             status=error.status,

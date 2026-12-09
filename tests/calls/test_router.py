@@ -1,0 +1,232 @@
+import hashlib
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+
+import pytest
+from anthropic.types import MessageParam
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from starlette.testclient import WebSocketTestSession
+
+from app.calls import service
+from app.calls.router import get_call_deps
+from app.config import Settings, get_settings
+from app.main import app
+from app.voice.service import Heard
+from tests.calls.test_ticket import make_token
+
+SECRET = "call-secret"
+CTX = json.dumps({"style": "gentle", "history": []}, ensure_ascii=False)
+
+
+def ticket(ctx: str = CTX, **claims: Any) -> str:
+    return make_token(
+        {
+            "ctxHash": hashlib.sha256(ctx.encode()).hexdigest(),
+            "exp": time.time() + 60,
+            "jti": uuid.uuid4().hex,
+            **claims,
+        },
+        secret=SECRET.encode(),
+    )
+
+
+class Fakes:
+    """STT·TTS·LLM 가짜. 앱 오디오 프레임 `final:텍스트`·`partial:텍스트`를 전사 결과로 바꾼다."""
+
+    def __init__(self, *replies: list[str]) -> None:
+        self.replies = iter(replies)
+        self.frames: list[bytes] = []
+        self.spoken: list[tuple[str, str | None]] = []
+        self.prompts: list[tuple[str, list[MessageParam]]] = []
+
+    async def transcribe(self, audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
+        async for frame in audio:
+            self.frames.append(frame)
+            kind, _, text = frame.decode(errors="replace").partition(":")
+            if kind in ("final", "partial"):
+                yield Heard(final=kind == "final", text=text)
+
+    async def speak(self, text: str, voice_id: str | None) -> AsyncIterator[bytes]:
+        self.spoken.append((text, voice_id))
+        yield f"<{text}>".encode()
+
+    async def reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        self.prompts.append((system, messages))
+        for chunk in next(self.replies):
+            yield chunk
+
+    def deps(self) -> service.CallDeps:
+        return service.CallDeps(
+            transcribe=self.transcribe,
+            speak=self.speak,
+            reply=self.reply,
+            retrieve=lambda query, family_id: [],
+        )
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(service_token=SecretStr("token"), call_ticket_secret=SecretStr(SECRET))
+
+
+@pytest.fixture
+def client(settings: Settings) -> Iterator[TestClient]:
+    app.dependency_overrides[get_settings] = lambda: settings
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def use(fakes: Fakes) -> Fakes:
+    app.dependency_overrides[get_call_deps] = fakes.deps
+    return fakes
+
+
+def connect(client: TestClient, token: str | None) -> Any:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return client.websocket_connect("/v1/calls", headers=headers)
+
+
+def start(ws: WebSocketTestSession, ctx: str = CTX) -> None:
+    ws.send_text(ctx)
+    assert ws.receive_bytes() == f"<{service.intro(custom_voice=False)}>".encode()
+    assert ws.receive_json() == {"type": "listening"}
+
+
+def closed_with_error(ws: WebSocketTestSession, code: str, close_code: int) -> None:
+    error = ws.receive_json()
+    assert error["type"] == "error"
+    assert error["problem"]["code"] == code
+    assert ws.receive() == {"type": "websocket.close", "code": close_code, "reason": ""}
+
+
+@pytest.mark.parametrize(
+    "token",
+    [None, "garbage", ticket(exp=time.time() - 1), make_token(secret=b"wrong")],
+    ids=["missing", "malformed", "expired", "bad-signature"],
+)
+def test_rejects_invalid_ticket(client: TestClient, token: str | None) -> None:
+    use(Fakes())
+    with connect(client, token) as ws:
+        closed_with_error(ws, "UNAUTHORIZED", 4401)
+
+
+def test_rejects_reused_ticket(client: TestClient) -> None:
+    use(Fakes())
+    token = ticket()
+    with connect(client, token) as ws:
+        start(ws)
+        ws.send_json({"type": "end"})
+    with connect(client, token) as ws:
+        closed_with_error(ws, "UNAUTHORIZED", 4401)
+
+
+def test_rejects_all_tickets_without_configured_secret(settings: Settings) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(service_token=SecretStr("t"))
+    use(Fakes())
+    try:
+        with connect(TestClient(app), ticket()) as ws:
+            closed_with_error(ws, "UNAUTHORIZED", 4401)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_rejects_context_whose_hash_differs_from_ticket(client: TestClient) -> None:
+    fakes = use(Fakes())
+    with connect(client, ticket()) as ws:
+        ws.send_text(CTX.replace("gentle", "cheerful"))
+        closed_with_error(ws, "CONTEXT_MISMATCH", 4422)
+    assert fakes.spoken == []
+
+
+def test_rejects_invalid_context_even_with_matching_hash(client: TestClient) -> None:
+    use(Fakes())
+    bad = json.dumps({"style": "rude"})
+    with connect(client, ticket(bad)) as ws:
+        ws.send_text(bad)
+        closed_with_error(ws, "INVALID_INPUT", 4422)
+
+
+def test_plays_fixed_ai_intro_before_listening(client: TestClient) -> None:
+    fakes = use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_json({"type": "end"})
+    assert "AI" in service.intro(custom_voice=False)
+    assert fakes.spoken[0] == (service.intro(custom_voice=False), None)
+    assert fakes.frames == []
+
+
+def test_consented_voice_intro_says_synthetic_voice(client: TestClient) -> None:
+    fakes = use(Fakes())
+    with connect(client, ticket(voiceId="abc123")) as ws:
+        ws.send_text(CTX)
+        assert ws.receive_bytes() == f"<{service.intro(custom_voice=True)}>".encode()
+        assert ws.receive_json() == {"type": "listening"}
+        ws.send_json({"type": "end"})
+    assert "합성 음성" in service.intro(custom_voice=True)
+    assert fakes.spoken[0][1] == "abc123"
+
+
+def test_relays_final_transcript_to_llm_and_speaks_each_sentence(client: TestClient) -> None:
+    fakes = use(Fakes(["수건은 ", "삶아요. 그다음 ", "말려요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:수건 냄새 어떡해?".encode())
+        assert ws.receive_bytes() == "<수건은 삶아요.>".encode()
+        latency = ws.receive_json()
+        assert latency["type"] == "latency" and latency["sttFinalToFirstAudioMs"] >= 0
+        assert ws.receive_bytes() == "<그다음 말려요.>".encode()
+        ws.send_json({"type": "end"})
+
+    system, messages = fakes.prompts[0]
+    assert service.CALL_RULE in system and "부드러운 안내 스타일" in system
+    assert messages == [{"role": "user", "content": "수건 냄새 어떡해?"}]
+
+
+def test_guard_blocks_sentence_before_tts_and_stops_reply(client: TestClient) -> None:
+    fakes = use(Fakes(["괜찮아요. 그것도 못 하니? ", "다음 문장."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:빨래 망쳤어".encode())
+        assert ws.receive_bytes() == "<괜찮아요.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
+        ws.send_json({"type": "end"})
+
+    texts = [t for t, _ in fakes.spoken]
+    assert not any("그것도 못" in t for t in texts)
+    assert "다음 문장." not in texts
+
+
+def test_muted_audio_reaches_stt_as_silence(client: TestClient) -> None:
+    fakes = use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_json({"type": "mute"})
+        ws.send_bytes(b"final:hi")
+        ws.send_json({"type": "unmute"})
+        ws.send_bytes(b"ab")
+        ws.send_json({"type": "end"})
+    assert fakes.frames[:2] == [b"\x00" * len(b"final:hi"), b"ab"]
+    assert fakes.prompts == []
+
+
+def test_audio_and_transcripts_never_reach_logs(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    use(Fakes(["비밀 답변이에요."]))
+    caplog.set_level(logging.DEBUG)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:secret question")
+        ws.receive_bytes()
+        ws.receive_json()
+        ws.send_json({"type": "end"})
+
+    assert "secret question" not in caplog.text and "비밀 답변" not in caplog.text
+    assert any("지연" in r.getMessage() for r in caplog.records)

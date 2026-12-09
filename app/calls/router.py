@@ -1,0 +1,72 @@
+import time
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+import httpx
+from anthropic.types import MessageParam
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+
+from app import llm
+from app.calls import service, ticket
+from app.chat.router import FamilyRetrieverDep
+from app.config import SettingsDep
+from app.errors import ProblemError
+from app.voice import service as voice
+
+router = APIRouter(tags=["calls"])
+
+_used = ticket.UsedTickets()
+
+
+async def get_call_deps(
+    settings: SettingsDep, retrieve: FamilyRetrieverDep
+) -> AsyncIterator[service.CallDeps]:
+    # ponytail: 지식 검색 DB 연결을 통화 동안 하나 잡아 둔다. 연결이 모자라면 턴마다 연다
+    async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
+
+        def speak(text: str, voice_id: str | None) -> AsyncIterator[bytes]:
+            return voice.stream_speech(http, settings, text, voice_id)
+
+        def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+            return llm.astream(
+                settings, model=settings.main_model, system=system, messages=messages
+            )
+
+        yield service.CallDeps(
+            transcribe=lambda audio: voice.transcribe_stream(settings, audio),
+            speak=speak,
+            reply=reply,
+            retrieve=retrieve,
+        )
+
+
+CallDepsDep = Annotated[service.CallDeps, Depends(get_call_deps)]
+
+
+def _admit(authorization: str, secret: bytes | None) -> ticket.Ticket:
+    if not secret or not authorization.startswith("Bearer "):
+        raise ProblemError(401, "UNAUTHORIZED", "통화 티켓이 없습니다.")
+    now = time.time()
+    claims = ticket.verify(authorization.removeprefix("Bearer "), secret, now)
+    if not _used.claim(claims.jti, exp=claims.exp, now=now):
+        raise ProblemError(401, "UNAUTHORIZED", "이미 사용한 통화 티켓입니다.")
+    return claims
+
+
+@router.websocket("/calls")
+async def call(ws: WebSocket, settings: SettingsDep, deps: CallDepsDep) -> None:
+    """AI-06 실시간 통화. 메시지 규약은 docs/api/calls-websocket.md."""
+    await ws.accept()
+    secret = settings.call_ticket_secret
+    try:
+        claims = _admit(
+            ws.headers.get("authorization", ""),
+            secret.get_secret_value().encode() if secret else None,
+        )
+        ctx = await service.receive_context(ws, claims)
+    except ProblemError as e:
+        await service.close_with_error(ws, e)
+        return
+    except WebSocketDisconnect:
+        return
+    await service.run_call(ws, ctx, claims, deps)

@@ -1,0 +1,54 @@
+"""실시간 통화 WebSocket 텍스트 메시지 (ADR 0002 §4). 오디오는 바이너리 프레임으로 따로 오간다."""
+
+from typing import Literal
+
+from pydantic import Field
+
+from app.chat.schemas import ChatTurn, ParentProfile
+from app.errors import Problem
+from app.schemas import CamelModel
+from app.style import StyleId
+
+
+class CallContext(CamelModel):
+    """앱이 연결 직후 첫 메시지로 보내는 통화 맥락. /v1/chat 요청에서 message를 뺀 모양이다.
+
+    server가 만들어 앱에 주고, 보낼 UTF-8 바이트의 SHA-256을 티켓 `ctxHash`에 넣는다.
+    """
+
+    history: list[ChatTurn] = Field(
+        default=[], max_length=20, description="최근 대화. 오래된 것부터. server가 고른다"
+    )
+    style: StyleId = Field(description="안내 스타일 (AI-02)")
+    parent_profile: ParentProfile | None = Field(
+        default=None, description="부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 말한다"
+    )
+    family_id: str | None = Field(
+        default=None, min_length=1, max_length=100, description="가족 지식(KNW-03) 검색 범위"
+    )
+
+
+class CallControl(CamelModel):
+    """앱 → AI 제어 메시지."""
+
+    type: Literal["mute", "unmute", "interrupt", "end"]
+
+
+class Listening(CamelModel):
+    """AI → 앱. 시작 안내를 다 보냈고 이제 사용자 음성을 듣는다."""
+
+    type: Literal["listening"] = "listening"
+
+
+class Latency(CamelModel):
+    """AI → 앱. 이번 턴의 STT 확정 → 첫 AI 음성 프레임 전송까지 걸린 시간."""
+
+    type: Literal["latency"] = "latency"
+    stt_final_to_first_audio_ms: int
+
+
+class CallError(CamelModel):
+    """AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status."""
+
+    type: Literal["error"] = "error"
+    problem: Problem
