@@ -40,11 +40,21 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 settings, model=settings.main_model, system=system, messages=messages
             )
 
+        def summarize(system: str, prompt: str) -> service.CallSummary | None:
+            return llm.complete_json(
+                settings,
+                model=settings.light_model,
+                system=system,
+                prompt=prompt,
+                output=service.CallSummary,
+            )
+
         yield service.CallDeps(
             transcribe=lambda audio: voice.transcribe_stream(settings, audio),
             speak=speak,
             reply=reply,
             retrieve=retrieve,
+            summarize=summarize,
         )
 
 

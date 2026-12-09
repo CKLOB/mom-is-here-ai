@@ -15,7 +15,10 @@ from starlette.testclient import WebSocketTestSession
 
 from app.calls import service
 from app.calls.router import get_call_deps
+from app.calls.service import CallSummary
+from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
+from app.errors import ProblemError
 from app.main import app
 from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
@@ -50,6 +53,8 @@ class Fakes:
         self.spoken: list[tuple[str, str | None]] = []
         self.prompts: list[tuple[str, list[MessageParam]]] = []
         self.cancelled = 0
+        self.summary: CallSummary | None | Exception = CallSummary(summary="요약", tasks=[])
+        self.summary_prompts: list[str] = []
 
     async def transcribe(self, audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
         async for frame in audio:
@@ -73,12 +78,19 @@ class Fakes:
             self.cancelled += 1
             raise
 
+    def summarize(self, system: str, prompt: str) -> CallSummary | None:
+        self.summary_prompts.append(prompt)
+        if isinstance(self.summary, Exception):
+            raise self.summary
+        return self.summary
+
     def deps(self) -> service.CallDeps:
         return service.CallDeps(
             transcribe=self.transcribe,
             speak=self.speak,
             reply=self.reply,
             retrieve=lambda query, family_id: [],
+            summarize=self.summarize,
         )
 
 
@@ -110,6 +122,17 @@ def start(ws: WebSocketTestSession, ctx: str = CTX) -> None:
     assert ws.receive_json() == {"type": "listening"}
 
 
+def end(ws: WebSocketTestSession) -> dict[str, Any]:
+    """end를 보내고 요약 메시지와 정상 닫기를 받는다. 그 전에 남은 오디오·지연 메시지는 건너뛴다."""
+    ws.send_json({"type": "end"})
+    while "text" not in (message := ws.receive()) or '"latency"' in message["text"]:
+        pass
+    summary: dict[str, Any] = json.loads(message["text"])
+    assert summary["type"] == "summary"
+    assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+    return summary
+
+
 def closed_with_error(ws: WebSocketTestSession, code: str, close_code: int) -> None:
     error = ws.receive_json()
     assert error["type"] == "error"
@@ -133,7 +156,7 @@ def test_rejects_reused_ticket(client: TestClient) -> None:
     token = ticket()
     with connect(client, token) as ws:
         start(ws)
-        ws.send_json({"type": "end"})
+        end(ws)
     with connect(client, token) as ws:
         closed_with_error(ws, "UNAUTHORIZED", 4401)
 
@@ -168,7 +191,7 @@ def test_plays_fixed_ai_intro_before_listening(client: TestClient) -> None:
     fakes = use(Fakes())
     with connect(client, ticket()) as ws:
         start(ws)
-        ws.send_json({"type": "end"})
+        end(ws)
     assert "AI" in service.intro(custom_voice=False)
     assert fakes.spoken[0] == (service.intro(custom_voice=False), None)
     assert fakes.frames == []
@@ -180,7 +203,7 @@ def test_consented_voice_intro_says_synthetic_voice(client: TestClient) -> None:
         ws.send_text(CTX)
         assert ws.receive_bytes() == f"<{service.intro(custom_voice=True)}>".encode()
         assert ws.receive_json() == {"type": "listening"}
-        ws.send_json({"type": "end"})
+        end(ws)
     assert "합성 음성" in service.intro(custom_voice=True)
     assert fakes.spoken[0][1] == "abc123"
 
@@ -194,7 +217,7 @@ def test_relays_final_transcript_to_llm_and_speaks_each_sentence(client: TestCli
         latency = ws.receive_json()
         assert latency["type"] == "latency" and latency["sttFinalToFirstAudioMs"] >= 0
         assert ws.receive_bytes() == "<그다음 말려요.>".encode()
-        ws.send_json({"type": "end"})
+        end(ws)
 
     system, messages = fakes.prompts[0]
     assert service.CALL_RULE in system and "부드러운 안내 스타일" in system
@@ -209,7 +232,7 @@ def test_guard_blocks_sentence_before_tts_and_stops_reply(client: TestClient) ->
         assert ws.receive_bytes() == "<괜찮아요.>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
-        ws.send_json({"type": "end"})
+        end(ws)
 
     texts = [t for t, _ in fakes.spoken]
     assert not any("그것도 못" in t for t in texts)
@@ -225,7 +248,7 @@ def test_muted_audio_reaches_stt_as_silence(client: TestClient) -> None:
         ws.send_json({"type": "unmute"})
         ws.send_bytes(b"final:ok")
         ws.receive_bytes()  # STT가 앞 프레임을 모두 처리했다
-        ws.send_json({"type": "end"})
+        end(ws)
     assert fakes.frames == [b"\x00" * len(b"final:hi"), b"final:ok"]
     assert [m for _, m in fakes.prompts] == [[{"role": "user", "content": "ok"}]]
 
@@ -240,7 +263,7 @@ def test_audio_and_transcripts_never_reach_logs(
         ws.send_bytes(b"final:secret question")
         ws.receive_bytes()
         ws.receive_json()
-        ws.send_json({"type": "end"})
+        end(ws)
 
     assert "secret question" not in caplog.text and "비밀 답변" not in caplog.text
     assert any("지연" in r.getMessage() for r in caplog.records)
@@ -258,7 +281,7 @@ def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestCli
         assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
         assert ws.receive_bytes() == "<알겠어요.>".encode()
-        ws.send_json({"type": "end"})
+        end(ws)
 
     assert fakes.cancelled == 1
     assert fakes.prompts[1][1] == [
@@ -277,7 +300,7 @@ def test_app_interrupt_control_cancels_reply(client: TestClient) -> None:
         ws.receive_json()  # latency
         ws.send_json({"type": "interrupt"})
         assert ws.receive_json() == {"type": "interrupt"}
-        ws.send_json({"type": "end"})
+        end(ws)
 
     assert fakes.cancelled == 1
 
@@ -296,7 +319,7 @@ def test_barge_in_keeps_only_sentences_already_played(client: TestClient) -> Non
         assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
         ws.receive_bytes()
-        ws.send_json({"type": "end"})
+        end(ws)
 
     assert fakes.prompts[1][1][1] == {"role": "assistant", "content": "짧아요."}
 
@@ -309,7 +332,7 @@ def test_speech_while_ai_is_silent_does_not_interrupt(client: TestClient) -> Non
         ws.send_bytes(b"final:q1")
         # interrupt 없이 바로 답한다
         assert ws.receive_bytes() == "<네.>".encode()
-        ws.send_json({"type": "end"})
+        end(ws)
 
 
 def test_guard_catches_forbidden_expression_split_across_sentences(client: TestClient) -> None:
@@ -320,7 +343,7 @@ def test_guard_catches_forbidden_expression_split_across_sentences(client: TestC
         assert ws.receive_bytes() == "<그것도>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
-        ws.send_json({"type": "end"})
+        end(ws)
     assert [t for t, _ in fakes.spoken][-1] == service.FALLBACK
 
 
@@ -331,5 +354,77 @@ def test_drops_oversized_audio_frame(client: TestClient) -> None:
         ws.send_bytes(b"\x01" * (service.MAX_FRAME_BYTES + 1))
         ws.send_bytes(b"final:ok")
         ws.receive_bytes()  # STT가 앞 프레임을 모두 처리했다
-        ws.send_json({"type": "end"})
+        end(ws)
     assert fakes.frames == [b"final:ok"]
+
+
+def test_end_sends_summary_and_task_candidates_of_this_call(client: TestClient) -> None:
+    fakes = use(Fakes(["수건은 삶아요."]))
+    fakes.summary = CallSummary(
+        summary="수건 냄새 제거를 물었다.",
+        tasks=[
+            TaskCandidate(title="수건 삶기", due_hint="오늘 저녁"),
+            TaskCandidate(title="한심한 일 정리"),
+        ],
+    )
+    ctx = json.dumps({"style": "gentle", "history": [{"role": "user", "content": "지난 통화"}]})
+    with connect(client, ticket(ctx)) as ws:
+        start(ws, ctx)
+        ws.send_bytes(b"final:towel")
+        ws.receive_bytes()
+        time.sleep(0.05)  # 답변 재생이 끝난 뒤 끊는다
+        summary = end(ws)
+
+    assert summary == {
+        "type": "summary",
+        "summary": "수건 냄새 제거를 물었다.",
+        # 가드에 걸린 후보는 뺀다
+        "taskCandidates": [{"title": "수건 삶기", "dueHint": "오늘 저녁"}],
+    }
+    [prompt] = fakes.summary_prompts
+    assert "towel" in prompt and "수건은 삶아요." in prompt
+    assert "지난 통화" not in prompt
+
+
+def test_end_without_user_speech_skips_summary_model(client: TestClient) -> None:
+    fakes = use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        summary = end(ws)
+    assert summary == {"type": "summary", "summary": "", "taskCandidates": []}
+    assert fakes.summary_prompts == []
+
+
+def test_summary_failure_still_ends_call_normally(client: TestClient) -> None:
+    fakes = use(Fakes(["네."]))
+    fakes.summary = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        ws.receive_bytes()
+        assert end(ws) == {"type": "summary", "summary": "", "taskCandidates": []}
+
+
+def test_end_during_reply_summarizes_only_played_sentences(client: TestClient) -> None:
+    fakes = use(Fakes(["짧아요. ", f"{LONG} 문장이에요. ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == LONG_PCM
+        time.sleep(0.05)
+        end(ws)
+    assert fakes.cancelled == 1
+    assert "짧아요." in fakes.summary_prompts[0] and LONG not in fakes.summary_prompts[0]
+
+
+def test_disconnect_without_end_sends_nothing_and_skips_summary(client: TestClient) -> None:
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        ws.receive_bytes()
+        ws.close()
+        time.sleep(0.05)  # 서버가 끊김을 처리할 시간
+    assert fakes.summary_prompts == []

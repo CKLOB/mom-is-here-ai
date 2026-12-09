@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.chat.schemas import ChatTurn, ParentProfile
+from app.chat.schemas import ChatTurn, ParentProfile, TaskCandidate
 from app.errors import Problem
 from app.schemas import CamelModel
 from app.style import StyleId
@@ -51,6 +51,16 @@ class Latency(CamelModel):
 
     type: Literal["latency"] = "latency"
     stt_final_to_first_audio_ms: int
+
+
+class CallSummaryMessage(CamelModel):
+    """AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다."""
+
+    type: Literal["summary"] = "summary"
+    summary: str = Field(description="이번 통화 요약. 사용자 발화가 없거나 실패하면 빈 문자열")
+    task_candidates: list[TaskCandidate] = Field(
+        description="작업 후보. 앱이 사용자 확인 뒤 server에 등록한다. 자동 등록하지 않는다"
+    )
 
 
 class CallError(CamelModel):
