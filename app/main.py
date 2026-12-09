@@ -18,6 +18,7 @@ from app.nags import router as nags
 from app.patterns import router as patterns
 from app.shopping import router as shopping
 from app.tips import router as tips
+from app.voice import router as voice
 
 
 @asynccontextmanager
@@ -44,3 +45,4 @@ app.include_router(guides.router, prefix="/v1")
 app.include_router(fridge.router, prefix="/v1")
 app.include_router(fridge.recipes_router, prefix="/v1")
 app.include_router(tips.router, prefix="/v1")
+app.include_router(voice.router, prefix="/v1")

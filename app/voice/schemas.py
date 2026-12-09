@@ -1,0 +1,17 @@
+from pydantic import Field
+
+from app.schemas import CamelModel
+
+
+class TranscriptionResponse(CamelModel):
+    text: str = Field(description="음성에서 받아 적은 텍스트. /v1/chat의 message로 넘긴다")
+
+
+class SpeechRequest(CamelModel):
+    # eleven_v3 한 요청 글자 수 한도
+    text: str = Field(min_length=1, max_length=5000, description="음성으로 읽을 답변 텍스트")
+    voice_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9]{1,64}$",
+        description="ElevenLabs 음성 ID. 없으면 기본 합성 음성을 씁니다",
+    )

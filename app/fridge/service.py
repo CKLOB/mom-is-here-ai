@@ -8,9 +8,6 @@ import logging
 import re
 from collections.abc import Callable
 
-from python_multipart.exceptions import FormParserError
-from python_multipart.multipart import File, FormParser, parse_options_header
-
 from app.errors import ProblemError
 from app.fridge.schemas import (
     AmountDraft,
@@ -27,6 +24,7 @@ from app.fridge.schemas import (
 from app.llm import Image, ImageType
 from app.prompt import untagged
 from app.shopping.schemas import Amount
+from app.upload import parse_file_field
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +33,6 @@ type Llm[T] = Callable[[str, str], T | None]
 
 # Anthropic API의 이미지 한 장 한도
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
-# multipart 헤더·경계 여유분
-MAX_BODY_BYTES = MAX_IMAGE_BYTES + 64 * 1024
 
 # 막힌 출력은 한 번만 다시 만든다
 _ATTEMPTS = 2
@@ -120,38 +116,11 @@ def _sniff(data: bytes) -> ImageType | None:
 
 def parse_image_form(content_type: str, body: bytes) -> Image:
     """multipart/form-data 본문에서 image 파일 하나를 꺼내 형식·크기를 검사한다."""
-    mime, params = parse_options_header(content_type)
-    boundary = params.get(b"boundary")
-    if mime != b"multipart/form-data" or not boundary:
-        raise _invalid(415, "multipart/form-data로 image 파일을 보내야 합니다.")
-    if len(body) > MAX_BODY_BYTES:
-        raise _invalid(413, "사진은 5MB 이하여야 합니다.")
-
-    files: list[File] = []
-    # 본문 상한보다 크게 잡아 파일이 디스크 임시 파일로 넘어가지 않게 한다
-    parser = FormParser(
-        "multipart/form-data",
-        None,
-        files.append,
-        boundary=boundary,
-        config={"MAX_MEMORY_FILE_SIZE": MAX_BODY_BYTES + 1},
+    part_type, data = parse_file_field(
+        content_type, body, field="image", label="사진", max_bytes=MAX_IMAGE_BYTES
     )
-    try:
-        parser.write(body)
-        parser.finalize()
-    except FormParserError as e:
-        raise _invalid(422, "multipart 본문을 읽을 수 없습니다.") from e
-
-    images = [f for f in files if f.field_name == b"image"]
-    if len(images) != 1:
-        raise _invalid(422, "image 필드에 사진 파일 하나를 보내야 합니다.")
-    upload = images[0]
-    upload.file_object.seek(0)
-    data = upload.file_object.read()
-    if len(data) > MAX_IMAGE_BYTES:
-        raise _invalid(413, "사진은 5MB 이하여야 합니다.")
     kind = _sniff(data)
-    if kind is None or upload.content_type != kind:
+    if kind is None or part_type != kind:
         raise _invalid(415, "JPEG, PNG, GIF, WebP 사진만 받습니다.")
     return kind, data
 
