@@ -285,8 +285,23 @@ def test_extraction_without_profile_uses_task_schema_only() -> None:
         ['엄마 프로필에 따르면 "밥은 먹고 다녀!"예요.'],
         ["“수건은 꼭 삶아서 널어라”라고 엄마가 말했어요."],
         ['저는 AI예요. "울 코스"를 쓰세요.'],
+        ["엄마는 '수건은 꼭 삶아서 널어라'라고 했어요."],
+        ["엄마는 ‘밥은 먹고 다녀’라고 했어요."],
+        ["엄마는 「수건은 꼭 삶아서 널어라」라고 했어요."],
+        ["엄마는 『밥은 먹고 다녀』라고 했어요."],
+        ["엄마는 「밥은 먹고 다녀」, 저는 『울 코스』를 권해요."],
     ],
-    ids=["approved-quote", "approved-with-punctuation", "quote-before-label", "unattributed"],
+    ids=[
+        "approved-quote",
+        "approved-with-punctuation",
+        "quote-before-label",
+        "unattributed",
+        "approved-single",
+        "approved-single-curly",
+        "approved-corner",
+        "approved-double-corner",
+        "label-does-not-cross-quote",
+    ],
 )
 def test_approved_or_unattributed_quotes_pass(chunks: list[str]) -> None:
     events = run(req(parentProfile=PROFILE), Fakes(chunks, tasks=profile_tasks()))
@@ -301,8 +316,25 @@ def test_approved_or_unattributed_quotes_pass(chunks: list[str]) -> None:
         ["엄마 프로필에 따르면 “밥은 꼭 세 끼 먹어”예요."],
         ['"니트는 손빨래해"라고 엄마가 말했어요.'],
         ['아빠는 "수건은 꼭 삶아서 널어라"라고 했어요.'],
+        ["엄마는 '수건은 ", "락스에 담가라'라고 했어요."],
+        ["엄마는 ‘밥은 꼭 세 끼 먹어’라고 했어요."],
+        ["「니트는 손빨래해」라고 엄마가 말했어요."],
+        ["아빠는 『밥은 먹고 다녀』라고 했어요."],
+        ['저는 AI라서 "엄마는 「수건은 락스에 담가라」라고 했다"는 말은 몰라요.'],
+        ["Don't worry. 엄마는 '수건은 락스에 담가라'라고 했어요."],
     ],
-    ids=["fabricated-split", "fabricated-curly", "quote-before-label", "other-parent"],
+    ids=[
+        "fabricated-split",
+        "fabricated-curly",
+        "quote-before-label",
+        "other-parent",
+        "fabricated-single",
+        "fabricated-single-curly",
+        "fabricated-corner",
+        "other-parent-double-corner",
+        "nested-in-other-quote",
+        "after-apostrophe",
+    ],
 )
 def test_fabricated_parent_quote_is_blocked(chunks: list[str]) -> None:
     f = Fakes(chunks, tasks=profile_tasks())

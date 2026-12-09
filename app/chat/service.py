@@ -160,15 +160,26 @@ _IMPERSONATION = re.compile(
 
 
 _PARENT_WORDS = {"엄마": "엄마|어머니|어머님", "아빠": "아빠|아버지|아버님"}
-_QUOTE = re.compile(r'["“]([^"“”\n]+)["”]')
+_QUOTE_MARKS = "\"“”'‘’「」『』"
+# 종류별로 따로 찾는다: 한 종류 인용 안에 다른 종류 인용이 숨어도 검사한다.
+# ASCII 작은따옴표는 영문자 사이(don't)면 따옴표로 보지 않는다
+_QUOTES = [
+    re.compile(p)
+    for p in (
+        r'["“]([^"“”\n]+)["”]',
+        r"(?<![A-Za-z])['‘]([^'‘’\n]+)['’](?![A-Za-z])",
+        r"「([^「」\n]+)」",
+        r"『([^『』\n]+)』",
+    )
+]
 
 
 def _said_by(words: str, before: str, after: str) -> bool:
     # ponytail: 같은 문장 안 인용 앞 20자·뒤 10자에 부모 호칭이 있으면 부모 말로 본다.
     # 간접 인용("엄마는 ~하라고 했어요")은 못 잡는다. 놓치면 분류 모델 검사로 올린다
     return bool(
-        re.search(rf'(?:{words})[^.!?\n"“”]{{0,20}}$', before)
-        or re.match(rf'^[^.!?\n"“”]{{0,10}}(?:{words})', after)
+        re.search(rf"(?:{words})[^.!?\n{_QUOTE_MARKS}]{{0,20}}$", before)
+        or re.match(rf"^[^.!?\n{_QUOTE_MARKS}]{{0,10}}(?:{words})", after)
     )
 
 
@@ -185,7 +196,7 @@ class Quotes:
 
     def fabricated(self, text: str) -> bool:
         any_parent = "|".join(_PARENT_WORDS.values())
-        for m in _QUOTE.finditer(text):
+        for m in (m for q in _QUOTES for m in q.finditer(text)):
             before, after = text[: m.start()], text[m.end() :]
             if not _said_by(any_parent, before, after):
                 continue
