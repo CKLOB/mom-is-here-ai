@@ -442,3 +442,23 @@ def test_closes_with_upstream_error_when_stt_stream_ends(client: TestClient) -> 
     with connect(client, ticket()) as ws:
         start(ws)
         closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
+
+
+def test_max_duration_says_closing_sentence_then_summary_and_close(settings: Settings) -> None:
+    app.dependency_overrides[get_settings] = lambda: settings.model_copy(
+        update={"call_max_seconds": 0.3}
+    )
+    fakes = use(Fakes(["수건은 삶아요."]))
+    try:
+        with connect(TestClient(app), ticket()) as ws:
+            start(ws)
+            ws.send_bytes(b"final:towel")
+            ws.receive_bytes()
+            ws.receive_json()  # latency
+            assert ws.receive_bytes() == f"<{service.CLOSING}>".encode()
+            summary = ws.receive_json()
+            assert summary["type"] == "summary"
+            assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+    finally:
+        app.dependency_overrides.clear()
+    assert "towel" in fakes.summary_prompts[0]

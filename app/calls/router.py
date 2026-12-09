@@ -87,4 +87,4 @@ async def call(ws: WebSocket, settings: SettingsDep, deps: CallDepsDep) -> None:
         return
     except WebSocketDisconnect:
         return
-    await service.run_call(ws, ctx, claims, deps)
+    await service.run_call(ws, ctx, claims, deps, settings.call_max_seconds)

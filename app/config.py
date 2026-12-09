@@ -36,6 +36,8 @@ class Settings(BaseSettings):
 
     # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
     call_ticket_secret: SecretStr | None = None
+    # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
+    call_max_seconds: float = 30 * 60
 
 
 @lru_cache
