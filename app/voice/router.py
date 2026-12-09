@@ -8,6 +8,7 @@ from app.auth import require_service_token
 from app.config import SettingsDep
 from app.errors import ProblemError
 from app.style import find_forbidden_expressions
+from app.upload import read_body
 from app.voice import service
 from app.voice.schemas import SpeechRequest, TranscriptionResponse
 
@@ -41,15 +42,6 @@ _MP3: dict[int | str, dict[str, Any]] = {
 }
 
 
-async def _read_body(request: Request) -> bytes:
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > service.MAX_BODY_BYTES:
-            raise service.too_large()
-    return bytes(body)
-
-
 def _client() -> httpx.Client:
     return httpx.Client(timeout=service.TIMEOUT_SECONDS)
 
@@ -57,7 +49,8 @@ def _client() -> httpx.Client:
 @router.post("/transcriptions", summary="음성 질문을 텍스트로 변환", openapi_extra=_AUDIO_FORM)
 async def transcriptions(request: Request, settings: SettingsDep) -> TranscriptionResponse:
     content_type, audio = service.parse_audio_form(
-        request.headers.get("content-type", ""), await _read_body(request)
+        request.headers.get("content-type", ""),
+        await read_body(request, label="음성", max_bytes=service.MAX_AUDIO_BYTES),
     )
 
     def call() -> str:

@@ -9,67 +9,31 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
-from python_multipart.exceptions import FormParserError
-from python_multipart.multipart import File, FormParser, parse_options_header
 
 from app.config import Settings
 from app.errors import ProblemError
+from app.upload import parse_file_field
 
 # ponytail: 짧은 음성 질문용 상한. 1분 m4a는 1MB 안팎이다
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
-# multipart 헤더·경계 여유분
-MAX_BODY_BYTES = MAX_AUDIO_BYTES + 64 * 1024
 TIMEOUT_SECONDS = 30.0
 
 _BASE_URL = "https://api.elevenlabs.io/v1"
-_TOO_LARGE = "음성은 10MB 이하여야 합니다."
 
 
 def _invalid(status: int, detail: str) -> ProblemError:
     return ProblemError(status, "INVALID_INPUT", detail)
 
 
-def too_large() -> ProblemError:
-    return _invalid(413, _TOO_LARGE)
-
-
 def parse_audio_form(content_type: str, body: bytes) -> tuple[str, bytes]:
     """multipart/form-data 본문에서 audio 파일 하나를 꺼내 (content type, 바이트)로 돌려준다."""
-    mime, params = parse_options_header(content_type)
-    boundary = params.get(b"boundary")
-    if mime != b"multipart/form-data" or not boundary:
-        raise _invalid(415, "multipart/form-data로 audio 파일을 보내야 합니다.")
-    if len(body) > MAX_BODY_BYTES:
-        raise too_large()
-
-    files: list[File] = []
-    # 본문 상한보다 크게 잡아 파일이 디스크 임시 파일로 넘어가지 않게 한다
-    parser = FormParser(
-        "multipart/form-data",
-        None,
-        files.append,
-        boundary=boundary,
-        config={"MAX_MEMORY_FILE_SIZE": MAX_BODY_BYTES + 1},
+    kind, data = parse_file_field(
+        content_type, body, field="audio", label="음성", max_bytes=MAX_AUDIO_BYTES
     )
-    try:
-        parser.write(body)
-        parser.finalize()
-    except FormParserError as e:
-        raise _invalid(422, "multipart 본문을 읽을 수 없습니다.") from e
-
-    audios = [f for f in files if f.field_name == b"audio"]
-    if len(audios) != 1:
-        raise _invalid(422, "audio 필드에 음성 파일 하나를 보내야 합니다.")
-    upload = audios[0]
-    kind = upload.content_type or ""
     if not kind.startswith("audio/"):
         raise _invalid(415, "audio/* 형식의 음성 파일만 받습니다.")
-    upload.file_object.seek(0)
-    data = upload.file_object.read()
     if not data:
         raise _invalid(422, "음성 파일이 비어 있습니다.")
-    if len(data) > MAX_AUDIO_BYTES:
-        raise too_large()
     return kind, data
 
 

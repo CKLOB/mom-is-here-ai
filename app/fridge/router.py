@@ -4,7 +4,6 @@ from starlette.concurrency import run_in_threadpool
 from app import llm
 from app.auth import require_service_token
 from app.config import SettingsDep
-from app.errors import ProblemError
 from app.fridge.schemas import (
     FridgeDraft,
     FridgeResponse,
@@ -13,11 +12,12 @@ from app.fridge.schemas import (
     RecipeResponse,
 )
 from app.fridge.service import (
-    MAX_BODY_BYTES,
+    MAX_IMAGE_BYTES,
     parse_image_form,
     recognize_ingredients,
     recommend_dishes,
 )
+from app.upload import read_body
 
 _auth = [Depends(require_service_token)]
 router = APIRouter(prefix="/fridge", tags=["fridge"], dependencies=_auth)
@@ -50,18 +50,12 @@ _IMAGE_FORM = {
 }
 
 
-async def _read_body(request: Request) -> bytes:
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_BODY_BYTES:
-            raise ProblemError(413, "INVALID_INPUT", "사진은 5MB 이하여야 합니다.")
-    return bytes(body)
-
-
 @router.post("", summary="냉장고 사진에서 식재료 후보 추정", openapi_extra=_IMAGE_FORM)
 async def recognize(request: Request, settings: SettingsDep) -> FridgeResponse:
-    image = parse_image_form(request.headers.get("content-type", ""), await _read_body(request))
+    image = parse_image_form(
+        request.headers.get("content-type", ""),
+        await read_body(request, label="사진", max_bytes=MAX_IMAGE_BYTES),
+    )
 
     def call(system: str, prompt: str) -> FridgeDraft | None:
         return llm.complete_json(
