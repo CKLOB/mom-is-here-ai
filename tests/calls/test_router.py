@@ -217,16 +217,17 @@ def test_guard_blocks_sentence_before_tts_and_stops_reply(client: TestClient) ->
 
 
 def test_muted_audio_reaches_stt_as_silence(client: TestClient) -> None:
-    fakes = use(Fakes())
+    fakes = use(Fakes(["네."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_json({"type": "mute"})
         ws.send_bytes(b"final:hi")
         ws.send_json({"type": "unmute"})
-        ws.send_bytes(b"ab")
+        ws.send_bytes(b"final:ok")
+        ws.receive_bytes()  # STT가 앞 프레임을 모두 처리했다
         ws.send_json({"type": "end"})
-    assert fakes.frames[:2] == [b"\x00" * len(b"final:hi"), b"ab"]
-    assert fakes.prompts == []
+    assert fakes.frames == [b"\x00" * len(b"final:hi"), b"final:ok"]
+    assert [m for _, m in fakes.prompts] == [[{"role": "user", "content": "ok"}]]
 
 
 def test_audio_and_transcripts_never_reach_logs(
@@ -309,3 +310,26 @@ def test_speech_while_ai_is_silent_does_not_interrupt(client: TestClient) -> Non
         # interrupt 없이 바로 답한다
         assert ws.receive_bytes() == "<네.>".encode()
         ws.send_json({"type": "end"})
+
+
+def test_guard_catches_forbidden_expression_split_across_sentences(client: TestClient) -> None:
+    fakes = use(Fakes(["그것도\n", "못 하니? ", "다음."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        assert ws.receive_bytes() == "<그것도>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
+        ws.send_json({"type": "end"})
+    assert [t for t, _ in fakes.spoken][-1] == service.FALLBACK
+
+
+def test_drops_oversized_audio_frame(client: TestClient) -> None:
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"\x01" * (service.MAX_FRAME_BYTES + 1))
+        ws.send_bytes(b"final:ok")
+        ws.receive_bytes()  # STT가 앞 프레임을 모두 처리했다
+        ws.send_json({"type": "end"})
+    assert fakes.frames == [b"final:ok"]

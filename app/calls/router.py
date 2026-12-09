@@ -3,14 +3,17 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 
 import httpx
+import psycopg
 from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app import llm
 from app.calls import service, ticket
-from app.chat.router import FamilyRetrieverDep
+from app.chat.router import get_family_retriever
 from app.config import SettingsDep
 from app.errors import ProblemError
+from app.knowledge.embedding import get_embedder
+from app.knowledge.schemas import SearchHit
 from app.voice import service as voice
 
 router = APIRouter(tags=["calls"])
@@ -18,10 +21,15 @@ router = APIRouter(tags=["calls"])
 _used = ticket.UsedTickets()
 
 
-async def get_call_deps(
-    settings: SettingsDep, retrieve: FamilyRetrieverDep
-) -> AsyncIterator[service.CallDeps]:
-    # ponytail: 지식 검색 DB 연결을 통화 동안 하나 잡아 둔다. 연결이 모자라면 턴마다 연다
+async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps]:
+    # 티켓 검사 전에 실행되므로 여기서는 네트워크·DB 연결을 열지 않는다
+    embed = get_embedder(settings)
+
+    def retrieve(query: str, family_id: str | None) -> list[SearchHit]:
+        # 통화 동안 DB 연결을 잡아 두지 않고 턴마다 연다
+        with psycopg.connect(settings.database_url.get_secret_value()) as conn:
+            return get_family_retriever(conn, embed, settings)(query, family_id)
+
     async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
 
         def speak(text: str, voice_id: str | None) -> AsyncIterator[bytes]:

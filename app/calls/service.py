@@ -65,7 +65,9 @@ FALLBACK = "그 이야기는 제가 말씀드리기 어려워요."
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
 _AUDIO_QUEUE = 500
+# 앱 오디오 프레임 상한. 0.5초 분량이다. 넘으면 버린다 (큐 500개 × 상한 = 메모리 상한 약 8MB)
 _BYTES_PER_SECOND = CALL_SAMPLE_RATE * 2
+MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
 
 # 문장 끝: 마침표류 바로 뒤 공백, 또는 줄바꿈. 공백이 없으면(3.5, 스트림 끝) 아직 자르지 않는다.
 # 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
@@ -207,6 +209,9 @@ class Call:
             if message["type"] == "websocket.disconnect":
                 raise WebSocketDisconnect(message.get("code", 1000))
             if (pcm := message.get("bytes")) is not None:
+                if len(pcm) > MAX_FRAME_BYTES:
+                    logger.warning("통화 오디오 프레임이 너무 커서 버린다")
+                    continue
                 # 음소거 중에도 무음을 보내 STT 세션이 입력 없음으로 끊기지 않게 한다
                 with suppress(asyncio.QueueFull):
                     self.audio.put_nowait(bytes(len(pcm)) if self.muted else pcm)
@@ -250,7 +255,8 @@ class Call:
         async def say(sentence: str) -> bool:
             """문장 하나를 가드 뒤 음성으로 보낸다. 가드에 걸리면 대체 문장을 읽고 False."""
             nonlocal heard_at
-            ok = not chat.blocked(sentence, self.quotes)
+            # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
+            ok = not chat.blocked(" ".join([*(t for t, _ in self.said), sentence]), self.quotes)
             if not ok:
                 logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                 sentence = FALLBACK
