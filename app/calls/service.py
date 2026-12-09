@@ -290,6 +290,10 @@ class Call:
             await self._interrupt()
             if heard.final:
                 self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
+        # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
+        raise ProblemError(
+            503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
+        )
 
     async def _turn(self, text: str, heard_at: float) -> None:
         self._record_said()

@@ -5,6 +5,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -428,3 +429,16 @@ def test_disconnect_without_end_sends_nothing_and_skips_summary(client: TestClie
         ws.close()
         time.sleep(0.05)  # 서버가 끊김을 처리할 시간
     assert fakes.summary_prompts == []
+
+
+def test_closes_with_upstream_error_when_stt_stream_ends(client: TestClient) -> None:
+    fakes = Fakes()
+
+    async def ended(audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
+        return
+        yield
+
+    app.dependency_overrides[get_call_deps] = lambda: replace(fakes.deps(), transcribe=ended)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
