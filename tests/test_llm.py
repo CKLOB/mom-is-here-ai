@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -217,3 +218,41 @@ def test_complete_json_sends_image_block_before_prompt(monkeypatch: pytest.Monke
         "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="},
     }
     assert text == {"type": "text", "text": "p"}
+
+
+class FakeAsyncStream(FakeStream):
+    async def __aenter__(self) -> "FakeAsyncStream":
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    @property
+    def text_stream(self) -> Any:
+        async def gen() -> Any:
+            for chunk in self.chunks:
+                if isinstance(chunk, Exception):
+                    raise chunk
+                yield chunk
+
+        return gen()
+
+
+def _astream(monkeypatch: pytest.MonkeyPatch, chunks: list[Any]) -> list[str]:
+    monkeypatch.setattr(llm, "_async_client", lambda api_key: FakeAsyncStream(chunks))
+
+    async def run() -> list[str]:
+        return [c async for c in llm.astream(SETTINGS, model="m", system="s", messages=[])]
+
+    return asyncio.run(run())
+
+
+def test_astream_yields_text_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _astream(monkeypatch, ["빨래 ", "돌려요"]) == ["빨래 ", "돌려요"]
+
+
+def test_astream_maps_mid_stream_error_to_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ProblemError) as e:
+        _astream(monkeypatch, ["앞", _mid_stream_error()])
+
+    assert e.value.code == "UPSTREAM_UNAVAILABLE"

@@ -9,6 +9,7 @@ AI-03 승인된 부모 프로필이 오면 출처를 밝혀 쓰고, 승인된 �
 import logging
 import re
 from collections.abc import Callable, Generator, Iterator, Sequence
+from typing import NamedTuple
 
 from anthropic.types import MessageParam
 
@@ -214,9 +215,9 @@ def _blocked(text: str, quotes: Quotes | None = None) -> bool:
     )
 
 
-def blocked(text: str) -> bool:
-    """부모 프로필이 없는 출력 검사. 금지 표현이나 사용자의 실제 부모 사칭이 있으면 True."""
-    return _blocked(text)
+def blocked(text: str, quotes: Quotes | None = None) -> bool:
+    """출력 검사. 금지 표현, 실제 부모 사칭, (quotes가 있으면) 지어낸 부모 인용이면 True."""
+    return _blocked(text, quotes)
 
 
 def _family_doc(h: FamilyKnowledgeHit) -> str:
@@ -367,6 +368,25 @@ def guarded_deltas(
     return text
 
 
+class Prompt(NamedTuple):
+    system: str
+    messages: list[MessageParam]
+    hits: list[KnowledgeHit]
+    family: list[FamilyKnowledgeHit]
+
+
+def prompt(req: ChatRequest, retrieve: RetrieveWithFamily) -> Prompt:
+    """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다."""
+    found = retrieve(req.message)
+    # ponytail: 공통 지식은 점수 하한 없이 상위 5개를 모두 근거로 넘긴다.
+    # 엉뚱한 근거가 섞이면 하한을 둔다
+    hits = [h for h in found if isinstance(h, KnowledgeHit)][:_MAX_COMMON]
+    family = [
+        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
+    ][:_MAX_FAMILY]
+    return Prompt(_system(req, hits, family), _messages(req), hits, family)
+
+
 def chat(
     req: ChatRequest,
     retrieve: RetrieveWithFamily,
@@ -379,16 +399,10 @@ def chat(
 
     금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas). rewrite가 없으면 제안하지 않는다.
     """
-    found = retrieve(req.message)
-    # ponytail: 공통 지식은 점수 하한 없이 상위 5개를 모두 근거로 넘긴다.
-    # 엉뚱한 근거가 섞이면 하한을 둔다
-    hits = [h for h in found if isinstance(h, KnowledgeHit)][:_MAX_COMMON]
-    family = [
-        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
-    ][:_MAX_FAMILY]
+    system, messages, hits, family = prompt(req, retrieve)
     profile = req.parent_profile
     quotes = Quotes(profile) if profile else None
-    answer = yield from guarded_deltas(stream(_system(req, hits, family), _messages(req)), quotes)
+    answer = yield from guarded_deltas(stream(system, messages), quotes)
     tasks, ids = _extract(req.message, answer, profile, extract, extract_with_profile)
     family_sources = [
         FamilySource(origin="family", id=h.id, kind=h.kind, title=h.title) for h in family

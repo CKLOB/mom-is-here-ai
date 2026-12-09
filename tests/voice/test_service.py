@@ -1,5 +1,7 @@
+import asyncio
 import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
@@ -7,7 +9,15 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.errors import ProblemError
-from app.voice.service import MAX_AUDIO_BYTES, parse_audio_form, synthesize, transcribe
+from app.voice.service import (
+    MAX_AUDIO_BYTES,
+    Heard,
+    heard,
+    parse_audio_form,
+    stream_speech,
+    synthesize,
+    transcribe,
+)
 
 SETTINGS = Settings(service_token=SecretStr("t"), elevenlabs_api_key=SecretStr("xi"))
 BOUNDARY = "b0undary"
@@ -148,3 +158,69 @@ def test_key_errors_are_not_hidden_as_client_or_upstream_problems(status: int) -
         pytest.raises(httpx.HTTPStatusError),
     ):
         transcribe(client, SETTINGS, b"abc", "audio/mp4")
+
+
+def _stream_speech(handler: Callable[[httpx.Request], httpx.Response]) -> list[bytes]:
+    async def run() -> list[bytes]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return [c async for c in stream_speech(http, SETTINGS, "안녕", "v1")]
+
+    return asyncio.run(run())
+
+
+def test_stream_speech_posts_flash_pcm_and_yields_sample_aligned_chunks() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b"abcde")
+
+    chunks = _stream_speech(handler)
+
+    # 16비트 샘플이 프레임 사이에서 갈리지 않게 짝수 바이트로 자른다. 마지막 홀수 바이트는 버린다
+    assert all(len(c) % 2 == 0 for c in chunks) and b"".join(chunks) == b"abcd"
+    req = seen[0]
+    assert req.url.path == "/v1/text-to-speech/v1/stream"
+    assert req.url.params["output_format"] == "pcm_16000"
+    assert req.headers["xi-api-key"] == "xi"
+    body = json.loads(req.content)
+    assert body == {"text": "안녕", "model_id": "eleven_flash_v2_5", "language_code": "ko"}
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [(429, "UPSTREAM_UNAVAILABLE"), (500, "UPSTREAM_UNAVAILABLE")]
+)
+def test_stream_speech_maps_provider_outage(status: int, code: str) -> None:
+    with pytest.raises(ProblemError) as e:
+        _stream_speech(lambda r: httpx.Response(status))
+
+    assert e.value.code == code and e.value.retryable
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ({"message_type": "partial_transcript", "text": "수건"}, Heard(final=False, text="수건")),
+        (
+            {"message_type": "committed_transcript", "text": "수건 냄새"},
+            Heard(final=True, text="수건 냄새"),
+        ),
+        ({"message_type": "session_started", "session_id": "s"}, None),
+        ({"message_type": "committed_transcript_with_timestamps", "text": "x"}, None),
+    ],
+)
+def test_heard_reads_transcript_messages(message: dict[str, Any], expected: Heard | None) -> None:
+    assert heard(message) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "error"),
+    [
+        ("rate_limited", ProblemError),
+        ("transcriber_error", ProblemError),
+        ("auth_error", RuntimeError),
+    ],
+)
+def test_heard_raises_on_error_messages(kind: str, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        heard({"message_type": kind, "error": "x"})

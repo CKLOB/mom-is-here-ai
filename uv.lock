@@ -964,6 +964,7 @@ dependencies = [
     { name = "python-multipart" },
     { name = "uvicorn" },
     { name = "voyageai" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -984,6 +985,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "uvicorn", specifier = ">=0.56.0" },
     { name = "voyageai", specifier = ">=0.6.1" },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [package.metadata.requires-dev]

@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from app import health
 from app.briefings import router as briefings
+from app.calls import router as calls
 from app.chat import router as chat
 from app.clone import router as clone
 from app.config import get_settings
@@ -46,3 +47,4 @@ app.include_router(fridge.router, prefix="/v1")
 app.include_router(fridge.recipes_router, prefix="/v1")
 app.include_router(tips.router, prefix="/v1")
 app.include_router(voice.router, prefix="/v1")
+app.include_router(calls.router, prefix="/v1")

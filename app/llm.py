@@ -1,7 +1,7 @@
 """LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다."""
 
 import base64
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import Literal
@@ -26,6 +26,14 @@ _MAX_RETRIES = 1
 @lru_cache
 def _client(api_key: str | None) -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=api_key, timeout=_TIMEOUT_SECONDS, max_retries=_MAX_RETRIES)
+
+
+@lru_cache
+def _async_client(api_key: str | None) -> anthropic.AsyncAnthropic:
+    # ponytail: 프로세스 전체에서 클라이언트 하나를 쓴다. uvicorn 이벤트 루프가 하나라는 가정이다
+    return anthropic.AsyncAnthropic(
+        api_key=api_key, timeout=_TIMEOUT_SECONDS, max_retries=_MAX_RETRIES
+    )
 
 
 def _key(settings: Settings) -> str | None:
@@ -137,6 +145,36 @@ def stream(
         # 버그이므로 UPSTREAM_*로 숨기지 않고 INTERNAL_ERROR로 기록한다
         if e.status_code >= 400:
             raise
-        raise ProblemError(
-            503, "UPSTREAM_UNAVAILABLE", "LLM 응답 스트림이 중단되었습니다.", retryable=True
-        ) from e
+        raise _stream_broken() from e
+
+
+def _stream_broken() -> ProblemError:
+    return ProblemError(
+        503, "UPSTREAM_UNAVAILABLE", "LLM 응답 스트림이 중단되었습니다.", retryable=True
+    )
+
+
+async def astream(
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[MessageParam],
+    max_tokens: int = 1024,
+) -> AsyncIterator[str]:
+    """stream의 비동기판. 실시간 통화가 발화 중단 때 바로 취소할 수 있게 쓴다."""
+    try:
+        with _upstream_errors():
+            async with _async_client(_key(settings)).messages.stream(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=messages,
+                output_config={"effort": "low"},
+            ) as s:
+                async for text in s.text_stream:
+                    yield text
+    except anthropic.APIStatusError as e:
+        if e.status_code >= 400:  # stream()과 같다
+            raise
+        raise _stream_broken() from e

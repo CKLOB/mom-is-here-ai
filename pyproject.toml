@@ -13,6 +13,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "uvicorn>=0.56.0",
     "voyageai>=0.6.1",
+    "websockets>=17.4",
 ]
 
 [tool.uv]

@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     # ponytail: 잠정 기본값이다. TTS 모델과 음성은 청취 테스트로 고른다 (ADR 0003 §3·§6)
     tts_model: str = "eleven_v3"
     tts_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    # 실시간 통화(AI-06)는 지연 우선 모델을 쓴다 (ADR 0003 §3)
+    realtime_stt_model: str = "scribe_v2_realtime"
+    call_tts_model: str = "eleven_flash_v2_5"
+
+    # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
+    call_ticket_secret: SecretStr | None = None
+    # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
+    call_max_seconds: float = 30 * 60
 
 
 @lru_cache

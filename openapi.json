@@ -1258,6 +1258,195 @@
         ],
         "title": "CalendarEvent"
       },
+      "CallContext": {
+        "description": "앱이 연결 직후 첫 메시지로 보내는 통화 맥락. /v1/chat 요청에서 message를 뺀 모양이다.\n\nserver가 만들어 앱에 주고, 보낼 UTF-8 바이트의 SHA-256을 티켓 `ctxHash`에 넣는다.",
+        "properties": {
+          "history": {
+            "default": [],
+            "description": "최근 대화. 오래된 것부터. server가 고른다",
+            "items": {
+              "$ref": "#/components/schemas/ChatTurn"
+            },
+            "maxItems": 20,
+            "title": "History",
+            "type": "array"
+          },
+          "style": {
+            "description": "안내 스타일 (AI-02)",
+            "enum": [
+              "gentle",
+              "thorough",
+              "cheerful",
+              "practical"
+            ],
+            "title": "Style",
+            "type": "string"
+          },
+          "parentProfile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParentProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 말한다"
+          },
+          "familyId": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "가족 지식(KNW-03) 검색 범위",
+            "title": "Familyid"
+          }
+        },
+        "required": [
+          "style"
+        ],
+        "title": "CallContext",
+        "type": "object"
+      },
+      "CallControl": {
+        "description": "앱 → AI 제어 메시지.",
+        "properties": {
+          "type": {
+            "enum": [
+              "mute",
+              "unmute",
+              "interrupt",
+              "end"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "CallControl",
+        "type": "object"
+      },
+      "CallError": {
+        "description": "AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status.",
+        "properties": {
+          "type": {
+            "const": "error",
+            "default": "error",
+            "title": "Type",
+            "type": "string"
+          },
+          "problem": {
+            "$ref": "#/components/schemas/Problem"
+          }
+        },
+        "required": [
+          "type",
+          "problem"
+        ],
+        "title": "CallError",
+        "type": "object"
+      },
+      "CallSummaryMessage": {
+        "description": "AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다.",
+        "properties": {
+          "type": {
+            "const": "summary",
+            "default": "summary",
+            "title": "Type",
+            "type": "string"
+          },
+          "summary": {
+            "description": "이번 통화 요약. 사용자 발화가 없거나 실패하면 빈 문자열",
+            "title": "Summary",
+            "type": "string"
+          },
+          "taskCandidates": {
+            "description": "작업 후보. 앱이 사용자 확인 뒤 server에 등록한다. 자동 등록하지 않는다",
+            "items": {
+              "$ref": "#/components/schemas/TaskCandidate"
+            },
+            "title": "Taskcandidates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "summary",
+          "taskCandidates"
+        ],
+        "title": "CallSummaryMessage",
+        "type": "object"
+      },
+      "CallTicket": {
+        "description": "티켓 클레임. 모르는 클레임(iat 등)은 무시한다.",
+        "properties": {
+          "sub": {
+            "description": "사용자 ID (내부 가명 ID)",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Sub",
+            "type": "string"
+          },
+          "sid": {
+            "description": "통화 세션 ID",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Sid",
+            "type": "string"
+          },
+          "jti": {
+            "description": "1회용 검사 키",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Jti",
+            "type": "string"
+          },
+          "exp": {
+            "description": "만료 시각 (Unix 초)",
+            "title": "Exp",
+            "type": "number"
+          },
+          "ctxHash": {
+            "description": "첫 메시지 UTF-8 바이트의 SHA-256 (소문자 hex)",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Ctxhash",
+            "type": "string"
+          },
+          "voiceId": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "ElevenLabs 음성 ID. 없으면 기본 합성 음성",
+            "title": "Voiceid"
+          }
+        },
+        "required": [
+          "sub",
+          "sid",
+          "jti",
+          "exp",
+          "ctxHash"
+        ],
+        "title": "CallTicket",
+        "type": "object"
+      },
       "ChatDelta": {
         "properties": {
           "text": {
@@ -1919,6 +2108,22 @@
         ],
         "title": "IngredientCandidate"
       },
+      "Interrupt": {
+        "description": "AI → 앱. 끼어들기로 AI 발화를 멈췄다. 앱은 재생 버퍼를 비운다.",
+        "properties": {
+          "type": {
+            "const": "interrupt",
+            "default": "interrupt",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "Interrupt",
+        "type": "object"
+      },
       "InterviewNextRequest": {
         "properties": {
           "turns": {
@@ -2154,6 +2359,43 @@
           "results"
         ],
         "title": "KnowledgeSearchResponse"
+      },
+      "Latency": {
+        "description": "AI → 앱. 이번 턴의 STT 확정 → 첫 AI 음성 프레임 전송까지 걸린 시간.",
+        "properties": {
+          "type": {
+            "const": "latency",
+            "default": "latency",
+            "title": "Type",
+            "type": "string"
+          },
+          "sttFinalToFirstAudioMs": {
+            "title": "Sttfinaltofirstaudioms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "sttFinalToFirstAudioMs"
+        ],
+        "title": "Latency",
+        "type": "object"
+      },
+      "Listening": {
+        "description": "AI → 앱. 시작 안내를 다 보냈고 이제 사용자 음성을 듣는다.",
+        "properties": {
+          "type": {
+            "const": "listening",
+            "default": "listening",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "Listening",
+        "type": "object"
       },
       "NagRequest": {
         "properties": {
@@ -3253,5 +3495,11 @@
         "scheme": "bearer"
       }
     }
-  }
+  },
+  "tags": [
+    {
+      "name": "calls",
+      "description": "AI-06 실시간 통화 WebSocket `/v1/calls` (OpenAPI 경로 없음). 흐름은 `docs/api/calls-websocket.md`. 티켓 클레임 `CallTicket`, 앱 → AI 텍스트 메시지 `CallContext`(첫 메시지)·`CallControl`, AI → 앱 텍스트 메시지 `Listening`·`Interrupt`·`Latency`·`CallSummaryMessage`·`CallError`."
+    }
+  ]
 }

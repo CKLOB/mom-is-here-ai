@@ -1,0 +1,82 @@
+"""통화 티켓 검증 (ADR 0002 §2, ADR 0003 §2).
+
+server가 `call_ticket_secret`으로 HS256 서명한 1회용 JWT다. JWT 라이브러리 없이 표준 라이브러리로
+서명·만료·클레임을 검사한다. alg는 HS256만 받는다 (`none`이나 다른 알고리즘 거부).
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+
+from pydantic import Field, ValidationError
+
+from app.errors import ProblemError
+from app.schemas import CamelModel
+
+
+class CallTicket(CamelModel):
+    """티켓 클레임. 모르는 클레임(iat 등)은 무시한다."""
+
+    sub: str = Field(min_length=1, max_length=100, description="사용자 ID (내부 가명 ID)")
+    sid: str = Field(min_length=1, max_length=100, description="통화 세션 ID")
+    jti: str = Field(min_length=1, max_length=100, description="1회용 검사 키")
+    exp: float = Field(description="만료 시각 (Unix 초)")
+    ctx_hash: str = Field(
+        pattern=r"^[0-9a-f]{64}$", description="첫 메시지 UTF-8 바이트의 SHA-256 (소문자 hex)"
+    )
+    voice_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9]{1,64}$",
+        description="ElevenLabs 음성 ID. 없으면 기본 합성 음성",
+    )
+
+
+def _unauthorized(detail: str) -> ProblemError:
+    return ProblemError(401, "UNAUTHORIZED", detail)
+
+
+def _b64(part: str) -> bytes:
+    return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+
+def verify(token: str, secret: bytes, now: float) -> CallTicket:
+    """서명과 만료를 확인하고 클레임을 돌려준다. 실패하면 401 UNAUTHORIZED."""
+    try:
+        head, payload, sig = token.split(".")
+        header = json.loads(_b64(head))
+        given = _b64(sig)
+    except (ValueError, binascii.Error) as e:
+        raise _unauthorized("통화 티켓 형식이 올바르지 않습니다.") from e
+    if not isinstance(header, dict) or header.get("alg") != "HS256":
+        raise _unauthorized("통화 티켓 서명 알고리즘이 올바르지 않습니다.")
+    expected = hmac.new(secret, f"{head}.{payload}".encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(given, expected):
+        raise _unauthorized("통화 티켓 서명이 올바르지 않습니다.")
+    try:
+        claims = CallTicket.model_validate_json(_b64(payload))
+    except (ValidationError, binascii.Error) as e:
+        raise _unauthorized("통화 티켓 클레임이 올바르지 않습니다.") from e
+    if claims.exp <= now:
+        raise _unauthorized("통화 티켓이 만료되었습니다.")
+    return claims
+
+
+class UsedTickets:
+    """사용한 jti를 만료 시각까지 기억해 재사용을 막는다.
+
+    ponytail: 프로세스 메모리라 인스턴스 하나에서만 1회용을 보장한다. AI 서비스를 여러 인스턴스로
+    늘리면 Redis `SET jti 1 NX EXAT exp` 같은 공유 저장소로 옮긴다. 정리는 claim마다 O(n)이다.
+    """
+
+    def __init__(self) -> None:
+        self._exp: dict[str, float] = {}
+
+    def claim(self, jti: str, *, exp: float, now: float) -> bool:
+        """처음 쓰는 jti면 기록하고 True, 이미 쓴 jti면 False."""
+        self._exp = {j: e for j, e in self._exp.items() if e > now}
+        if jti in self._exp:
+            return False
+        self._exp[jti] = exp
+        return True
