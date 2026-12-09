@@ -6,6 +6,7 @@ requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.18.0",
     "fastapi>=0.165.2",
+    "httpx>=0.29.0",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -33,7 +34,6 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",

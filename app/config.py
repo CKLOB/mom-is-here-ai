@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     # ponytail: 기본 후보일 뿐이다. 최종 모델은 한국어 평가셋(#13)으로 고정한다 (ADR 0001)
     embedding_model: str = "voyage-4"
 
+    # 음성 STT·TTS 제공자 (ADR 0003 §3)
+    elevenlabs_api_key: SecretStr | None = None
+    stt_model: str = "scribe_v2"
+    # ponytail: 잠정 기본값이다. TTS 모델과 음성은 청취 테스트로 고른다 (ADR 0003 §3·§6)
+    tts_model: str = "eleven_v3"
+    tts_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+
 
 @lru_cache
 def get_settings() -> Settings:
