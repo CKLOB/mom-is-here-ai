@@ -61,7 +61,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
 CallDepsDep = Annotated[service.CallDeps, Depends(get_call_deps)]
 
 
-def _admit(authorization: str, secret: bytes | None) -> ticket.Ticket:
+def _admit(authorization: str, secret: bytes | None) -> ticket.CallTicket:
     if not secret or not authorization.startswith("Bearer "):
         raise ProblemError(401, "UNAUTHORIZED", "통화 티켓이 없습니다.")
     now = time.time()

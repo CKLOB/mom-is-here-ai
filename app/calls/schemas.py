@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from app.chat.schemas import ChatTurn, ParentProfile, TaskCandidate
 from app.errors import Problem
@@ -34,26 +34,32 @@ class CallControl(CamelModel):
     type: Literal["mute", "unmute", "interrupt", "end"]
 
 
-class Listening(CamelModel):
+class _Outgoing(CamelModel):
+    """AI → 앱 메시지. 기본값이 있는 type도 항상 보내므로 스키마에서 필수로 표시한다."""
+
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+
+class Listening(_Outgoing):
     """AI → 앱. 시작 안내를 다 보냈고 이제 사용자 음성을 듣는다."""
 
     type: Literal["listening"] = "listening"
 
 
-class Interrupt(CamelModel):
+class Interrupt(_Outgoing):
     """AI → 앱. 끼어들기로 AI 발화를 멈췄다. 앱은 재생 버퍼를 비운다."""
 
     type: Literal["interrupt"] = "interrupt"
 
 
-class Latency(CamelModel):
+class Latency(_Outgoing):
     """AI → 앱. 이번 턴의 STT 확정 → 첫 AI 음성 프레임 전송까지 걸린 시간."""
 
     type: Literal["latency"] = "latency"
     stt_final_to_first_audio_ms: int
 
 
-class CallSummaryMessage(CamelModel):
+class CallSummaryMessage(_Outgoing):
     """AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다."""
 
     type: Literal["summary"] = "summary"
@@ -63,7 +69,7 @@ class CallSummaryMessage(CamelModel):
     )
 
 
-class CallError(CamelModel):
+class CallError(_Outgoing):
     """AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status."""
 
     type: Literal["error"] = "error"

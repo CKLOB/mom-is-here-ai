@@ -16,7 +16,7 @@ from app.errors import ProblemError
 from app.schemas import CamelModel
 
 
-class Ticket(CamelModel):
+class CallTicket(CamelModel):
     """티켓 클레임. 모르는 클레임(iat 등)은 무시한다."""
 
     sub: str = Field(min_length=1, max_length=100, description="사용자 ID (내부 가명 ID)")
@@ -41,7 +41,7 @@ def _b64(part: str) -> bytes:
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
 
-def verify(token: str, secret: bytes, now: float) -> Ticket:
+def verify(token: str, secret: bytes, now: float) -> CallTicket:
     """서명과 만료를 확인하고 클레임을 돌려준다. 실패하면 401 UNAUTHORIZED."""
     try:
         head, payload, sig = token.split(".")
@@ -55,7 +55,7 @@ def verify(token: str, secret: bytes, now: float) -> Ticket:
     if not hmac.compare_digest(given, expected):
         raise _unauthorized("통화 티켓 서명이 올바르지 않습니다.")
     try:
-        claims = Ticket.model_validate_json(_b64(payload))
+        claims = CallTicket.model_validate_json(_b64(payload))
     except (ValidationError, binascii.Error) as e:
         raise _unauthorized("통화 티켓 클레임이 올바르지 않습니다.") from e
     if claims.exp <= now:

@@ -29,7 +29,7 @@ from app.calls.schemas import (
     Latency,
     Listening,
 )
-from app.calls.ticket import Ticket
+from app.calls.ticket import CallTicket
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
@@ -130,7 +130,7 @@ def context_hash(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-async def receive_context(ws: WebSocket, ticket: Ticket) -> CallContext:
+async def receive_context(ws: WebSocket, ticket: CallTicket) -> CallContext:
     """첫 메시지를 받아 ctxHash를 확인하고 통화 맥락으로 읽는다."""
     try:
         message = await asyncio.wait_for(ws.receive(), CONTEXT_TIMEOUT_SECONDS)
@@ -169,7 +169,12 @@ class _TimeUp(Exception):
 
 class Call:
     def __init__(
-        self, ws: WebSocket, ctx: CallContext, ticket: Ticket, deps: CallDeps, max_seconds: float
+        self,
+        ws: WebSocket,
+        ctx: CallContext,
+        ticket: CallTicket,
+        deps: CallDeps,
+        max_seconds: float,
     ) -> None:
         self.ws = ws
         self.max_seconds = max_seconds
@@ -358,7 +363,7 @@ class Call:
 
 
 async def run_call(
-    ws: WebSocket, ctx: CallContext, ticket: Ticket, deps: CallDeps, max_seconds: float
+    ws: WebSocket, ctx: CallContext, ticket: CallTicket, deps: CallDeps, max_seconds: float
 ) -> None:
     """통화를 끝까지 돌린다. 실패는 error 메시지로 알리고 닫는다."""
     try:
