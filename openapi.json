@@ -972,6 +972,95 @@
           }
         ]
       }
+    },
+    "/v1/voice/clones": {
+      "post": {
+        "tags": [
+          "voice"
+        ],
+        "summary": "음성 샘플로 음색 등록",
+        "description": "본인 확인·성인 확인·별도 동의·합성 횟수 제한은 server가 합니다. 이 API는 검사하지 않습니다.",
+        "operationId": "create_clone_v1_voice_clones_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "audio": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "음성 샘플 파일 하나. audio/* 형식, 10MB 이하입니다. 제공자에 보낸 뒤 버리고 저장하지 않습니다"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "audio"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceCloneResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/voice/clones/{voiceId}": {
+      "delete": {
+        "tags": [
+          "voice"
+        ],
+        "summary": "등록한 음색 삭제",
+        "description": "제공자에서 삭제가 반영된 뒤 204를 돌려줍니다. 이미 없는 음색도 204입니다. 삭제 뒤 그 `voiceId`로 합성하면 404 `VOICE_NOT_FOUND`입니다.",
+        "operationId": "delete_clone_v1_voice_clones__voiceId__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "voiceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Voiceid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3334,6 +3423,20 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VoiceCloneResponse": {
+        "properties": {
+          "voiceId": {
+            "type": "string",
+            "title": "Voiceid",
+            "description": "등록된 음색 ID. server가 저장하고 /v1/voice/speech의 voiceId로 넘긴다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "voiceId"
+        ],
+        "title": "VoiceCloneResponse"
       },
       "Weather": {
         "properties": {
