@@ -9,6 +9,7 @@ import binascii
 import hashlib
 import hmac
 import json
+from typing import Literal
 
 from pydantic import Field, ValidationError
 
@@ -29,7 +30,11 @@ class CallTicket(CamelModel):
     voice_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9]{1,64}$",
-        description="ElevenLabs 음성 ID. 없으면 기본 합성 음성",
+        description="복제 음색의 ElevenLabs 음성 ID. persona 기본 음성보다 우선한다",
+    )
+    persona: Literal["mom", "dad"] | None = Field(
+        default=None,
+        description="통화 페르소나. 기본 음성과 말투를 정한다. 없으면 기본 합성 음성",
     )
 
 

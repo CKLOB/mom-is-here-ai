@@ -55,6 +55,10 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             reply=reply,
             retrieve=retrieve,
             summarize=summarize,
+            persona_voices={
+                "mom": settings.call_mom_voice_id,
+                "dad": settings.call_dad_voice_id,
+            },
         )
 
 
