@@ -51,6 +51,11 @@ def test_verify_returns_claims_of_valid_ticket() -> None:
     )
 
 
+def test_persona_is_optional_and_read_from_ticket() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).persona is None
+    assert ticket.verify(make_token({"persona": "dad"}), SECRET, NOW).persona == "dad"
+
+
 @pytest.mark.parametrize(
     "token",
     [
@@ -61,6 +66,7 @@ def test_verify_returns_claims_of_valid_ticket() -> None:
         make_token({"ctxHash": "not-a-hash"}),
         make_token({"jti": ""}),
         make_token({"voiceId": "../x"}),
+        make_token({"persona": "uncle"}),
         "not.a.jwt.at-all",
         "garbage",
         "",
@@ -73,6 +79,7 @@ def test_verify_returns_claims_of_valid_ticket() -> None:
         "bad-ctx-hash",
         "empty-jti",
         "bad-voice-id",
+        "unknown-persona",
         "four-parts",
         "one-part",
         "empty",

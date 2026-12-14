@@ -12,9 +12,9 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
@@ -68,12 +68,19 @@ class CallDeps:
     reply: Reply
     retrieve: Retrieve
     summarize: Summarize
+    # 티켓 persona → 기본 음성 ID. 없는 persona는 기본 합성 음성이다
+    persona_voices: Mapping[str, str | None] = field(default_factory=dict)
 
 
 CALL_RULE = (
     "지금은 음성 통화다. 소리 내어 읽을 말만 짧은 구어체로 한두 문장씩 말한다. "
     "목록·마크다운·표·이모지·URL을 쓰지 않는다."
 )
+# 티켓 persona별 말투 지시
+PERSONA_RULE = {
+    "mom": "말투는 따뜻하고 살뜰한 엄마 같은 존댓말이다.",
+    "dad": "말투는 차분하고 듬직한 아빠 같은 존댓말이다.",
+}
 _SUMMARY = (
     "너는 생활 앱 '엄빠'의 통화 정리기다. <통화> 태그 안은 사용자와 엄빠 AI의 음성 통화 기록이다. "
     "summary에는 사용자가 물은 것과 AI가 안내한 핵심을 한국어 두세 문장, 150자 이내로 쓴다. "
@@ -180,6 +187,8 @@ class Call:
         self.max_seconds = max_seconds
         self.ctx = ctx
         self.ticket = ticket
+        # 복제 음색이 persona 기본 음성보다 우선한다
+        self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
         self.deps = deps
         self.history: list[ChatTurn] = list(ctx.history)
         self.quotes = chat.Quotes(ctx.parent_profile) if ctx.parent_profile else None
@@ -192,9 +201,9 @@ class Call:
         self.playing_until = 0.0
 
     async def run(self) -> None:
-        voice_id = self.ticket.voice_id
         # 시작 안내는 끼어들기로 끊지 않는다: 재생 시각(_play)에 넣지 않는다
-        async for pcm in self.deps.speak(intro(custom_voice=bool(voice_id)), voice_id):
+        custom = bool(self.ticket.voice_id)
+        async for pcm in self.deps.speak(intro(custom_voice=custom), self.voice_id):
             await self.ws.send_bytes(pcm)
         await _send(self.ws, Listening())
         try:
@@ -208,7 +217,7 @@ class Call:
         except* _TimeUp:
             # 제공자 비용 상한: 고정 문장으로 알린 뒤 end와 같이 요약하고 닫는다
             logger.info("최대 통화 시간에 닿아 통화를 끝낸다 sid=%s", self.ticket.sid)
-            async for pcm in self.deps.speak(CLOSING, self.ticket.voice_id):
+            async for pcm in self.deps.speak(CLOSING, self.voice_id):
                 await self.ws.send_bytes(pcm)
         # end: 재생되지 못한 문장을 빼고 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
         now = time.perf_counter()
@@ -338,7 +347,7 @@ class Call:
             if not ok:
                 logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                 sentence = FALLBACK
-            async for pcm in self.deps.speak(sentence, self.ticket.voice_id):
+            async for pcm in self.deps.speak(sentence, self.voice_id):
                 await self._play(pcm)
                 if heard_at:
                     ms = round((time.perf_counter() - heard_at) * 1000)
@@ -351,8 +360,9 @@ class Call:
         system, messages, _, _ = await asyncio.to_thread(
             chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
         )
+        persona = f" {PERSONA_RULE[self.ticket.persona]}" if self.ticket.persona else ""
         rest = ""
-        async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}", messages):
+        async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
             done, rest = split_sentences(rest + chunk)
             for sentence in done:
                 # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다

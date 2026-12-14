@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     realtime_stt_model: str = "scribe_v2_realtime"
     call_tts_model: str = "eleven_flash_v2_5"
 
+    # 통화 페르소나별 기본 음성. 비면 tts_voice_id를 쓴다.
+    # 복제 음색(티켓 voiceId)과 달리 합성 음성 안내를 하지 않는다
+    call_mom_voice_id: str | None = None
+    call_dad_voice_id: str | None = None
     # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
     call_ticket_secret: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
