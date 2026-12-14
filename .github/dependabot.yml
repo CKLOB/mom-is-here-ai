@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # cd.yml의 외부 Action은 커밋 SHA로 고정한다. 갱신은 Dependabot PR로 받는다
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
