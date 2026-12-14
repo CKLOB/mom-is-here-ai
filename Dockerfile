@@ -5,6 +5,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY app app
+# 운영 서버에서 공통 지식을 적재할 때 쓴다: docker compose exec ai python -m scripts.ingest_knowledge
+COPY scripts scripts
+COPY knowledge knowledge
 
 FROM python:3.13-slim
 RUN useradd --system --no-create-home app
