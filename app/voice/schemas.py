@@ -7,6 +7,12 @@ class TranscriptionResponse(CamelModel):
     text: str = Field(description="음성에서 받아 적은 텍스트. /v1/chat의 message로 넘긴다")
 
 
+class VoiceCloneResponse(CamelModel):
+    voice_id: str = Field(
+        description="등록된 음색 ID. server가 저장하고 /v1/voice/speech의 voiceId로 넘긴다"
+    )
+
+
 class SpeechRequest(CamelModel):
     # eleven_v3 한 요청 글자 수 한도
     text: str = Field(min_length=1, max_length=5000, description="음성으로 읽을 답변 텍스트")
