@@ -106,3 +106,31 @@ def test_speech_rejects_voice_id_that_is_not_a_plain_id(client: TestClient) -> N
 )
 def test_voice_requires_service_token(client: TestClient, path: str, kwargs: Any) -> None:
     assert client.post(path, **kwargs).status_code == 401
+
+
+def test_create_clone_returns_201_with_voice_id(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(http: httpx.Client, settings: Settings, audio: bytes, content_type: str) -> str:
+        return "v123"
+
+    monkeypatch.setattr(service, "create_clone", fake)
+
+    res = client.post(
+        "/v1/voice/clones", files={"audio": ("s.m4a", b"abc", "audio/mp4")}, headers=AUTH
+    )
+
+    assert res.status_code == 201
+    assert res.json() == {"voiceId": "v123"}
+
+
+def test_delete_clone_returns_204(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        service, "delete_clone", lambda http, settings, voice_id: seen.append(voice_id)
+    )
+
+    res = client.delete("/v1/voice/clones/v123", headers=AUTH)
+
+    assert res.status_code == 204
+    assert seen == ["v123"]

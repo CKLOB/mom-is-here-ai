@@ -12,6 +12,8 @@ from app.errors import ProblemError
 from app.voice.service import (
     MAX_AUDIO_BYTES,
     Heard,
+    create_clone,
+    delete_clone,
     heard,
     parse_audio_form,
     stream_speech,
@@ -224,3 +226,73 @@ def test_heard_reads_transcript_messages(message: dict[str, Any], expected: Hear
 def test_heard_raises_on_error_messages(kind: str, error: type[Exception]) -> None:
     with pytest.raises(error):
         heard({"message_type": kind, "error": "x"})
+
+
+def test_create_clone_sends_sample_with_anonymous_name_and_returns_voice_id() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"voice_id": "v123", "requires_verification": False})
+
+    with _client(handler) as client:
+        voice_id = create_clone(client, SETTINGS, b"abc", "audio/mp4")
+
+    assert voice_id == "v123"
+    request = seen[0]
+    assert request.url == "https://api.elevenlabs.io/v1/voices/add"
+    assert request.headers["xi-api-key"] == "xi"
+    assert b'name="name"\r\n\r\nmom-is-here-' in request.content
+    assert b'name="files"' in request.content
+    assert b"Content-Type: audio/mp4\r\n\r\nabc" in request.content
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_create_clone_maps_unusable_sample_to_422(status: int) -> None:
+    with _client(lambda r: httpx.Response(status)) as client, pytest.raises(ProblemError) as e:
+        create_clone(client, SETTINGS, b"abc", "audio/mp4")
+
+    assert (e.value.status, e.value.code) == (422, "INVALID_INPUT")
+
+
+def test_create_clone_rejects_response_without_voice_id() -> None:
+    with (
+        _client(lambda r: httpx.Response(200, json={})) as client,
+        pytest.raises(ProblemError) as e,
+    ):
+        create_clone(client, SETTINGS, b"abc", "audio/mp4")
+
+    assert e.value.code == "UPSTREAM_UNAVAILABLE"
+
+
+def test_delete_clone_calls_provider_delete() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": "ok"})
+
+    with _client(handler) as client:
+        delete_clone(client, SETTINGS, "v123")
+
+    assert (seen[0].method, seen[0].url.path) == ("DELETE", "/v1/voices/v123")
+    assert seen[0].headers["xi-api-key"] == "xi"
+
+
+def test_delete_clone_treats_404_as_already_deleted() -> None:
+    with _client(lambda r: httpx.Response(404)) as client:
+        delete_clone(client, SETTINGS, "v123")
+
+
+def test_delete_clone_surfaces_provider_outage() -> None:
+    with _client(lambda r: httpx.Response(503)) as client, pytest.raises(ProblemError) as e:
+        delete_clone(client, SETTINGS, "v123")
+
+    assert e.value.code == "UPSTREAM_UNAVAILABLE"
+
+
+def test_synthesize_maps_missing_custom_voice_to_404() -> None:
+    with _client(lambda r: httpx.Response(404)) as client, pytest.raises(ProblemError) as e:
+        synthesize(client, SETTINGS, "안녕", "gone")
+
+    assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")

@@ -8,6 +8,7 @@ AI-06: 실시간 통화(app/calls)는 transcribe_stream과 stream_speech를 쓴�
 import asyncio
 import base64
 import json
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Any, NamedTuple
@@ -119,14 +120,52 @@ def transcribe(http: httpx.Client, settings: Settings, audio: bytes, content_typ
 
 def synthesize(http: httpx.Client, settings: Settings, text: str, voice_id: str | None) -> bytes:
     """텍스트를 MP3 음성으로 만든다. voice_id가 없으면 기본 합성 음성을 쓴다."""
-    response = _post(
-        http,
-        settings,
-        f"/text-to-speech/{voice_id or settings.tts_voice_id}",
-        params={"output_format": "mp3_44100_128"},
-        json={"text": text, "model_id": settings.tts_model},
-    )
+    try:
+        response = _post(
+            http,
+            settings,
+            f"/text-to-speech/{voice_id or settings.tts_voice_id}",
+            params={"output_format": "mp3_44100_128"},
+            json={"text": text, "model_id": settings.tts_model},
+        )
+    except httpx.HTTPStatusError as e:
+        # 삭제됐거나 없는 음색이다. server는 이 코드로 기본 음성 전환을 정한다
+        if voice_id and e.response.status_code == 404:
+            raise ProblemError(404, "VOICE_NOT_FOUND", "등록된 음색이 없습니다.") from e
+        raise
     return response.content
+
+
+def create_clone(http: httpx.Client, settings: Settings, audio: bytes, content_type: str) -> str:
+    """음성 샘플로 ElevenLabs 즉시 음성 클론(IVC)을 만들어 voice_id를 돌려준다 (ADR 0004).
+
+    샘플은 제공자에 보내기만 하고 남기지 않는다. 음색 이름에는 개인정보를 넣지 않는다.
+    """
+    try:
+        response = _post(
+            http,
+            settings,
+            "/voices/add",
+            data={"name": f"mom-is-here-{uuid.uuid4().hex[:12]}"},
+            files={"files": ("sample", audio, content_type)},
+        )
+    except httpx.HTTPStatusError as e:
+        # 400·422는 샘플이 너무 짧거나 쓸 수 없는 음성이다. 401·403(키 문제)은 그대로 올린다
+        if e.response.status_code in (400, 422):
+            raise _invalid(422, "음성 샘플로 음색을 만들 수 없습니다.") from e
+        raise
+    voice_id = response.json().get("voice_id")
+    if not isinstance(voice_id, str) or not voice_id:
+        raise _unavailable()
+    return voice_id
+
+
+def delete_clone(http: httpx.Client, settings: Settings, voice_id: str) -> None:
+    """제공자에서 음색을 지운다. 이미 없으면(404) 지운 것으로 본다."""
+    with _upstream_errors():
+        response = http.delete(f"{_BASE_URL}/voices/{voice_id}", headers=_headers(settings))
+    if response.status_code != 404:
+        _check(response)
 
 
 async def stream_speech(
