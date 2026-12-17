@@ -10,6 +10,7 @@
 - 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
 - 답변 생성: `uv run python -m evals.chat_answers answers.jsonl` — 평가셋 질문을 대화 서비스(`/v1/chat`과 같은 경로)로 답해 위 형식으로 쓴다. 색인된 DB와 Anthropic·Voyage 키가 필요하다.
 - 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 id를 순위대로 돌려주는 함수의 hit@k·MRR을 `evals/questions.jsonl`의 정답 청크(`chunks`) 기준으로 잰다.
+- 임베딩 모델 비교: `VOYAGE_API_KEY=<키> uv run python -m evals.compare_embeddings [--models ...] [--k 5]` — Voyage 후보 모델들의 hit@k·MRR·지연을 DB 없이 한 번에 비교해 마크다운 표로 출력한다 (ADR 0005).
 
 ## Conventions
 

@@ -14,7 +14,7 @@ from app.knowledge.schemas import (
     KnowledgeSearchRequest,
     SearchHit,
 )
-from app.knowledge.sources import Chunk
+from app.knowledge.sources import Chunk, chunk_text
 
 # ponytail: 벡터 차원을 고정하지 않아 모델을 바꿔도 마이그레이션이 없다. 대신 ANN 인덱스가 없어
 # 전수 비교한다. 청크가 수만 건을 넘으면 차원을 고정하고 HNSW 인덱스를 만든다
@@ -95,7 +95,7 @@ def ensure_schema(conn: psycopg.Connection) -> None:
 def ingest(conn: psycopg.Connection, chunks: list[Chunk], embed: Embed, model: str) -> None:
     """청크 id로 upsert하고, 원본에서 사라진 청크는 지운다. 다시 돌려도 결과가 같다."""
     # ponytail: 한 번에 임베딩한다. 청크가 Voyage 배치 한도(1000건)를 넘으면 나눠 보낸다
-    vectors = embed([f"{c.title}\n{c.content}" for c in chunks], "document") if chunks else []
+    vectors = embed([chunk_text(c) for c in chunks], "document") if chunks else []
     with conn.cursor() as cur:
         cur.executemany(
             UPSERT,

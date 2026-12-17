@@ -29,6 +29,11 @@ class Chunk:
     checked_at: date
 
 
+def chunk_text(chunk: Chunk) -> str:
+    """임베딩에 넣는 청크 텍스트. 색인과 모델 비교 평가가 같은 형식을 쓴다."""
+    return f"{chunk.title}\n{chunk.content}"
+
+
 def split_chunks(body: str, max_chars: int = 800) -> list[str]:
     """빈 줄로 나눈 문단을 max_chars 안에서 이어 붙인다. 긴 문단 하나는 자르지 않는다."""
     chunks: list[str] = []
