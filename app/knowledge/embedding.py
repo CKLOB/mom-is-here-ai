@@ -14,13 +14,12 @@ EmbedInput = Literal["document", "query"]
 Embed = Callable[[list[str], EmbedInput], list[list[float]]]
 
 
-def voyage_embedder(settings: Settings) -> Embed:
-    key = settings.voyage_api_key
-    client = Client(api_key=key.get_secret_value() if key else None, max_retries=2)
+def create_voyage_embedder(model: str, api_key: str | None = None) -> Embed:
+    client = Client(api_key=api_key, max_retries=2)
 
     def embed(texts: list[str], input_type: EmbedInput) -> list[list[float]]:
         try:
-            result = client.embed(texts, model=settings.embedding_model, input_type=input_type)
+            result = client.embed(texts, model=model, input_type=input_type)
         except voyageai.error.VoyageError as e:
             raise ProblemError(
                 503, "UPSTREAM_UNAVAILABLE", "임베딩 제공자 호출에 실패했습니다.", retryable=True
@@ -28,6 +27,11 @@ def voyage_embedder(settings: Settings) -> Embed:
         return [[float(x) for x in v] for v in result.embeddings]
 
     return embed
+
+
+def voyage_embedder(settings: Settings) -> Embed:
+    key = settings.voyage_api_key
+    return create_voyage_embedder(settings.embedding_model, key.get_secret_value() if key else None)
 
 
 def get_embedder(settings: SettingsDep) -> Embed:
