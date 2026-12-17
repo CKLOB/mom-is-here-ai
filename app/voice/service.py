@@ -160,8 +160,18 @@ def create_clone(http: httpx.Client, settings: Settings, audio: bytes, content_t
     return voice_id
 
 
+def _default_voice_ids(settings: Settings) -> set[str]:
+    return {
+        v
+        for v in (settings.tts_voice_id, settings.call_mom_voice_id, settings.call_dad_voice_id)
+        if v
+    }
+
+
 def delete_clone(http: httpx.Client, settings: Settings, voice_id: str) -> None:
-    """제공자에서 음색을 지운다. 이미 없으면(404) 지운 것으로 본다."""
+    """제공자에서 음색과 첨부 샘플을 함께 지운다. 이미 없으면(404) 지운 것으로 본다."""
+    if voice_id in _default_voice_ids(settings):
+        raise _invalid(422, "기본 음성은 삭제할 수 없습니다.")
     with _upstream_errors():
         response = http.delete(f"{_BASE_URL}/voices/{voice_id}", headers=_headers(settings))
     if response.status_code != 404:
@@ -186,6 +196,8 @@ async def stream_speech(
         ) as response:
             if response.is_error:
                 await response.aread()
+                if voice_id and response.status_code == 404:
+                    raise ProblemError(404, "VOICE_NOT_FOUND", "등록된 음색이 없습니다.")
             _check(response)
             rest = b""
             async for chunk in response.aiter_bytes():

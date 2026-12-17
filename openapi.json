@@ -931,7 +931,7 @@
           "voice"
         ],
         "summary": "답변 텍스트를 합성 음성으로 변환",
-        "description": "금지 표현이 있으면 합성하지 않고 422 `CONTENT_BLOCKED`를 돌려줍니다.",
+        "description": "금지 표현이 있으면 합성하지 않고 422 `CONTENT_BLOCKED`를 돌려줍니다. 응답 헤더 `X-Synthetic-Voice: true`와 `X-Voice-Source`(`cloned` | `default`)로 합성 음성임을 명시합니다.",
         "operationId": "speech_v1_voice_speech_post",
         "requestBody": {
           "content": {
@@ -946,6 +946,27 @@
         "responses": {
           "200": {
             "description": "Successful Response",
+            "headers": {
+              "X-Synthetic-Voice": {
+                "description": "AI 합성 음성 여부. 항상 `true`입니다.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              },
+              "X-Voice-Source": {
+                "description": "음성 출처. 복제 음색(`voiceId` 지정)이면 `cloned`, 기본 음성이면 `default`입니다.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "cloned",
+                    "default"
+                  ]
+                }
+              }
+            },
             "content": {
               "audio/mpeg": {
                 "schema": {

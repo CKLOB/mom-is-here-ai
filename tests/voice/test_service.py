@@ -296,3 +296,104 @@ def test_synthesize_maps_missing_custom_voice_to_404() -> None:
         synthesize(client, SETTINGS, "안녕", "gone")
 
     assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")
+
+
+def test_stream_speech_maps_missing_custom_voice_to_404() -> None:
+    with pytest.raises(ProblemError) as e:
+        _stream_speech(lambda r: httpx.Response(404))
+
+    assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")
+
+
+def test_stream_speech_does_not_hide_404_for_default_voice() -> None:
+    async def run() -> list[bytes]:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(404))
+        ) as http:
+            return [c async for c in stream_speech(http, SETTINGS, "안녕", None)]
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(run())
+
+
+@pytest.mark.parametrize("voice_id", ["JBFqnCBsd6RMkjVDRZzb", "momDefault1", "dadDefault1"])
+def test_delete_clone_rejects_configured_default_voices(voice_id: str) -> None:
+    called: list[httpx.Request] = []
+    settings = Settings(
+        service_token=SecretStr("t"),
+        elevenlabs_api_key=SecretStr("xi"),
+        call_mom_voice_id="momDefault1",
+        call_dad_voice_id="dadDefault1",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request)
+        return httpx.Response(200)
+
+    with _client(handler) as client, pytest.raises(ProblemError) as e:
+        delete_clone(client, settings, voice_id)
+
+    assert (e.value.status, e.value.code) == (422, "INVALID_INPUT")
+    assert called == []
+
+
+@pytest.mark.parametrize(
+    ("handler", "status", "code"),
+    [
+        (_raise(httpx.ReadTimeout("slow")), 504, "UPSTREAM_TIMEOUT"),
+        (lambda r: httpx.Response(429), 503, "UPSTREAM_UNAVAILABLE"),
+        (lambda r: httpx.Response(500), 503, "UPSTREAM_UNAVAILABLE"),
+    ],
+)
+def test_delete_clone_maps_upstream_failures_to_retryable_problems(
+    handler: Callable[[httpx.Request], httpx.Response], status: int, code: str
+) -> None:
+    with _client(handler) as client, pytest.raises(ProblemError) as e:
+        delete_clone(client, SETTINGS, "v123")
+
+    assert (e.value.status, e.value.code, e.value.retryable) == (status, code, True)
+
+
+def test_clone_revocation_lifecycle_blocks_synthesis_and_streaming() -> None:
+    """등록 → 합성 → 삭제(모델·샘플 제거) → 재삭제 멱등 → 삭제 후 합성·통화 404 차단."""
+    voices: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST" and path == "/v1/voices/add":
+            voices["clone1"] = request.content
+            return httpx.Response(200, json={"voice_id": "clone1"})
+        if request.method == "DELETE" and path.startswith("/v1/voices/"):
+            vid = path.removeprefix("/v1/voices/")
+            if voices.pop(vid, None) is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json={"status": "ok"})
+        if request.method == "POST" and path.startswith("/v1/text-to-speech/"):
+            vid = path.removeprefix("/v1/text-to-speech/").removesuffix("/stream")
+            if vid not in voices:
+                return httpx.Response(404)
+            return httpx.Response(200, content=b"abcd")
+        return httpx.Response(404)
+
+    with _client(handler) as client:
+        vid = create_clone(client, SETTINGS, b"sample-bytes", "audio/mp4")
+        assert vid in voices
+        assert synthesize(client, SETTINGS, "수건은 30도로 빨아요.", vid) == b"abcd"
+
+        delete_clone(client, SETTINGS, vid)
+        assert vid not in voices
+
+        # 이미 삭제된 음색 재삭제는 멱등 성공
+        delete_clone(client, SETTINGS, vid)
+
+        with pytest.raises(ProblemError) as e:
+            synthesize(client, SETTINGS, "수건은 30도로 빨아요.", vid)
+        assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")
+
+    async def stream_after_delete() -> list[bytes]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return [c async for c in stream_speech(http, SETTINGS, "안녕", vid)]
+
+    with pytest.raises(ProblemError) as e:
+        asyncio.run(stream_after_delete())
+    assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")

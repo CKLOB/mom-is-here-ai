@@ -60,7 +60,22 @@ _SAMPLE_FORM = {
 }
 
 _MP3: dict[int | str, dict[str, Any]] = {
-    200: {"content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}}}
+    200: {
+        "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}},
+        "headers": {
+            "X-Synthetic-Voice": {
+                "description": "AI 합성 음성 여부. 항상 `true`입니다.",
+                "schema": {"type": "string", "enum": ["true"]},
+            },
+            "X-Voice-Source": {
+                "description": (
+                    "음성 출처. 복제 음색(`voiceId` 지정)이면 `cloned`, "
+                    "기본 음성이면 `default`입니다."
+                ),
+                "schema": {"type": "string", "enum": ["cloned", "default"]},
+            },
+        },
+    }
 }
 
 
@@ -85,7 +100,9 @@ async def transcriptions(request: Request, settings: SettingsDep) -> Transcripti
 @router.post(
     "/speech",
     summary="답변 텍스트를 합성 음성으로 변환",
-    description="금지 표현이 있으면 합성하지 않고 422 `CONTENT_BLOCKED`를 돌려줍니다.",
+    description="금지 표현이 있으면 합성하지 않고 422 `CONTENT_BLOCKED`를 돌려줍니다. "
+    "응답 헤더 `X-Synthetic-Voice: true`와 `X-Voice-Source`(`cloned` | `default`)로 "
+    "합성 음성임을 명시합니다.",
     response_class=Response,
     responses=_MP3,
 )
@@ -94,7 +111,11 @@ def speech(body: SpeechRequest, settings: SettingsDep) -> Response:
         raise ProblemError(422, "CONTENT_BLOCKED", "안전하지 않은 문구는 음성으로 만들지 않습니다.")
     with _client() as http:
         audio = service.synthesize(http, settings, body.text, body.voice_id)
-    return Response(content=audio, media_type="audio/mpeg")
+    headers = {
+        "X-Synthetic-Voice": "true",
+        "X-Voice-Source": "cloned" if body.voice_id else "default",
+    }
+    return Response(content=audio, media_type="audio/mpeg", headers=headers)
 
 
 @router.post(
