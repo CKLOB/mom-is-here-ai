@@ -66,8 +66,22 @@ def test_speech_returns_mp3_bytes(client: TestClient, monkeypatch: pytest.Monkey
 
     assert res.status_code == 200
     assert res.headers["content-type"] == "audio/mpeg"
+    assert res.headers["x-synthetic-voice"] == "true"
+    assert res.headers["x-voice-source"] == "cloned"
     assert res.content == b"ID3mp3"
     assert seen == [("30도로 돌려요.", "abc123")]
+
+
+def test_speech_marks_default_voice_source_when_voice_id_omitted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "synthesize", lambda http, settings, text, voice_id: b"ID3mp3")
+
+    res = client.post("/v1/voice/speech", json={"text": "30도로 돌려요."}, headers=AUTH)
+
+    assert res.status_code == 200
+    assert res.headers["x-synthetic-voice"] == "true"
+    assert res.headers["x-voice-source"] == "default"
 
 
 def test_speech_blocks_forbidden_text_before_synthesis(
@@ -98,14 +112,18 @@ def test_speech_rejects_voice_id_that_is_not_a_plain_id(client: TestClient) -> N
 
 
 @pytest.mark.parametrize(
-    ("path", "kwargs"),
+    ("method", "path", "kwargs"),
     [
-        ("/v1/voice/transcriptions", {"files": {"audio": ("q.m4a", b"a", "audio/mp4")}}),
-        ("/v1/voice/speech", {"json": {"text": "안녕"}}),
+        ("POST", "/v1/voice/transcriptions", {"files": {"audio": ("q.m4a", b"a", "audio/mp4")}}),
+        ("POST", "/v1/voice/speech", {"json": {"text": "안녕"}}),
+        ("POST", "/v1/voice/clones", {"files": {"audio": ("s.m4a", b"a", "audio/mp4")}}),
+        ("DELETE", "/v1/voice/clones/v123", {}),
     ],
 )
-def test_voice_requires_service_token(client: TestClient, path: str, kwargs: Any) -> None:
-    assert client.post(path, **kwargs).status_code == 401
+def test_voice_requires_service_token(
+    client: TestClient, method: str, path: str, kwargs: Any
+) -> None:
+    assert client.request(method, path, **kwargs).status_code == 401
 
 
 def test_create_clone_returns_201_with_voice_id(
@@ -134,3 +152,26 @@ def test_delete_clone_returns_204(client: TestClient, monkeypatch: pytest.Monkey
 
     assert res.status_code == 204
     assert seen == ["v123"]
+
+
+def test_create_clone_rejects_oversized_and_non_audio(client: TestClient) -> None:
+    big = b"\x00" * (service.MAX_AUDIO_BYTES + 1)
+    assert (
+        client.post(
+            "/v1/voice/clones", files={"audio": ("s.m4a", big, "audio/mp4")}, headers=AUTH
+        ).status_code
+        == 413
+    )
+    assert (
+        client.post(
+            "/v1/voice/clones", files={"audio": ("s.png", b"abc", "image/png")}, headers=AUTH
+        ).status_code
+        == 415
+    )
+
+
+def test_delete_clone_rejects_invalid_voice_id(client: TestClient) -> None:
+    res = client.delete("/v1/voice/clones/bad_id!", headers=AUTH)
+
+    assert res.status_code == 422
+    assert res.json()["code"] == "INVALID_INPUT"

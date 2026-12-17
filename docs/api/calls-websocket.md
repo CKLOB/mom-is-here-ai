@@ -55,6 +55,7 @@ HS256 JWT. 서명 키는 AI 서비스의 `CALL_TICKET_SECRET`과 같은 값이�
 | 티켓 없음·형식·서명·만료·재사용, AI에 서명 키 미설정 | `UNAUTHORIZED` | 4401 |
 | 맥락 해시가 `ctxHash`와 다름 | `CONTEXT_MISMATCH` | 4422 |
 | 맥락 JSON 형식 오류, 10초 안에 맥락이 오지 않음 | `INVALID_INPUT` | 4422 |
+| 삭제·철회되었거나 없는 복제 음색(`voiceId`) | `VOICE_NOT_FOUND` | 4404 |
 | STT·TTS·LLM 제공자 장애 | `UPSTREAM_UNAVAILABLE` / `UPSTREAM_TIMEOUT` (`retryable: true`) | 4503 / 4504 |
 | 그 밖의 내부 오류 | `INTERNAL_ERROR` | 4500 |
 
