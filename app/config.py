@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends
 from pydantic import SecretStr
@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     service_token_previous: SecretStr | None = None
     # 비우면 SDK가 ANTHROPIC_API_KEY 환경변수를 읽는다
     anthropic_api_key: SecretStr | None = None
+    llm_provider: Literal["anthropic", "ai_hub"] = "anthropic"
+    embedding_provider: Literal["voyage", "ai_hub"] = "voyage"
+    ai_hub_api_key: SecretStr | None = None
+    ai_hub_base_url: str = "https://jeb.https.gsmsv.site/v1"
+    embedding_dimensions: int = 768
     # 문구 생성·분류 같은 대량 경량 작업 모델 (ADR 0001)
     light_model: str = "claude-haiku-5-5"
     main_model: str = "claude-sonnet-5-5"

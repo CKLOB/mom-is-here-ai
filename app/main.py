@@ -2,9 +2,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import psycopg
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
 
-from app import health
+from app import ai_hub, health
 from app.briefings import router as briefings
 from app.calls import router as calls
 from app.chat import router as chat
@@ -33,6 +35,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="mom-is-here-ai", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def preserve_request_id(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    token = ai_hub.request_id.set(request.headers.get("x-request-id", ""))
+    try:
+        return await call_next(request)
+    finally:
+        ai_hub.request_id.reset(token)
+
+
 add_problem_handlers(app)
 app.include_router(health.router, prefix="/v1")
 app.include_router(patterns.router, prefix="/v1")
