@@ -4,12 +4,13 @@ import base64
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal, cast
 
 import anthropic
 import pydantic
 from anthropic.types import MessageParam
 
+from app import ai_hub
 from app.config import Settings
 from app.errors import ProblemError
 
@@ -63,6 +64,10 @@ def complete(
     settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int = 1024
 ) -> str:
     """한 번의 요청으로 텍스트 응답을 받는다. 텍스트 블록이 없으면 빈 문자열이다."""
+    if settings.llm_provider == "ai_hub":
+        return ai_hub.complete(
+            settings, model=model, system=system, prompt=prompt, max_tokens=max_tokens
+        )
     with _upstream_errors():
         response = _client(_key(settings)).messages.create(
             model=model,
@@ -89,6 +94,17 @@ def complete_json[T: pydantic.BaseModel](
 
     거절이나 max_tokens 잘림으로 스키마 응답이 없으면 None이다. image가 있으면 프롬프트 앞에 붙인다.
     """
+    if settings.llm_provider == "ai_hub":
+        return ai_hub.complete_json(
+            settings,
+            model=model,
+            system=system,
+            prompt=prompt,
+            output=output,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            image=image,
+        )
     content: str | list[anthropic.types.ContentBlockParam] = prompt
     if image:
         media_type, data = image
@@ -127,6 +143,15 @@ def stream(
     max_tokens: int = 2048,
 ) -> Iterator[str]:
     """응답 텍스트 조각을 받는 대로 내보낸다. 일부를 내보낸 뒤에도 ProblemError가 날 수 있다."""
+    if settings.llm_provider == "ai_hub":
+        yield from ai_hub.stream(
+            settings,
+            model=model,
+            system=system,
+            messages=cast(list[dict[str, Any]], messages),
+            max_tokens=max_tokens,
+        )
+        return
     try:
         with (
             _upstream_errors(),
@@ -163,6 +188,16 @@ async def astream(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """stream의 비동기판. 실시간 통화가 발화 중단 때 바로 취소할 수 있게 쓴다."""
+    if settings.llm_provider == "ai_hub":
+        async for chunk in ai_hub.astream(
+            settings,
+            model=model,
+            system=system,
+            messages=cast(list[dict[str, Any]], messages),
+            max_tokens=max_tokens,
+        ):
+            yield chunk
+        return
     try:
         with _upstream_errors():
             async with _async_client(_key(settings)).messages.stream(
