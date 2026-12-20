@@ -5,7 +5,7 @@ from pathlib import Path
 import psycopg
 
 from app.config import get_settings
-from app.knowledge.embedding import voyage_embedder
+from app.knowledge.embedding import ai_hub_embedder, voyage_embedder
 from app.knowledge.service import ensure_schema, ingest
 from app.knowledge.sources import load_sources
 
@@ -17,7 +17,12 @@ def main() -> None:
     chunks = load_sources(KNOWLEDGE_DIR)
     with psycopg.connect(settings.database_url.get_secret_value()) as conn:
         ensure_schema(conn)
-        ingest(conn, chunks, voyage_embedder(settings), settings.embedding_model)
+        embedder = (
+            ai_hub_embedder(settings)
+            if settings.embedding_provider == "ai_hub"
+            else voyage_embedder(settings)
+        )
+        ingest(conn, chunks, embedder, settings.embedding_model)
     print(f"{len(chunks)}개 청크를 {settings.embedding_model} 모델로 색인했습니다.")
 
 
