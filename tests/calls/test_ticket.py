@@ -1,0 +1,109 @@
+import base64
+import hashlib
+import hmac
+import json
+from typing import Any
+
+import pytest
+
+from app.calls import ticket
+from app.errors import ProblemError
+
+SECRET = b"call-secret"
+NOW = 1_000_000.0
+CTX_HASH = hashlib.sha256(b"{}").hexdigest()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def make_token(
+    claims: dict[str, Any] | None = None,
+    *,
+    secret: bytes = SECRET,
+    header: dict[str, Any] | None = None,
+) -> str:
+    body = {
+        "sub": "user-1",
+        "sid": "call-1",
+        "jti": "jti-1",
+        "exp": NOW + 60,
+        "ctxHash": CTX_HASH,
+        "voiceId": None,
+        **(claims or {}),
+    }
+    head = _b64(json.dumps(header or {"alg": "HS256", "typ": "JWT"}).encode())
+    payload = _b64(json.dumps(body).encode())
+    sig = hmac.new(secret, f"{head}.{payload}".encode(), hashlib.sha256).digest()
+    return f"{head}.{payload}.{_b64(sig)}"
+
+
+def test_verify_returns_claims_of_valid_ticket() -> None:
+    t = ticket.verify(make_token({"voiceId": "abc123"}), SECRET, NOW)
+
+    assert (t.sub, t.sid, t.jti, t.ctx_hash, t.voice_id) == (
+        "user-1",
+        "call-1",
+        "jti-1",
+        CTX_HASH,
+        "abc123",
+    )
+
+
+def test_persona_is_optional_and_read_from_ticket() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).persona is None
+    assert ticket.verify(make_token({"persona": "dad"}), SECRET, NOW).persona == "dad"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        make_token({"exp": NOW}),
+        make_token(secret=b"other-secret"),
+        make_token(header={"alg": "none"}),
+        make_token(header={"alg": "HS512"}),
+        make_token({"ctxHash": "not-a-hash"}),
+        make_token({"jti": ""}),
+        make_token({"voiceId": "../x"}),
+        make_token({"persona": "uncle"}),
+        "not.a.jwt.at-all",
+        "garbage",
+        "",
+    ],
+    ids=[
+        "expired",
+        "bad-signature",
+        "alg-none",
+        "other-alg",
+        "bad-ctx-hash",
+        "empty-jti",
+        "bad-voice-id",
+        "unknown-persona",
+        "four-parts",
+        "one-part",
+        "empty",
+    ],
+)
+def test_verify_rejects_invalid_ticket(token: str) -> None:
+    with pytest.raises(ProblemError) as e:
+        ticket.verify(token, SECRET, NOW)
+
+    assert (e.value.status, e.value.code) == (401, "UNAUTHORIZED")
+
+
+def test_tampered_payload_fails_signature() -> None:
+    head, _, sig = make_token().split(".")
+    forged = _b64(json.dumps({"sub": "x", "sid": "y", "jti": "z", "exp": NOW + 60}).encode())
+
+    with pytest.raises(ProblemError):
+        ticket.verify(f"{head}.{forged}.{sig}", SECRET, NOW)
+
+
+def test_used_tickets_reject_reuse_until_expiry() -> None:
+    used = ticket.UsedTickets()
+
+    assert used.claim("a", exp=NOW + 60, now=NOW)
+    assert not used.claim("a", exp=NOW + 60, now=NOW + 1)
+    # 만료된 jti는 지운다. 만료 티켓은 verify에서 먼저 걸리므로 다시 받아도 안전하다
+    assert used.claim("a", exp=NOW + 200, now=NOW + 61)

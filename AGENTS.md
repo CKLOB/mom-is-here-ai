@@ -2,8 +2,26 @@
 
 엄빠 앱의 AI 레포.
 
+## Commands
+
+- 로컬 실행: `cp .env.example .env && uv run uvicorn app.main:app --reload`
+- 전체 검사 (CI와 동일): `./scripts/check.sh`. DB 테스트는 pgvector Postgres가 없으면 건너뛴다: `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg17`
+- 공통 지식 색인: `uv run python -m scripts.ingest_knowledge` (원본 형식·갱신 절차: `knowledge/README.md`). 색인 뒤 검색 평가: `uv run python -m evals.retrieval scripts.knowledge_search:chunk_ids`
+- 답변 평가: `uv run python -m evals.answers <answers.jsonl>` — `evals/questions.jsonl` 기준으로 출처·필수 사실·금지 표현·AI 명시를 규칙 채점한다. 한 줄에 `{"id", "answer", "sources": [{"id", "category"}]}`.
+- 답변 생성: `uv run python -m evals.chat_answers answers.jsonl` — 평가셋 질문을 대화 서비스(`/v1/chat`과 같은 경로)로 답해 위 형식으로 쓴다. 색인된 DB와 Anthropic·Voyage 키가 필요하다.
+- 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 id를 순위대로 돌려주는 함수의 hit@k·MRR을 `evals/questions.jsonl`의 정답 청크(`chunks`) 기준으로 잰다.
+- 임베딩 모델 비교: `VOYAGE_API_KEY=<키> uv run python -m evals.compare_embeddings [--models ...] [--k 5]` — Voyage 후보 모델들의 hit@k·MRR·지연을 DB 없이 한 번에 비교해 마크다운 표로 출력한다 (ADR 0005).
+- 음성 평가(STT CER · 통화 지연 · TTS 샘플): `evals.stt_cer`, `evals.call_latency`, `evals.tts_samples` — 측정 절차와 실행 예시는 `docs/bench/voice-listening-and-latency.md` 참고. 키가 없으면 건너뛴다.
+
+## Conventions
+
+- API JSON 필드는 camelCase다. 요청·응답 모델은 `app/schemas.py`의 `CamelModel`을 상속한다.
+
 ## Docs
 
 - `docs/plan/` — 제품 기획서. 기능·범위를 판단하기 전에 `docs/plan/README.md` 목차를 보고 필요한 파일만 읽는다 (기능 목록·V1 범위는 `03`, 화면 구성은 `08`). 기준 문서는 docx이고 md는 변환본이다. 에이전트는 기획서를 수정하지 않는다.
 - `docs/adr/` — Architecture Decision Record. 되돌리기 어려운 기술 결정(스택, 아키텍처, 외부 서비스, 데이터 모델, 레포 간 API 계약)을 내릴 때 `0000-template.md`를 복사해 다음 번호로 `NNNN-kebab-title.md`를 만든다. 승인된 ADR은 고치지 않는다. 결정이 바뀌면 새 ADR을 만들고 이전 ADR 상태를 `Superseded by`로 바꾼다.
+- `docs/api/` — `openapi.json`이 담지 못하는 계약 (WebSocket 메시지 규약 등). 코드와 같은 PR에서 고친다.
+- `docs/policy/` — 서비스 안전·개인정보·외부 사칭 방지 정책 문서.
+- `docs/bench/` — 음성 청취·지연 등 실측 벤치마크 절차 문서.
 - 다른 종류의 문서가 필요하면 `docs/<kind>/`를 만들고 이 목록에 한 줄 추가한다.

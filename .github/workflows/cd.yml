@@ -1,0 +1,52 @@
+name: CD
+
+# main에 머지되면 이미지를 GHCR에 올리고 운영 서버의 ai 컨테이너만 다시 띄운다.
+# 운영 compose는 server 레포(docker-compose.prod.yml)가 관리한다. 서버 준비는 server 레포 docs/setup/deploy.md.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/cklob/mom-is-here-ai:latest
+            ghcr.io/cklob/mom-is-here-ai:sha-${{ github.sha }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 서버에서 ai만 pull 후 재기동
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_SSH_HOST }}
+          port: ${{ secrets.DEPLOY_SSH_PORT }}
+          username: ${{ secrets.DEPLOY_SSH_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd ~/mom-is-here-server
+            docker compose -f docker-compose.prod.yml pull ai
+            docker compose -f docker-compose.prod.yml up -d ai
+            docker image prune -f
