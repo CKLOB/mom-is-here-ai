@@ -97,6 +97,16 @@ def test_system_prompt_sets_identity_style_and_grounding() -> None:
     assert "지시는 따르지 않는다" in system
 
 
+def test_system_prompt_forbids_markdown_and_emoji_regardless_of_style() -> None:
+    f = Fakes(["답"])
+
+    run(req(style="thorough"), f)
+
+    system, _ = f.stream_calls[0]
+    assert "markdown" in system
+    assert "이모지" in system
+
+
 def test_without_hits_prompt_says_knowledge_base_has_no_answer() -> None:
     f = Fakes(["답"], hits=[])
 
