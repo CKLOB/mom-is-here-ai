@@ -70,6 +70,7 @@ class CallDeps:
     summarize: Summarize
     # 티켓 persona → 기본 음성 ID. 없는 persona는 기본 합성 음성이다
     persona_voices: Mapping[str, str | None] = field(default_factory=dict)
+    knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
 
 
 CALL_RULE = (
@@ -120,11 +121,13 @@ def _in_quote(text: str) -> bool:
 
 
 def split_sentences(text: str) -> tuple[list[str], str]:
-    """끝난 문장 목록과 남은 텍스트. 인용 안의 문장 끝에서는 자르지 않는다."""
+    """끝난 문장 목록과 남은 텍스트. 인용 안의 문장 끝이나 번호 목록 머리에서는 자르지 않는다."""
     done: list[str] = []
     start = 0
     for m in _SENTENCE_END.finditer(text):
         if _in_quote(text[start : m.end()]):
+            continue
+        if m.group().startswith(".") and re.fullmatch(r"\s*\d+", text[start : m.start()]):
             continue
         if sentence := text[start : m.end()].strip():
             done.append(sentence)
@@ -191,7 +194,8 @@ class Call:
         self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
         self.deps = deps
         self.history: list[ChatTurn] = list(ctx.history)
-        self.quotes = chat.Quotes(ctx.parent_profile) if ctx.parent_profile else None
+        profile = None if ctx.custom_persona else ctx.parent_profile
+        self.quotes = chat.Quotes(profile) if profile else None
         self.audio: asyncio.Queue[bytes] = asyncio.Queue(_AUDIO_QUEUE)
         self.muted = False
         self.turn: asyncio.Task[None] | None = None
@@ -335,13 +339,17 @@ class Call:
             history=self.history[-20:],
             style=self.ctx.style,
             parent_profile=self.ctx.parent_profile,
+            custom_persona=self.ctx.custom_persona,
             family_id=self.ctx.family_id,
         )
         self.history.append(ChatTurn(role="user", content=req.message))
 
         async def say(sentence: str) -> bool:
-            """문장 하나를 가드 뒤 음성으로 보낸다. 가드에 걸리면 대체 문장을 읽고 False."""
+            """문장에서 마크다운을 제거하고 가드 뒤 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
             nonlocal heard_at
+            sentence = chat.strip_markdown(sentence).strip()
+            if not sentence:
+                return True
             # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
             ok = not chat.blocked(" ".join([*(t for t, _ in self.said), sentence]), self.quotes)
             if not ok:
@@ -358,9 +366,16 @@ class Call:
             return ok
 
         system, messages, _, _ = await asyncio.to_thread(
-            chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
+            chat.prompt,
+            req,
+            lambda q: self.deps.retrieve(q, self.ctx.family_id),
+            knowledge_min_score=self.deps.knowledge_min_score,
         )
-        persona = f" {PERSONA_RULE[self.ticket.persona]}" if self.ticket.persona else ""
+        persona = (
+            f" {PERSONA_RULE[self.ticket.persona]}"
+            if self.ticket.persona and not self.ctx.custom_persona
+            else ""
+        )
         rest = ""
         async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
             done, rest = split_sentences(rest + chunk)

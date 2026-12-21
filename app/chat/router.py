@@ -101,5 +101,13 @@ def create_chat(
     def scoped(query: str) -> list[SearchHit]:
         return retrieve(query, body.family_id)
 
-    events = service.chat(body, scoped, stream, extract, extract_with_profile, rewrite)
+    events = service.chat(
+        body,
+        scoped,
+        stream,
+        extract,
+        extract_with_profile,
+        rewrite,
+        knowledge_min_score=settings.knowledge_min_score,
+    )
     yield from sse_events(events, ChatDelta, request)
