@@ -1404,6 +1404,18 @@
             "default": null,
             "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 말한다"
           },
+          "customPersona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomPersona"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "사용자 지정 페르소나. parentProfile과 함께 오면 캐릭터 설정은 customPersona가 우선한다"
+          },
           "familyId": {
             "anyOf": [
               {
@@ -1685,6 +1697,17 @@
             ],
             "description": "부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
           },
+          "customPersona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomPersona"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "사용자 지정 페르소나. parentProfile과 함께 오면 캐릭터 설정은 customPersona가 우선한다"
+          },
           "familyId": {
             "anyOf": [
               {
@@ -1778,6 +1801,44 @@
           "content"
         ],
         "title": "ChatTurn"
+      },
+      "CustomPersona": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "title": "Name",
+            "description": "사용자가 설정한 캐릭터 이름"
+          },
+          "relationLabel": {
+            "type": "string",
+            "maxLength": 10,
+            "minLength": 1,
+            "title": "Relationlabel",
+            "description": "사용자가 설정한 관계 호칭 (예: 엄마, 아빠, 할머니)"
+          },
+          "traits": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traits",
+            "description": "말버릇·성격·자주 하는 말 등 캐릭터 특징"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "relationLabel"
+        ],
+        "title": "CustomPersona",
+        "description": "사용자가 직접 설정한 AI 페르소나."
       },
       "Dish": {
         "properties": {

@@ -191,7 +191,8 @@ class Call:
         self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
         self.deps = deps
         self.history: list[ChatTurn] = list(ctx.history)
-        self.quotes = chat.Quotes(ctx.parent_profile) if ctx.parent_profile else None
+        profile = None if ctx.custom_persona else ctx.parent_profile
+        self.quotes = chat.Quotes(profile) if profile else None
         self.audio: asyncio.Queue[bytes] = asyncio.Queue(_AUDIO_QUEUE)
         self.muted = False
         self.turn: asyncio.Task[None] | None = None
@@ -335,6 +336,7 @@ class Call:
             history=self.history[-20:],
             style=self.ctx.style,
             parent_profile=self.ctx.parent_profile,
+            custom_persona=self.ctx.custom_persona,
             family_id=self.ctx.family_id,
         )
         self.history.append(ChatTurn(role="user", content=req.message))
@@ -360,7 +362,11 @@ class Call:
         system, messages, _, _ = await asyncio.to_thread(
             chat.prompt, req, lambda q: self.deps.retrieve(q, self.ctx.family_id)
         )
-        persona = f" {PERSONA_RULE[self.ticket.persona]}" if self.ticket.persona else ""
+        persona = (
+            f" {PERSONA_RULE[self.ticket.persona]}"
+            if self.ticket.persona and not self.ctx.custom_persona
+            else ""
+        )
         rest = ""
         async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
             done, rest = split_sentences(rest + chunk)
