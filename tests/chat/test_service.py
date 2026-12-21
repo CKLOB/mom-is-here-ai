@@ -5,7 +5,15 @@ from typing import Any
 import pytest
 
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest, ChatSource, ProfileSource
-from app.chat.service import FAMILY_MIN_SCORE, ParentQuestion, ProfileTaskList, TaskList, chat
+from app.chat.service import (
+    FAMILY_MIN_SCORE,
+    KNOWLEDGE_MIN_SCORE,
+    ParentQuestion,
+    ProfileTaskList,
+    TaskList,
+    chat,
+    strip_markdown,
+)
 from app.errors import ProblemError
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 
@@ -105,6 +113,8 @@ def test_system_prompt_forbids_markdown_and_emoji_regardless_of_style() -> None:
     system, _ = f.stream_calls[0]
     assert "markdown" in system
     assert "이모지" in system
+    assert "영어 단어" in system
+    assert "상담 안내문" in system and "구어체" in system
 
 
 def test_without_hits_prompt_says_knowledge_base_has_no_answer() -> None:
@@ -580,3 +590,89 @@ def test_custom_persona_still_blocks_impersonation_and_forbidden_output() -> Non
         list(gen)
 
     assert exc.value.code == "CONTENT_BLOCKED"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("힘들면 **109**에 전화해 봐.", "힘들면 109에 전화해 봐."),
+        ("__중요__한 이야기야.", "중요한 이야기야."),
+        (
+            "### 지금 할 일\n1. 라벨을 확인해.\n2. 찬물로 빨아.",
+            "지금 할 일\n라벨을 확인해.\n찬물로 빨아.",
+        ),
+        ("- 수건을 삶아요\n* 햇볕에 말려요", "수건을 삶아요\n햇볕에 말려요"),
+        ("1. **라벨부터 확인** — 옷 안쪽을 보세요.", "라벨부터 확인 — 옷 안쪽을 보세요."),
+        ("물 3.5컵을 넣고 snake_case는 그대로 둬요.", "물 3.5컵을 넣고 snake_case는 그대로 둬요."),
+        ("[안내](https://example.com)와 `울 코스`를 봐요.", "안내와 울 코스를 봐요."),
+        ("**열린 채 끝난 굵게와 __밑줄", "열린 채 끝난 굵게와 밑줄"),
+    ],
+    ids=[
+        "bold-stars",
+        "bold-under",
+        "heading-and-ordered-list",
+        "unordered-list",
+        "ordered-and-bold",
+        "preserves-decimal-and-snake",
+        "link-and-inline-code",
+        "stray-markers",
+    ],
+)
+def test_strip_markdown_removes_markers_and_keeps_content(raw: str, expected: str) -> None:
+    assert strip_markdown(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["힘들면 *", "*109*", "*에 전화해."], "힘들면 109에 전화해."),
+        (["### ", "할 일\n", "1", ". ", "**라벨** 확인"], "할 일\n라벨 확인"),
+        (["첫 줄\n-", " __둘째__ 줄"], "첫 줄\n둘째 줄"),
+    ],
+    ids=["split-bold", "split-heading-and-number", "split-bullet-and-underline"],
+)
+def test_chat_strips_markdown_across_stream_chunks(chunks: list[str], expected: str) -> None:
+    events = run(req(), Fakes(chunks))
+
+    deltas = "".join(e.text for e in events if isinstance(e, ChatDelta))
+    assert deltas == expected
+    assert isinstance(events[-1], ChatDone)
+
+
+def test_common_hits_below_min_score_are_excluded_from_prompt_and_sources() -> None:
+    low = HIT.model_copy(
+        update={"id": "low#0", "content": "무관한 내용", "score": KNOWLEDGE_MIN_SCORE - 0.01}
+    )
+    edge = HIT.model_copy(
+        update={"id": "edge#0", "content": "경계 내용", "score": KNOWLEDGE_MIN_SCORE}
+    )
+    f = Fakes(["답"], hits=[low, edge])
+
+    done = run(req(), f)[-1]
+
+    system, _ = f.stream_calls[0]
+    assert "무관한 내용" not in system and "경계 내용" in system
+    assert isinstance(done, ChatDone)
+    assert [s.id for s in done.sources] == ["edge#0"]
+
+
+def test_all_common_hits_below_min_score_falls_back_to_no_hits_prompt() -> None:
+    low = HIT.model_copy(update={"id": "low#0", "score": 0.2})
+    f = Fakes(["답"], hits=[low])
+
+    done = run(req(), f)[-1]
+
+    system, _ = f.stream_calls[0]
+    assert "<참고자료>" not in system and "찾지 못했다" in system
+    assert isinstance(done, ChatDone) and done.sources == []
+
+
+def test_custom_knowledge_min_score_filters_hits() -> None:
+    mid = HIT.model_copy(update={"id": "mid#0", "score": 0.65})
+    f = Fakes(["답"], hits=[mid])
+
+    done = list(chat(req(), f.retrieve, f.stream, f.extract, knowledge_min_score=0.7))[-1]
+
+    system, _ = f.stream_calls[0]
+    assert "<참고자료>" not in system
+    assert isinstance(done, ChatDone) and done.sources == []
