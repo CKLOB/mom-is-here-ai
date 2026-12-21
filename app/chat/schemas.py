@@ -1,8 +1,9 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.knowledge.sources import Category
+from app.prompt import clean_user_text
 from app.schemas import CamelModel
 from app.style import StyleId
 
@@ -34,6 +35,29 @@ class ParentProfile(CamelModel):
     expression_traits: ProfileItems
 
 
+class CustomPersona(CamelModel):
+    """사용자가 직접 설정한 AI 페르소나."""
+
+    name: str = Field(min_length=1, max_length=20, description="사용자가 설정한 캐릭터 이름")
+    relation_label: str = Field(
+        min_length=1,
+        max_length=10,
+        description="사용자가 설정한 관계 호칭 (예: 엄마, 아빠, 할머니)",
+    )
+    traits: str | None = Field(
+        default=None,
+        max_length=500,
+        description="말버릇·성격·자주 하는 말 등 캐릭터 특징",
+    )
+
+    @field_validator("name", "relation_label")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not clean_user_text(value, max_length=len(value)):
+            raise ValueError("공백이나 제어문자만으로 이루어질 수 없습니다")
+        return value
+
+
 class ChatRequest(CamelModel):
     message: str = Field(min_length=1, max_length=2000, description="이번 사용자 메시지")
     history: list[ChatTurn] = Field(
@@ -42,6 +66,12 @@ class ChatRequest(CamelModel):
     style: StyleId = Field(description="안내 스타일 (AI-02)")
     parent_profile: ParentProfile | None = Field(
         default=None, description="부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 답한다"
+    )
+    custom_persona: CustomPersona | None = Field(
+        default=None,
+        description=(
+            "사용자 지정 페르소나. parentProfile과 함께 오면 캐릭터 설정은 customPersona가 우선한다"
+        ),
     )
     family_id: str | None = Field(
         default=None,

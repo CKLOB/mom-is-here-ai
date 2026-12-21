@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field
 
-from app.chat.schemas import ChatTurn, ParentProfile, TaskCandidate
+from app.chat.schemas import ChatTurn, CustomPersona, ParentProfile, TaskCandidate
 from app.errors import Problem
 from app.schemas import CamelModel
 from app.style import StyleId
@@ -22,6 +22,12 @@ class CallContext(CamelModel):
     style: StyleId = Field(description="안내 스타일 (AI-02)")
     parent_profile: ParentProfile | None = Field(
         default=None, description="부모가 승인한 프로필 (AI-03). 없으면 기본 엄빠 AI로 말한다"
+    )
+    custom_persona: CustomPersona | None = Field(
+        default=None,
+        description=(
+            "사용자 지정 페르소나. parentProfile과 함께 오면 캐릭터 설정은 customPersona가 우선한다"
+        ),
     )
     family_id: str | None = Field(
         default=None, min_length=1, max_length=100, description="가족 지식(KNW-03) 검색 범위"

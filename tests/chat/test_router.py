@@ -242,3 +242,54 @@ def test_family_id_reaches_retrieval_and_done_carries_ask_parent(
     assert name == "done"
     assert done["askParent"]["question"] == "엄마, 수건 냄새 어떻게 빼요?"
     assert "가족 지식" in done["askParent"]["reason"]
+
+
+CUSTOM_PERSONA = {
+    "name": "순자",
+    "relationLabel": "할머니",
+    "traits": "다정하고 밥 먹었는지 먼저 물어본다.",
+}
+
+
+def test_custom_persona_reaches_llm_system_prompt(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(llm, "stream", fake_stream("밥은 먹었니?", seen=seen))
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: TaskList(tasks=[]))
+
+    res = client.post("/v1/chat", json=BODY | {"customPersona": CUSTOM_PERSONA}, headers=AUTH)
+
+    assert res.status_code == 200
+    assert "<페르소나>" in seen["system"]
+    assert "할머니" in seen["system"] and "순자" in seen["system"]
+    assert "밥 먹었는지 먼저 물어본다." in seen["system"]
+
+
+@pytest.mark.parametrize(
+    "persona",
+    [
+        CUSTOM_PERSONA | {"name": ""},
+        CUSTOM_PERSONA | {"name": "   "},
+        CUSTOM_PERSONA | {"name": "\x00\x07"},
+        CUSTOM_PERSONA | {"name": "가" * 21},
+        CUSTOM_PERSONA | {"relationLabel": ""},
+        CUSTOM_PERSONA | {"relationLabel": "   "},
+        CUSTOM_PERSONA | {"relationLabel": "가" * 11},
+        CUSTOM_PERSONA | {"traits": "가" * 501},
+    ],
+    ids=[
+        "empty-name",
+        "blank-name",
+        "control-only-name",
+        "name-too-long",
+        "empty-relation",
+        "blank-relation",
+        "relation-too-long",
+        "traits-too-long",
+    ],
+)
+def test_rejects_invalid_custom_persona(client: TestClient, persona: dict[str, Any]) -> None:
+    res = client.post("/v1/chat", json=BODY | {"customPersona": persona}, headers=AUTH)
+
+    assert res.status_code == 422 and res.json()["code"] == "INVALID_INPUT"
