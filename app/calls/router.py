@@ -59,6 +59,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 "mom": settings.call_mom_voice_id,
                 "dad": settings.call_dad_voice_id,
             },
+            knowledge_min_score=settings.knowledge_min_score,
         )
 
 

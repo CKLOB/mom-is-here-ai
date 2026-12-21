@@ -293,3 +293,23 @@ def test_rejects_invalid_custom_persona(client: TestClient, persona: dict[str, A
     res = client.post("/v1/chat", json=BODY | {"customPersona": persona}, headers=AUTH)
 
     assert res.status_code == 422 and res.json()["code"] == "INVALID_INPUT"
+
+
+def test_knowledge_min_score_setting_filters_common_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        service_token=SecretStr("token"), knowledge_min_score=0.8
+    )
+    app.dependency_overrides[get_family_retriever] = lambda: lambda query, family_id: [HIT]
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(llm, "stream", fake_stream("완전히 말려요.", seen=seen))
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: TaskList(tasks=[]))
+    try:
+        res = TestClient(app).post("/v1/chat", json=BODY, headers=AUTH)
+    finally:
+        app.dependency_overrides.clear()
+
+    name, done = events(res.text)[-1]
+    assert name == "done" and done["sources"] == []
+    assert "<참고자료>" not in seen["system"]

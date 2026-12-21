@@ -515,3 +515,16 @@ def test_rejects_call_context_with_invalid_custom_persona(
     with connect(client, ticket(bad)) as ws:
         ws.send_text(bad)
         closed_with_error(ws, "INVALID_INPUT", 4422)
+
+
+def test_call_strips_markdown_before_tts(client: TestClient) -> None:
+    fakes = use(Fakes(["1. **109**에 ", "전화해 봐. ", "- __혼자__ 있지 마."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:너무 힘들어".encode())
+        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<혼자 있지 마.>".encode()
+        end(ws)
+
+    assert [t for t, _ in fakes.spoken[1:]] == ["109에 전화해 봐.", "혼자 있지 마."]
