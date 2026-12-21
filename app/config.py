@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # ponytail: 기본 후보일 뿐이다. 최종 모델은 한국어 평가셋(#13)으로 고정한다 (ADR 0001)
     embedding_model: str = "voyage-4"
     # 공통 지식 검색 최소 유사도 기준. 미만 청크는 프롬프트 참고자료와 출처에서 제외한다
-    knowledge_min_score: float = 0.5
+    knowledge_min_score: float = 0.7
 
     # 음성 STT·TTS 제공자 (ADR 0003 §3)
     elevenlabs_api_key: SecretStr | None = None

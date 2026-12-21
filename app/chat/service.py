@@ -73,7 +73,9 @@ RewriteQuestion = Callable[[str, str], ParentQuestion | None]
 # ponytail: 고정 하한이다. 가족 지식 평가 문항이 생기면 그 기준으로 조정한다
 FAMILY_MIN_SCORE = 0.5
 # 이 점수 이상인 공통 지식만 프롬프트 참고자료와 sources에 포함한다
-KNOWLEDGE_MIN_SCORE = 0.5
+# embeddinggemma-2 실측 기준: 정답 청크 최저 0.647, 무관한 질문 top1 0.63~0.69 (ADR 0005)
+# ponytail: 모델을 바꾸면 evals.search_live로 다시 보정한다
+KNOWLEDGE_MIN_SCORE = 0.7
 _MAX_FAMILY = 3
 _MAX_COMMON = 5
 
