@@ -12,9 +12,12 @@ import hashlib
 import logging
 import re
 import time
+import unicodedata
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
@@ -153,6 +156,12 @@ RETRY: dict[Language, str] = {
 }
 # 답변 생성이 이만큼 연속으로 실패하면 통화를 오류로 닫는다
 MAX_REPLY_FAILURES = 3
+# 재생이 끝나고 이 시간 안에 온 확정 전사까지 AI 음성의 에코인지 본다. VAD 확정이 늦게 온다
+ECHO_SECONDS = 3.0
+# 이보다 짧은 전사(공백·문장부호 제외 글자 수)는 AI 말에 들어 있어도 사용자의 되물음으로 본다
+_ECHO_MIN_LETTERS: dict[Language, int] = {"ko": 8, "en": 20, "ja": 8}
+# 에코로 볼 때 허용하는 전사 오류. 글자 10개마다 하나
+_ECHO_LETTERS_PER_ERROR = 10
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -228,6 +237,41 @@ def split_sentences(text: str, language: Language = "ko") -> tuple[list[str], st
     return done, text[start:]
 
 
+def _letters(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def is_echo(heard: str, spoken: str, language: Language) -> bool:
+    """전사가 AI가 방금 한 말의 전부나 일부와 거의 같은지 본다.
+
+    사용자 말을 버리지 않는 쪽을 우선한다. AI 말에 없는 글자가 끼어 있거나 앞뒤에 붙으면 새 내용으로
+    보고 살린다. 몇 글자가 바뀌거나 빠진 것만 전사 오류로 본다.
+
+    ponytail: 임계값은 실측이 아니라 추정이다. 전사가 크게 틀린 에코, 숫자 표기가 다른 에코, 최소
+    글자 수보다 짧은 에코는 통과한다. 반대로 사용자가 AI 말을 길게 그대로 따라 하거나 가운데 한두
+    글자만 바꿔 되물으면 버린다. 실기기 전사를 모으면 그 기준으로 조정한다.
+    """
+    h, s = _letters(heard), _letters(spoken)
+    if len(h) < _ECHO_MIN_LETTERS[language]:
+        return False
+    if h in s:
+        return True
+    errors = len(h) // _ECHO_LETTERS_PER_ERROR
+    # 앞뒤 두 글자는 정확히 맞아야 한다: 오류 허용치가 "왜?" 같은 덧붙인 말을 삼키지 않게 한다
+    starts = [i for i in range(len(s)) if s.startswith(h[:2], i)] if errors else []
+    for i in starts:
+        ops = SequenceMatcher(None, s[i : i + len(h) + errors], h, autojunk=False).get_opcodes()
+        if ops[-1][0] == "delete":  # 전사가 AI 말보다 먼저 끝났다
+            ops.pop()
+        tag, _, _, j1, j2 = ops[-1]
+        if tag != "equal" or j2 - j1 < 2:
+            continue
+        changed = [(a2 - a1, b2 - b1) for tag, a1, a2, b1, b2 in ops if tag != "equal"]
+        if all(ai >= user for ai, user in changed) and sum(ai for ai, _ in changed) <= errors:
+            return True
+    return False
+
+
 def context_hash(raw: bytes) -> str:
     """티켓 ctxHash와 비교할 값. 앱이 보낸 첫 메시지의 UTF-8 바이트 그대로의 SHA-256 hex."""
     return hashlib.sha256(raw).hexdigest()
@@ -297,12 +341,14 @@ class Call:
         # 이번 AI 답변에서 보낸 문장과 앱 재생이 끝날 것으로 보는 시각. 다음 턴에 기록으로 옮긴다
         self.said: list[tuple[str, float]] = []
         self.playing_until = 0.0
+        # 에코와 비교할 최근 문장. said와 달리 다음 턴이 시작돼도 남는다 (늦게 확정되는 에코)
+        self.spoken: deque[str] = deque(maxlen=20)
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
 
     async def run(self) -> None:
-        # 시작 안내는 끼어들기로 끊지 않는다: 재생 시각(_play)에 넣지 않는다
+        # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
         custom = bool(self.ticket.voice_id)
         relation = self.ctx.custom_persona.relation_label if self.ctx.custom_persona else None
         greeting = intro(
@@ -311,8 +357,9 @@ class Call:
             custom_voice=custom,
             language=self.language,
         )
+        self.spoken.append(greeting)
         async for pcm in self.deps.speak(greeting, self.voice_id, self.language):
-            await self.ws.send_bytes(pcm)
+            await self._play(pcm)
         await _send(self.ws, Listening())
         try:
             async with asyncio.TaskGroup() as group:
@@ -381,6 +428,13 @@ class Call:
         # 턴은 앱 재생이 끝날 때까지 이어진다 (_turn)
         return self.turn is not None and not self.turn.done()
 
+    def _echo_window(self) -> bool:
+        return time.perf_counter() <= self.playing_until + ECHO_SECONDS
+
+    def _echo(self, text: str) -> bool:
+        """AI가 말하는 중이거나 재생이 끝난 직후에 온 전사가 AI 음성의 에코인지 본다."""
+        return self._echo_window() and is_echo(text, " ".join(self.spoken), self.language)
+
     async def _interrupt(self) -> None:
         """끼어들기: Claude 스트림과 TTS를 멈추고 앱에 재생 버퍼를 비우라고 알린다."""
         if self.turn is None or self.turn.done():
@@ -390,7 +444,7 @@ class Call:
         # 재생되지 못한 문장은 기록에서 뺀다
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
-        self.playing_until = 0.0
+        self.playing_until = now
         # 명시적으로 끊었으니 말하는 중에 모아 둔 대기 질문도 같이 비운다
         self._pending_text = None
         await _send(self.ws, Interrupt())
@@ -441,6 +495,10 @@ class Call:
                 continue
             text = heard.text.strip()
             if not text:
+                continue
+            # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
+            if self._echo(text):
+                logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 continue
             if self._speaking():
                 self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
@@ -496,6 +554,9 @@ class Call:
                 if not ok:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     sentence = FALLBACK[self.language]
+                if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
+                    self.spoken.clear()
+                self.spoken.append(sentence)
                 async for pcm in self.deps.speak(sentence, self.voice_id, self.language):
                     await self._play(pcm)
                     if heard_at:

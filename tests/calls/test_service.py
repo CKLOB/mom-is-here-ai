@@ -1,6 +1,6 @@
 import pytest
 
-from app.calls.service import RETRY, intro, split_sentences
+from app.calls.service import RETRY, intro, is_echo, split_sentences
 from app.chat.service import blocked
 from app.language import Language
 
@@ -81,3 +81,57 @@ def test_intro_translates_contract_label_but_keeps_custom_relation() -> None:
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_retry_sentence_passes_answer_guard(language: Language) -> None:
     assert not blocked(RETRY[language], language=language)
+
+
+SPOKEN: dict[Language, str] = {
+    "ko": "아이고, 그랬구나. 수건은 뜨거운 물에 삶아서 햇볕에 바짝 말리면 냄새가 없어져.",
+    "en": "Oh, honey. Just soak the towels in hot water and dry them in the sun.",
+    "ja": "そっか。タオルは熱いお湯で煮洗いして、日なたでしっかり乾かすといいよ。",
+}
+
+
+@pytest.mark.parametrize(
+    ("language", "heard"),
+    [
+        ("ko", "아이고 그랬구나 수건은 뜨거운 물에 삶아서 햇볕에 바짝 말리면 냄새가 없어져"),
+        ("ko", "뜨거운 물에 삶아서 햇볕에"),
+        ("ko", "수건은 뜨거운 물에 살아서 햇볕에 바짝"),  # 한 글자를 잘못 들었다
+        ("en", "just soak the towels in hot water"),
+        ("en", "Soak the towel in hot water, and dry them"),
+        ("ja", "タオルは熱いお湯で煮洗いして"),
+        ("ja", "熱いお湯で煮洗いして 日なたで"),
+    ],
+)
+def test_echo_of_whole_or_part_is_detected(language: Language, heard: str) -> None:
+    assert is_echo(heard, SPOKEN[language], language)
+
+
+@pytest.mark.parametrize(
+    ("language", "heard"),
+    [
+        ("ko", "응"),
+        ("ko", "수건?"),
+        ("ko", "햇볕에 바짝?"),
+        ("ko", "수건은 뜨거운 물에 삶아서 말리라고?"),
+        ("ko", "수건은 뜨거운 물에 삶아서 왜?"),
+        ("ko", "뜨거운 물에 삶아서 햇볕에 바짝 말리면 니트도?"),
+        ("ko", "그럼 뜨거운 물에 삶아서 햇볕에 바짝 말리면"),
+        ("ko", "수건은 뜨거운 물에 안 삶아서 햇볕에 바짝 말리면"),
+        ("en", "Yeah"),
+        ("en", "In hot water?"),
+        ("en", "Soak the towels in hot water, why?"),
+        ("en", "Soak the towels in hot water and what about sweaters"),
+        ("ja", "うん"),
+        ("ja", "タオル？"),
+        ("ja", "タオルは熱いお湯で煮洗いして、ニットも？"),
+    ],
+)
+def test_short_or_new_user_speech_is_not_echo(language: Language, heard: str) -> None:
+    assert not is_echo(heard, SPOKEN[language], language)
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_echo_of_fixed_sentences_is_detected(language: Language) -> None:
+    said = intro(persona="mom", custom_relation=None, custom_voice=False, language=language)
+    for sentence in (RETRY[language], said):
+        assert is_echo(sentence, sentence, language)

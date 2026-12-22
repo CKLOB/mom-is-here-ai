@@ -879,3 +879,136 @@ def test_tts_failure_ends_call(client: TestClient) -> None:
         start(ws)
         ws.send_bytes(b"final:q")
         closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
+
+
+ANSWERS: dict[Language, str] = {
+    "ko": "수건은 뜨거운 물에 삶아서 말려.",
+    "en": "Soak the towels in hot water first.",
+    "ja": "タオルは熱いお湯で煮洗いしてね。",
+}
+
+
+def listen(ws: WebSocketTestSession) -> None:
+    ws.send_text(CTX)
+    ws.receive_bytes()
+    assert ws.receive_json() == {"type": "listening"}
+
+
+def questions(fakes: Fakes) -> list[Any]:
+    return [messages[-1]["content"] for _, messages in fakes.prompts]
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_echo_while_ai_speaks_is_dropped_but_user_speech_is_answered(
+    client: TestClient, language: Language, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    answer = ANSWERS[language]
+    fakes = use(Fakes([f"{answer} ", HANG], ["OK."]))
+    with connect(client, ticket(language=language)) as ws:
+        listen(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{answer}>".encode()
+        ws.receive_json()  # latency
+        ws.send_bytes(f"final:{answer}".encode())
+        ws.send_bytes(b"final:q2")
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", "q2"]
+    assert "에코" in caplog.text and answer not in caplog.text
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_echo_right_after_playback_is_dropped(client: TestClient, language: Language) -> None:
+    answer = ANSWERS[language]
+    fakes = use(Fakes([answer], ["OK."]))
+    with connect(client, ticket(language=language)) as ws:
+        listen(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        time.sleep(0.05)  # 재생이 끝났다
+        ws.send_bytes(f"final:{answer}".encode())
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", "q2"]
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_echo_of_intro_and_retry_sentence_is_dropped(
+    client: TestClient, language: Language
+) -> None:
+    greeting = service.intro(
+        persona=None, custom_relation=None, custom_voice=False, language=language
+    )
+    fakes = use(Fakes([BUSY], ["OK."]))
+    with connect(client, ticket(language=language)) as ws:
+        listen(ws)
+        ws.send_bytes(f"final:{greeting}".encode())
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{service.RETRY[language]}>".encode()
+        ws.receive_json()  # latency
+        ws.send_bytes(f"final:{service.RETRY[language]}".encode())
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", "q2"]
+
+
+def test_late_echo_of_previous_answer_is_dropped_during_next_answer(client: TestClient) -> None:
+    answer = ANSWERS["ko"]
+    fakes = use(Fakes([answer], ["그래. ", HANG], ["OK."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == "<그래.>".encode()
+        ws.receive_json()  # latency
+        ws.send_bytes(f"final:{answer}".encode())
+        ws.send_bytes(b"final:q3")
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", "q2", "q3"]
+
+
+def test_echo_after_interrupt_is_dropped(client: TestClient) -> None:
+    answer = ANSWERS["ko"]
+    fakes = use(Fakes([f"{answer} ", HANG], ["OK."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_json({"type": "interrupt"})
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_bytes(f"final:{answer}".encode())
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", "q2"]
+
+
+def test_repeating_ai_words_after_echo_window_is_answered(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "ECHO_SECONDS", 0.02)
+    answer = ANSWERS["ko"]
+    fakes = use(Fakes([answer], ["OK."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        time.sleep(0.1)
+        ws.send_bytes(f"final:{answer}".encode())
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert questions(fakes) == ["q1", answer]
