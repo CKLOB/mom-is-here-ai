@@ -258,14 +258,15 @@ async def transcribe_stream(
 
     확정(committed)은 제공자 VAD가 발화 끝을 감지할 때 온다 (commit_strategy=vad).
     """
-    query = urlencode(
-        {
-            "model_id": settings.realtime_stt_model,
-            "language_code": language,
-            "audio_format": f"pcm_{CALL_SAMPLE_RATE}",
-            "commit_strategy": "vad",
-        }
-    )
+    params: dict[str, str | float] = {
+        "model_id": settings.realtime_stt_model,
+        "language_code": language,
+        "audio_format": f"pcm_{CALL_SAMPLE_RATE}",
+        "commit_strategy": "vad",
+    }
+    if settings.call_stt_silence_secs is not None:
+        params["vad_silence_threshold_secs"] = settings.call_stt_silence_secs
+    query = urlencode(params)
     with _upstream_errors():
         async with websockets.connect(
             f"{_REALTIME_STT_URL}?{query}", additional_headers=_headers(settings)
