@@ -14,14 +14,17 @@ from app.config import Settings
 from app.errors import ProblemError
 from evals import turn_end
 from evals.turn_end import (
+    Answer,
     Case,
     Judge,
     Outcome,
     ask_cloudflare,
     ask_llm,
+    ask_opengateway,
     ask_rule,
     ask_vercel,
     build_report,
+    estimate_cost,
     estimate_saving_ms,
     load_cases,
     main,
@@ -154,6 +157,23 @@ def test_saving_counts_only_correct_finishes_before_the_fallback() -> None:
     assert estimate_saving_ms([], threshold=0.5, silence_ms=600) is None
 
 
+def test_cost_uses_reported_tokens_and_marks_estimates() -> None:
+    case = _case("a", True)
+    reported = [Outcome(case, 1.0, 1, False, input_tokens=t) for t in (200, 400)]
+    failed = Outcome(case, None, 1, False, "timeout")
+    cost = estimate_cost([*reported, failed], price=0.05)
+    # 평균 300토큰 × 1만 번 × $0.05 / 100만
+    assert cost is not None
+    assert cost.usd_per_10k == pytest.approx(0.15)
+    assert (cost.mean_input_tokens, cost.estimated) == (300, False)
+
+    guessed = estimate_cost([*reported, Outcome(case, 1.0, 1, False)], price=0.05)
+    assert guessed is not None
+    assert guessed.estimated
+    assert estimate_cost(reported, price=None) is None
+    assert estimate_cost([failed], price=0.05) is None
+
+
 # --- 실행: 상한과 오류 처리 ---
 
 
@@ -165,11 +185,11 @@ def _ticking(step: float) -> Callable[[], float]:
 def test_run_marks_first_request_and_request_after_failure_as_new_connection() -> None:
     answers: Iterator[float | Exception] = iter([1.0, 1.0, httpx.ReadTimeout("t"), 1.0, 1.0])
 
-    def ask(case: Case) -> float:
+    def ask(case: Case) -> Answer:
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return Answer(answer)
 
     cases = [_case(str(i), True) for i in range(5)]
     result = run([Judge("j", "m", True, ask)], cases, max_calls=5, max_seconds=60, timeout=3)
@@ -179,7 +199,7 @@ def test_run_marks_first_request_and_request_after_failure_as_new_connection() -
 
 def test_run_stops_at_call_and_time_limits() -> None:
     cases = [_case(str(i), True) for i in range(10)]
-    judge = Judge("j", "m", True, lambda _: 1.0)
+    judge = Judge("j", "m", True, lambda _: Answer(1.0))
     limited = run([judge], cases, max_calls=3, max_seconds=60, timeout=3)
     assert len(limited.outcomes["j"]) == 3
     assert not limited.time_limit_hit
@@ -191,7 +211,7 @@ def test_run_stops_at_call_and_time_limits() -> None:
 
 def test_run_counts_late_answers_as_timeout() -> None:
     result = run(
-        [Judge("j", "m", True, lambda _: 1.0)],
+        [Judge("j", "m", True, lambda _: Answer(1.0))],
         [_case("a", True)],
         max_calls=1,
         max_seconds=60,
@@ -203,10 +223,10 @@ def test_run_counts_late_answers_as_timeout() -> None:
 
 
 def test_run_drops_a_judge_that_keeps_failing_and_continues_others() -> None:
-    def broken(case: Case) -> float:
+    def broken(case: Case) -> Answer:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x")
 
-    judges = [Judge("bad", "m", True, broken), Judge("good", "m", True, lambda _: 1.0)]
+    judges = [Judge("bad", "m", True, broken), Judge("good", "m", True, lambda _: Answer(1.0))]
     cases = [_case(str(i), True) for i in range(9)]
     result = run(judges, cases, max_calls=9, max_seconds=60, timeout=3)
     assert [o.error for o in result.outcomes["bad"]] == ["UPSTREAM_UNAVAILABLE"] * 5
@@ -225,9 +245,15 @@ def test_vercel_request_and_response_shape() -> None:
         assert body["model"] == "typesafe-ai/jev"
         assert body["state"] == {"assistant_said": "넣었어?", "user_so_far": "응"}
         assert body["questions"]["finished"]["type"] == "noul"
-        return httpx.Response(200, json={"answers": {"finished": {"type": "noul", "noul": 0.93}}})
+        return httpx.Response(
+            200,
+            json={
+                "answers": {"finished": {"type": "noul", "noul": 0.93}},
+                "usage": {"input_tokens": 300, "output_tokens": 20},
+            },
+        )
 
-    assert ask_vercel(_client(handler), SECRET, "typesafe-ai/jev", CASE) == 0.93
+    assert ask_vercel(_client(handler), SECRET, "typesafe-ai/jev", CASE) == Answer(0.93, 300)
 
 
 @pytest.mark.parametrize("wrapped", [True, False])
@@ -242,7 +268,27 @@ def test_cloudflare_request_and_both_response_shapes(wrapped: bool) -> None:
         assert set(body["input"]) == {"state", "questions"}
         return httpx.Response(200, json={"result": answer, "success": True} if wrapped else answer)
 
-    assert ask_cloudflare(_client(handler), "acc", SECRET, "typesafe/jev", CASE) == 0.0
+    assert ask_cloudflare(_client(handler), "acc", SECRET, "typesafe/jev", CASE) == Answer(0.0)
+
+
+def test_opengateway_request_and_response_shape() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://apis.opengateway.ai/v1/decisions"
+        assert request.headers["authorization"] == f"Bearer {SECRET}"
+        body = json.loads(request.content)
+        assert set(body) == {"model", "state", "questions"}
+        assert body["model"] == "sionic-ai/jev-omni"
+        return httpx.Response(
+            200,
+            json={
+                "model": "sionic-ai/jev-omni",
+                "answers": {"finished": {"type": "noul", "noul": 0.2}},
+                "usage": {"input_tokens": 250, "output_tokens": 0, "total_tokens": 250},
+            },
+        )
+
+    answer = ask_opengateway(_client(handler), SECRET, "sionic-ai/jev-omni", CASE)
+    assert answer == Answer(0.2, 250)
 
 
 @pytest.mark.parametrize("noul", [1.2, True, "0.9", None])
@@ -275,7 +321,7 @@ def test_llm_reads_yes_no(monkeypatch: pytest.MonkeyPatch, reply: str, expected:
 
     monkeypatch.setattr(llm, "complete", complete)
     settings = Settings(service_token=SecretStr("t"), main_model="main-x")
-    assert ask_llm(settings, CASE) == expected
+    assert ask_llm(settings, CASE).probability == expected
     assert seen["model"] == "main-x"
     assert "넣었어?" in str(seen["prompt"])
 
@@ -303,7 +349,7 @@ def test_rule(language: str, text: str, expected: float) -> None:
     case = Case.model_validate(
         {"id": "r", "language": language, "text": text, "finished": True, "tags": []}
     )
-    assert ask_rule(case) == expected
+    assert ask_rule(case).probability == expected
 
 
 # --- CLI ---
@@ -312,6 +358,7 @@ def test_rule(language: str, text: str, expected: float) -> None:
 @pytest.fixture
 def no_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in (
+        "OPENGATEWAY_API_KEY",
         "AI_GATEWAY_API_KEY",
         "CLOUDFLARE_ACCOUNT_ID",
         "CLOUDFLARE_API_TOKEN",
@@ -330,7 +377,7 @@ def test_main_skips_judges_without_keys_and_writes_report(
     out = tmp_path / "out" / "r.json"
     assert main(["--quick", "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    for name in ("AI_GATEWAY_API_KEY", "CLOUDFLARE_API_TOKEN", "ANTHROPIC_API_KEY"):
+    for name in ("OPENGATEWAY_API_KEY", "AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY"):
         assert re.search(rf"SKIP.*{name}", printed)
     assert "추정" in printed
     data = json.loads(out.read_text(encoding="utf-8"))
@@ -344,7 +391,7 @@ def test_main_never_prints_or_saves_keys(
 ) -> None:
     monkeypatch.setenv("AI_GATEWAY_API_KEY", SECRET)
 
-    def fail(client: httpx.Client, key: str, model: str, case: Case) -> float:
+    def fail(client: httpx.Client, key: str, model: str, case: Case) -> Answer:
         raise RuntimeError(f"boom {key}")
 
     monkeypatch.setattr(turn_end, "ask_vercel", fail)
@@ -353,3 +400,9 @@ def test_main_never_prints_or_saves_keys(
     captured = capsys.readouterr()
     assert SECRET not in captured.out + captured.err + out.read_text(encoding="utf-8")
     assert "RuntimeError" in captured.out
+
+
+@pytest.mark.parametrize("value", ["llm", "nope=1", "llm=x", "llm=-1", "llm=nan"])
+def test_main_rejects_bad_price(value: str) -> None:
+    with pytest.raises(SystemExit):
+        main(["--price", value])

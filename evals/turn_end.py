@@ -1,4 +1,6 @@
-"""말이 끝났는지 판단하는 판정기 비교: Jev(Vercel·Cloudflare), 지금 LLM, 간단한 규칙 (#108).
+"""말이 끝났는지 판단하는 판정기 비교 (#108).
+
+후보는 jev-omni(OpenGateway)와 Jev(Vercel·Cloudflare), 기준선은 지금 LLM과 간단한 규칙이다.
 
 evals/turn_end.jsonl의 지어낸 전사 문장을 판정기마다 하나씩 물어
 정확도, 말 끊김 비율, 응답 시간을 잰다.
@@ -8,13 +10,15 @@ evals/turn_end.jsonl의 지어낸 전사 문장을 판정기마다 하나씩 물
   uv run python -m evals.turn_end --quick
   uv run python -m evals.turn_end --out out/turn_end.json
 
-키(환경변수 또는 .env): AI_GATEWAY_API_KEY / CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN /
+키(환경변수 또는 .env): OPENGATEWAY_API_KEY / AI_GATEWAY_API_KEY /
+  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN /
   LLM_PROVIDER에 맞는 LLM 키. 없으면 그 판정기만 건너뛴다.
 """
 
 import argparse
 import asyncio
 import json
+import math
 import os
 import random
 import re
@@ -68,7 +72,18 @@ VERCEL_MODEL = "typesafe-ai/jev"
 CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run"
 CLOUDFLARE_MODEL = "typesafe/jev"
 
-# Jev와 LLM에 같은 기준을 준다
+# Sionic AI의 모델이다. 이름이 비슷할 뿐 TypeSafe의 Jev와 같은 모델이라고 보지 않는다
+OPENGATEWAY_URL = "https://apis.opengateway.ai/v1/decisions"
+OPENGATEWAY_MODEL = "sionic-ai/jev-omni"
+
+# 입력 100만 토큰당 USD. 출력은 모두 무료다. 2026-12-22 확인, 바뀌면 --price로 덮어쓴다.
+#   jev-omni: https://opengateway.ai/models/sionic-ai/jev-omni (정가 $0.126에서 90% 할인한 값)
+#   Vercel: https://vercel.com/ai-gateway/models/typesafe-ai/jev
+#   Cloudflare: https://developers.cloudflare.com/ai/models/typesafe/jev/
+# MAIN_MODEL 단가는 확인하지 못해 비워 둔다
+PRICES = {"rule": 0.0, "jev-omni": 0.0126, "jev-vercel": 0.042, "jev-cloudflare": 0.042}
+
+# 판정 모델과 LLM에 같은 기준을 준다
 _INSTRUCTIONS = (
     "A user on a phone call with an AI assistant has just paused. `user_so_far` is the live "
     "speech transcript of the user's current turn, in Korean, English, or Japanese. Punctuation "
@@ -100,13 +115,21 @@ class Case(BaseModel):
 
 
 @dataclass(frozen=True)
+class Answer:
+    # 말이 끝났을 확률(0~1)
+    probability: float
+    # 응답의 usage. 없으면 None
+    input_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class Judge:
     name: str
     model: str
     # False면 답이 0과 1뿐이라 문턱값 표를 내지 않는다
     probabilistic: bool
-    # 말이 끝났을 확률(0~1). 실패는 예외로 알린다
-    ask: Callable[[Case], float]
+    # 실패는 예외로 알린다
+    ask: Callable[[Case], Answer]
 
 
 @dataclass(frozen=True)
@@ -118,6 +141,7 @@ class Outcome:
     # 새 연결로 보낸 요청. 시간 통계에서 뺀다
     cold: bool
     error: str | None = None
+    input_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +173,14 @@ class Latency:
 
 
 @dataclass(frozen=True)
+class Cost:
+    usd_per_10k: float
+    mean_input_tokens: float
+    # usage가 없는 답이 섞여 글자 수로 어림한 토큰이 들어 있다
+    estimated: bool
+
+
+@dataclass(frozen=True)
 class ThresholdRow:
     threshold: float
     score: Score
@@ -173,6 +205,8 @@ class JudgeReport:
     thresholds: list[ThresholdRow]
     # 추정값. 침묵 시간(ms) → 끝난 말 하나당 아끼는 평균 시간(ms)
     saving_ms: dict[int, float | None]
+    # 단가를 모르면 None
+    cost: Cost | None
     outcomes: list[Outcome] = field(repr=False)
 
 
@@ -209,7 +243,7 @@ def _state(case: Case) -> dict[str, str]:
     return {**said, "user_so_far": case.text}
 
 
-def _jev_input(case: Case) -> dict[str, Any]:
+def _decision_input(case: Case) -> dict[str, Any]:
     question = {
         "type": "noul",
         "instructions": _INSTRUCTIONS,
@@ -218,7 +252,8 @@ def _jev_input(case: Case) -> dict[str, Any]:
     return {"state": _state(case), "questions": {"finished": question}}
 
 
-def _jev_post(client: httpx.Client, url: str, key: str, body: dict[str, Any]) -> float:
+def _decide(client: httpx.Client, url: str, key: str, body: dict[str, Any]) -> Answer:
+    """세 게이트웨이의 질문(noul)·응답 형식이 같다. 주소와 본문 봉투만 다르다."""
     response = client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
     response.raise_for_status()
     payload = response.json()
@@ -227,21 +262,26 @@ def _jev_post(client: httpx.Client, url: str, key: str, body: dict[str, Any]) ->
     noul = payload["answers"]["finished"]["noul"]
     if isinstance(noul, bool) or not isinstance(noul, int | float) or not 0 <= noul <= 1:
         raise ValueError("noul이 0~1 숫자가 아닙니다")
-    return float(noul)
+    tokens = payload.get("usage", {}).get("input_tokens")
+    return Answer(float(noul), tokens if isinstance(tokens, int) else None)
 
 
-def ask_vercel(client: httpx.Client, key: str, model: str, case: Case) -> float:
-    return _jev_post(client, VERCEL_URL, key, {"model": model, **_jev_input(case)})
+def ask_opengateway(client: httpx.Client, key: str, model: str, case: Case) -> Answer:
+    return _decide(client, OPENGATEWAY_URL, key, {"model": model, **_decision_input(case)})
+
+
+def ask_vercel(client: httpx.Client, key: str, model: str, case: Case) -> Answer:
+    return _decide(client, VERCEL_URL, key, {"model": model, **_decision_input(case)})
 
 
 def ask_cloudflare(
     client: httpx.Client, account_id: str, token: str, model: str, case: Case
-) -> float:
+) -> Answer:
     url = CLOUDFLARE_URL.format(account_id=account_id)
-    return _jev_post(client, url, token, {"model": model, "input": _jev_input(case)})
+    return _decide(client, url, token, {"model": model, "input": _decision_input(case)})
 
 
-def ask_llm(settings: Settings, case: Case) -> float:
+def ask_llm(settings: Settings, case: Case) -> Answer:
     reply = llm.complete(
         settings,
         model=settings.main_model,
@@ -251,7 +291,7 @@ def ask_llm(settings: Settings, case: Case) -> float:
     word = reply.strip().strip(".").upper()
     if word not in ("YES", "NO"):
         raise ValueError("YES/NO가 아닌 답")
-    return float(word == "YES")
+    return Answer(float(word == "YES"))
 
 
 # ponytail: 끝말만 보는 규칙이다. 비교용 기준선이라 시험 문장에 맞춰 늘리지 않는다
@@ -269,13 +309,13 @@ _OPEN_ENDINGS: dict[Language, re.Pattern[str]] = {
 }
 
 
-def ask_rule(case: Case) -> float:
+def ask_rule(case: Case) -> Answer:
     text = case.text.strip()
     if text.endswith(("?", "？", "!", "！")):
-        return 1.0
+        return Answer(1.0, 0)
     if text.endswith(("...", "…", ",", "、")):
-        return 0.0
-    return float(not _OPEN_ENDINGS[case.language].search(text.rstrip(".。")))
+        return Answer(0.0, 0)
+    return Answer(float(not _OPEN_ENDINGS[case.language].search(text.rstrip(".。"))), 0)
 
 
 # --- 실행 ---
@@ -314,17 +354,26 @@ def run(
             done = outcomes[judge.name]
             # 실패한 요청은 연결을 닫을 수 있어 바로 다음 요청도 새 연결로 본다
             cold = not done or done[-1].error is not None
-            probability: float | None = None
+            answer: Answer | None = None
             error: str | None = None
             started = clock()
             try:
-                probability = judge.ask(case)
+                answer = judge.ask(case)
             except Exception as e:
                 error = _error_name(e)
             elapsed = clock() - started
             if error is None and elapsed > timeout:
-                probability, error = None, "timeout"
-            done.append(Outcome(case, probability, elapsed * 1000, cold, error))
+                answer, error = None, "timeout"
+            done.append(
+                Outcome(
+                    case,
+                    answer.probability if answer else None,
+                    elapsed * 1000,
+                    cold,
+                    error,
+                    answer.input_tokens if answer else None,
+                )
+            )
             recent = done[-_MAX_CONSECUTIVE_FAILURES:]
             if len(recent) == _MAX_CONSECUTIVE_FAILURES and all(o.error for o in recent):
                 stopped.append(judge.name)
@@ -375,6 +424,25 @@ def estimate_saving_ms(
     return round(fmean(savings), 1) if savings else None
 
 
+def _guess_tokens(case: Case) -> int:
+    """usage가 없을 때의 어림값: 영문 4글자, 한글·일본어 1글자를 토큰 하나로 본다."""
+    text = json.dumps(_decision_input(case), ensure_ascii=False)
+    ascii_count = sum(ch.isascii() for ch in text)
+    return ascii_count // 4 + len(text) - ascii_count
+
+
+def estimate_cost(outcomes: Sequence[Outcome], *, price: float | None) -> Cost | None:
+    """판정 1만 번의 입력 토큰 비용. 답을 받은 호출의 평균 토큰으로 계산한다."""
+    answered = [o for o in outcomes if o.error is None]
+    if price is None or not answered:
+        return None
+    tokens = fmean(
+        _guess_tokens(o.case) if o.input_tokens is None else o.input_tokens for o in answered
+    )
+    estimated = any(o.input_tokens is None for o in answered)
+    return Cost(tokens * 10_000 * price / 1_000_000, round(tokens, 1), estimated)
+
+
 def build_report(
     name: str,
     model: str,
@@ -383,6 +451,7 @@ def build_report(
     *,
     threshold: float,
     silences_ms: Sequence[int],
+    price: float | None = None,
 ) -> JudgeReport:
     clear = [o for o in outcomes if not o.case.ambiguous]
 
@@ -415,6 +484,7 @@ def build_report(
         if probabilistic
         else [],
         saving_ms=savings(threshold),
+        cost=estimate_cost(outcomes, price=price),
         outcomes=list(outcomes),
     )
 
@@ -428,6 +498,13 @@ def _pct(value: float | None) -> str:
 
 def _ms(value: float | None) -> str:
     return "-" if value is None else f"{value:.0f}ms"
+
+
+def _cost(cost: Cost | None) -> str:
+    if cost is None:
+        return "- | -"
+    mark = " (추정)" if cost.estimated and cost.usd_per_10k else ""
+    return f"{cost.mean_input_tokens:.0f}{mark} | ${cost.usd_per_10k:.4f}{mark}"
 
 
 _SCORE_HEAD = "문장 수 | 정확도 | 말 끊김 | 더 기다림"
@@ -473,6 +550,10 @@ def format_report(reports: Sequence[JudgeReport], silences_ms: Sequence[int]) ->
         ),
         f"## 예상 효과 (추정: 끝난 말 하나당 평균, 지금 {FALLBACK_MS}ms 기준)",
         _table(f"판정기 | {saving_head}", [f"{r.name} | {savings(r.saving_ms)}" for r in reports]),
+        "## 판정 1만 번당 예상 비용 (입력 토큰만, `-`는 단가를 모름)",
+        _table(
+            "판정기 | 평균 입력 토큰 | 비용(USD)", [f"{r.name} | {_cost(r.cost)}" for r in reports]
+        ),
     ]
     for r in reports:
         groups = {"언어": r.by_language, "문장부호": r.by_punctuation, "태그": r.by_tag}
@@ -495,23 +576,25 @@ def format_report(reports: Sequence[JudgeReport], silences_ms: Sequence[int]) ->
 # --- CLI ---
 
 
-class _JevEnv(BaseSettings):
+class _GatewayEnv(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    opengateway_api_key: SecretStr = SecretStr("")
     ai_gateway_api_key: SecretStr = SecretStr("")
     cloudflare_account_id: str = ""
     cloudflare_api_token: SecretStr = SecretStr("")
 
 
-JUDGES = ("rule", "jev-vercel", "jev-cloudflare", "llm")
+JUDGES = ("rule", "jev-omni", "jev-vercel", "jev-cloudflare", "llm")
 
 
 def _build_judges(
     names: Sequence[str], client: httpx.Client, *, vercel_model: str, cloudflare_model: str
 ) -> list[Judge]:
     """키가 있는 판정기만 만들고 나머지는 이유를 출력한다."""
-    env = _JevEnv()
+    env = _GatewayEnv()
     settings = Settings(service_token=SecretStr(os.environ.get("SERVICE_TOKEN") or "eval"))
+    opengateway_key = env.opengateway_api_key.get_secret_value()
     gateway_key = env.ai_gateway_api_key.get_secret_value()
     account_id, token = env.cloudflare_account_id, env.cloudflare_api_token.get_secret_value()
     llm_key_name, llm_key = (
@@ -521,6 +604,15 @@ def _build_judges(
     )
     available: dict[str, tuple[Judge, list[str]]] = {
         "rule": (Judge("rule", "끝말 규칙", False, ask_rule), []),
+        "jev-omni": (
+            Judge(
+                "jev-omni",
+                OPENGATEWAY_MODEL,
+                True,
+                lambda c: ask_opengateway(client, opengateway_key, OPENGATEWAY_MODEL, c),
+            ),
+            [] if opengateway_key else ["OPENGATEWAY_API_KEY"],
+        ),
         "jev-vercel": (
             Judge(
                 "jev-vercel",
@@ -561,6 +653,14 @@ def _build_judges(
     return judges
 
 
+def _price(value: str) -> tuple[str, float]:
+    name, _, usd = value.partition("=")
+    price = float(usd)
+    if name not in JUDGES or not math.isfinite(price) or price < 0:
+        raise ValueError
+    return name, price
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="말이 끝났는지 판단하는 판정기 비교 (#108)")
     parser.add_argument("--judges", nargs="+", choices=JUDGES, default=list(JUDGES))
@@ -586,6 +686,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--vercel-model", default=VERCEL_MODEL)
     parser.add_argument("--cloudflare-model", default=CLOUDFLARE_MODEL)
+    parser.add_argument(
+        "--price",
+        type=_price,
+        action="append",
+        default=[],
+        metavar="판정기=USD",
+        help="입력 100만 토큰당 단가를 덮어쓴다 (예: jev-omni=0.126)",
+    )
     parser.add_argument("--out", type=Path, help="결과 JSON 저장 경로")
     return parser
 
@@ -628,6 +736,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
 
+    prices = PRICES | dict(args.price)
     reports = [
         build_report(
             j.name,
@@ -636,6 +745,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result.outcomes[j.name],
             threshold=args.threshold,
             silences_ms=args.silence_ms,
+            price=prices.get(j.name),
         )
         for j in judges
     ]
@@ -671,6 +781,7 @@ def _outcome_json(outcome: Outcome) -> dict[str, Any]:
         "probability": outcome.probability,
         "ms": round(outcome.ms, 1),
         "newConnection": outcome.cold,
+        "inputTokens": outcome.input_tokens,
         "error": outcome.error,
     }
 
