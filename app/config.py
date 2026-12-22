@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Annotated, Literal
 
 from fastapi import Depends
-from pydantic import SecretStr
+from pydantic import BeforeValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     # 실시간 통화(AI-06)는 지연 우선 모델을 쓴다 (ADR 0003 §3)
     realtime_stt_model: str = "scribe_v2_realtime"
     call_tts_model: str = "eleven_flash_v2_5"
+    # 말이 끝났다고 보는 침묵 시간(초). 비우면 보내지 않아 제공자 기본값(1.5초)을 쓴다.
+    # 너무 짧으면 천천히 말하는 사용자의 말이 끊긴다. 값 고르기는 docs/bench, 범위는 제공자 문서:
+    # https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies
+    call_stt_silence_secs: Annotated[
+        Annotated[float, Field(ge=0.192, le=3.0)] | None,
+        BeforeValidator(lambda value: None if value == "" else value),
+    ] = None
 
     # 통화 페르소나별 기본 음성. 비면 tts_voice_id를 쓴다.
     # 복제 음색(티켓 voiceId)과 달리 합성 음성 안내를 하지 않는다

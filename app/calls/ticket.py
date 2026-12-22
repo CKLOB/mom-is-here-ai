@@ -36,6 +36,10 @@ class CallTicket(LanguageModel):
         default=None,
         description="통화 페르소나. 기본 음성과 말투를 정한다. 없으면 기본 합성 음성",
     )
+    check_in: bool = Field(
+        default=False,
+        description="안부 전화로 시작한 통화. true면 시작 안내 뒤 AI가 먼저 안부를 묻는다",
+    )
 
 
 def _unauthorized(detail: str) -> ProblemError:

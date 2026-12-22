@@ -10,7 +10,7 @@ import voyageai.error
 from fastapi import Depends
 from voyageai.client import Client
 
-from app.ai_hub import request_id
+from app.ai_hub import http_client, request_id
 from app.config import Settings, SettingsDep
 from app.errors import ProblemError
 
@@ -59,13 +59,14 @@ def ai_hub_embedder(settings: Settings) -> Embed:
         if not texts:
             return []
         try:
-            with httpx.Client(timeout=20) as client:
+            with http_client() as client:
                 for attempt in range(2):
                     started = time.monotonic()
                     response = client.post(
                         f"{settings.ai_hub_base_url.rstrip('/')}/embeddings",
                         headers={"Authorization": f"Bearer {key.get_secret_value()}"},
                         json={"model": settings.embedding_model, "input": texts},
+                        timeout=20,
                     )
                     logger.info(
                         "AI Hub embedding status=%s model=%s count=%d "
