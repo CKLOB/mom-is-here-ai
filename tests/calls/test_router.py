@@ -22,6 +22,7 @@ from app.calls.service import CallSummary
 from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
 from app.errors import ProblemError
+from app.knowledge.schemas import SearchHit
 from app.main import app
 from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
@@ -50,7 +51,7 @@ def ticket(ctx: str = CTX, **claims: Any) -> str:
 class Fakes:
     """STT·TTS·LLM 가짜. 앱 오디오 프레임 `final:텍스트`·`partial:텍스트`를 전사 결과로 바꾼다."""
 
-    def __init__(self, *replies: list[str]) -> None:
+    def __init__(self, *replies: list[str | ProblemError]) -> None:
         self.replies = iter(replies)
         self.frames: list[bytes] = []
         self.spoken: list[tuple[str, str | None]] = []
@@ -93,6 +94,8 @@ class Fakes:
                     self._hang_event = asyncio.Event()
                     await self._hang_event.wait()
                     continue
+                if isinstance(chunk, ProblemError):
+                    raise chunk
                 yield chunk
         except asyncio.CancelledError:
             self.cancelled += 1
@@ -696,3 +699,224 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
         end(ws)
 
     assert [t for t, _ in fakes.spoken[2:]] == ["109에 전화해 봐.", "혼자 있지 마."]
+
+
+def test_backchannel_while_ai_speaks_is_dropped_not_queued(client: TestClient) -> None:
+    """AI가 말하는 중의 "응", "어 그래" 같은 맞장구는 버리고 큐에 쌓지 않는다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes("final:응".encode())
+        ws.send_bytes("final:어 그래".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        end(ws)
+
+    assert fakes.cancelled == 0
+    assert len(fakes.prompts) == 1  # 맞장구는 새 질문으로 들어가지 않았다
+
+
+def test_stop_word_while_ai_speaks_interrupts_immediately(client: TestClient) -> None:
+    """ "엄마 잠깐만"처럼 멈춰 달라는 말은 끼어들기로 본다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:엄마 잠깐만".encode())
+        assert ws.receive_json() == {"type": "interrupt"}
+        end(ws)
+    assert fakes.cancelled == 1
+
+
+def test_echo_of_ai_own_voice_while_speaking_is_dropped(client: TestClient) -> None:
+    """스피커로 되돌아온 AI 자신의 목소리(에코)는 끼어들기로도 질문으로도 보지 않는다."""
+    fakes = use(Fakes(["찬물에 삼십 분만 담가 놔. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<찬물에 삼십 분만 담가 놔.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes("final:찬물에 삼십 분만 담가 놔".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        end(ws)
+
+    assert len(fakes.prompts) == 1
+
+
+def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> None:
+    """ "살려줘"처럼 짧아도 맞장구·끊기 말·에코가 아니면 큐에 쌓아 이어서 답한다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes("final:살려줘".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        end(ws)
+
+    assert fakes.prompts[1][1][-1] == {"role": "user", "content": "살려줘"}
+
+
+def test_transient_llm_error_retries_with_filler_then_succeeds(client: TestClient) -> None:
+    """일시 오류(429·503·타임아웃)는 통화를 끊지 않고 안내 뒤 같은 질문을 다시 시도한다."""
+    error = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+    fakes = use(Fakes([error], ["다시 답할게요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{service.RETRY_PROMPT}>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<다시 답할게요.>".encode()
+        end(ws)
+    assert len(fakes.prompts) == 2
+
+
+def test_transient_llm_error_exhausts_retries_and_ends_call(client: TestClient) -> None:
+    """연속 실패가 상한(3회)을 넘으면 기존처럼 통화를 오류로 끝낸다."""
+    error = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+    fakes = use(Fakes([error], [error], [error]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{service.RETRY_PROMPT}>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.RETRY_PROMPT}>".encode()
+        closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
+    assert len(fakes.prompts) == 3
+
+
+def test_non_retryable_llm_error_ends_call_without_retry(client: TestClient) -> None:
+    """재시도 불가(retryable=False) 오류는 안내 없이 바로 통화를 끝낸다."""
+    error = ProblemError(503, "UPSTREAM_QUOTA_EXHAUSTED", "x", retryable=False)
+    fakes = use(Fakes([error]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        closed_with_error(ws, "UPSTREAM_QUOTA_EXHAUSTED", 4503)
+    assert all(text != service.RETRY_PROMPT for text, _ in fakes.spoken)
+
+
+def test_slow_knowledge_search_times_out_and_answers_without_it(client: TestClient) -> None:
+    """지식 검색이 0.5초를 넘으면 포기하고 지식 없이 답한다."""
+
+    def slow_retrieve(query: str, family_id: str | None) -> list[SearchHit]:
+        time.sleep(0.6)
+        return []
+
+    fakes = Fakes(["괜찮아."])
+    app.dependency_overrides[get_call_deps] = lambda: replace(fakes.deps(), retrieve=slow_retrieve)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        started = time.perf_counter()
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<괜찮아.>".encode()
+        assert time.perf_counter() - started < 0.6
+        ws.receive_json()  # latency
+        end(ws)
+
+
+def test_failing_knowledge_search_answers_without_it(client: TestClient) -> None:
+    """지식 검색 자체가 실패해도(ProblemError) 통화를 끊지 않고 지식 없이 답한다."""
+
+    def failing_retrieve(query: str, family_id: str | None) -> list[SearchHit]:
+        raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+
+    fakes = Fakes(["괜찮아."])
+    app.dependency_overrides[get_call_deps] = lambda: replace(
+        fakes.deps(), retrieve=failing_retrieve
+    )
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<괜찮아.>".encode()
+        ws.receive_json()  # latency
+        end(ws)
+
+
+def test_system_prompt_never_names_or_guesses_relation_when_name_is_unknown(
+    client: TestClient,
+) -> None:
+    """이름이 없으면(지금 server는 이름을 넘기지 않는다) 이름·아들·딸·○○가 나오지 않는다."""
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket(persona="mom")) as ws:
+        start(ws, persona="mom")
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        end(ws)
+    system, _ = fakes.prompts[0]
+    assert "○○" not in system
+    assert "{name" not in system  # 채워지지 않은 템플릿 자리표시자가 남지 않는다
+    assert "이름을 모른다. 이름이나 아들, 딸로 부르지 않는다." in system
+
+
+def test_voice_settings_follow_ticket_persona(client: TestClient) -> None:
+    """엄마·아빠는 미리 정한 voice_settings를 쓰고, 지정한 페르소나가 없으면 제공자 기본값이다."""
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket(persona="mom")) as ws:
+        start(ws, persona="mom")
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        end(ws)
+    assert fakes.voice_settings[0] is None  # 중립 고지
+    assert fakes.voice_settings[1] == service.VOICE_SETTINGS["mom"]  # 첫마디
+    assert fakes.voice_settings[-1] == service.VOICE_SETTINGS["mom"]  # 답변
+
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()
+        end(ws)
+    assert all(v is None for v in fakes.voice_settings)
+
+
+def test_silence_prompts_twice_then_ends_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_END}>".encode()
+        summary = json.loads(ws.receive()["text"])
+        assert summary["type"] == "summary"
+        assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+
+
+def test_silence_does_not_end_call_after_crisis_signal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    fakes = use(Fakes(["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:나 자살하고 싶어".encode())
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT}>".encode()
+        assert ws.receive_bytes() == f"<{service.CRISIS_WAIT}>".encode()
+        ws.send_json({"type": "end"})
+        end(ws)
+    assert fakes.frames  # 통화가 자동으로 끝나지 않고 계속 듣고 있었다
