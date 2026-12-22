@@ -731,6 +731,18 @@ class Call:
             return ok
 
         async def answer(req: ChatRequest) -> None:
+            # 구간별 지연 계측. 측정 방법은 docs의 보고서 8장 참고: 지금은 통짜(확정 전사 →
+            # 첫 음성)만 앱에 보내므로, 어느 구간이 느린지는 이 로그로만 알 수 있다
+            started = time.perf_counter()
+
+            def mark(step: str) -> None:
+                logger.info(
+                    "통화 턴 구간 지연 sid=%s step=%s ms=%d",
+                    self.ticket.sid,
+                    step,
+                    round((time.perf_counter() - started) * 1000),
+                )
+
             try:
                 retrieved = await asyncio.wait_for(
                     asyncio.to_thread(
@@ -748,6 +760,7 @@ class Call:
                     exc_info=True,
                 )
                 retrieved = chat.Retrieved(hits=[], family=[])
+            mark("retrieve_done")
             system = self._system(retrieved.hits, retrieved.family)
             messages = chat.build_messages(req)
 
@@ -770,14 +783,22 @@ class Call:
             try:
                 rest = ""
                 blocked = False
+                first_chunk = True
+                first_sentence = True
                 while True:
                     item = await queue.get()
                     if item is None:
                         break
                     if isinstance(item, Exception):
                         raise item
+                    if first_chunk:
+                        mark("llm_first_chunk")
+                        first_chunk = False
                     done, rest = split_sentences(rest + item)
                     for sentence in done:
+                        if first_sentence:
+                            mark("first_sentence_ready")
+                            first_sentence = False
                         # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
                         if not await say(sentence):
                             blocked = True

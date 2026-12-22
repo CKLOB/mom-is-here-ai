@@ -312,6 +312,8 @@ def test_audio_and_transcripts_never_reach_logs(
 
     assert "secret question" not in caplog.text and "비밀 답변" not in caplog.text
     assert any("지연" in r.getMessage() for r in caplog.records)
+    assert any("step=retrieve_done" in r.getMessage() for r in caplog.records)
+    assert any("step=llm_first_chunk" in r.getMessage() for r in caplog.records)
 
 
 def test_final_transcript_while_ai_speaks_is_queued_and_answered_after(client: TestClient) -> None:
