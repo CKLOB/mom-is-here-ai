@@ -487,7 +487,7 @@ class Call:
                 self.said.append((sentence, self.playing_until))
                 return ok
 
-            system, messages, _, _ = await asyncio.to_thread(
+            system, messages, *_ = await asyncio.to_thread(
                 chat.prompt,
                 req,
                 lambda q: self.deps.retrieve(q, self.ctx.family_id),
