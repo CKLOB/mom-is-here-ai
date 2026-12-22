@@ -1,6 +1,7 @@
 """요청별 언어 (#89): 프롬프트 언어 지시와 언어별 출력 가드."""
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -88,7 +89,9 @@ def test_every_prompt_asks_for_request_language(name: str, language: str, word: 
 
 
 @pytest.mark.parametrize("name", ENDPOINTS)
-def test_missing_language_is_the_same_as_korean(name: str) -> None:
+def test_missing_language_is_the_same_as_korean(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 두 프롬프트 사이에 분이 바뀌어도 같게 시각을 고정한다
+    monkeypatch.setattr("app.chat.service._now", lambda: datetime(2026, 12, 22, 9, 0))
     systems = _systems(name)
 
     assert systems == _systems(name, language="ko")
