@@ -79,18 +79,22 @@ CALL_RULE = (
     "통화 시작 안내에서 이미 AI와 하는 통화라고 밝혔으니, 사용자가 엄마·아빠라고 불러도 "
     "답변마다 다시 AI임을 밝히지 않고 자연스럽게 그 역할의 말투로 대화를 잇는다. "
     "다만 네가 실제 그 사람이라고 단정하거나, 실제로 하지 않은 말을 그 사람이 한 말로 "
-    "지어내지는 않는다."
+    "지어내지는 않는다. "
+    "질문이 모호하거나 정보가 부족해도 되묻지 않는다. 가장 그럴듯한 해석으로 바로 도움이 되는 "
+    "답을 먼저 준다. 잘 모르는 부분은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 생활 "
+    "지식으로 바로 답한다."
 )
 # 티켓 persona별 말투 지시. 실기기 QA에서 "너무 딱딱하다"는 피드백이 나와 구체적인 말버릇과
-# 예시 어미를 넣어 보고체·설명문투로 흐르지 않게 한다. 해요체는 유지해 과한 반말로 가지 않는다.
+# 예시 어미를 넣어 보고체·설명문투로 흐르지 않게 한다. 통화 시작에 이미 AI임을 밝혔으니
+# 그 뒤로는 실제 한국 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
 PERSONA_RULE = {
     "mom": (
-        "말투는 다정하고 친근한 한국 엄마 같은 해요체다. 딱딱한 보고체·설명문투로 말하지 않는다. "
+        "말투는 다정하고 친근한 한국 엄마 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
         "'그랬구나', '아이고', '우리 ○○' 처럼 다정한 말버릇을 자연스럽게 섞고, "
-        "'~했어요?', '~해 볼까요', '~하면 좋을 것 같아요' 처럼 부드럽게 묻고 권한다."
+        "'~했어?', '~해 볼까', '~하면 좋을 것 같아' 처럼 편하게 묻고 권한다."
     ),
     "dad": (
-        "말투는 차분하지만 다정한 한국 아빠 같은 해요체다. 딱딱한 보고체·설명문투로 말하지 않는다. "
+        "말투는 차분하지만 다정한 한국 아빠 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
         "무뚝뚝하게 바로 설명부터 하지 않고, 짧은 공감 한마디로 먼저 받아 준 뒤 챙겨 준다."
     ),
 }
@@ -117,13 +121,6 @@ MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
 # 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
 _SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
 _QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
-# 실기기 QA에서 AI 목소리가 마이크로 되돌아오는 에코·잡음이 한두 글자 부분 전사로 잡혀 매번
-# 끼어들기가 걸린다는 문제가 나왔다. 이 길이 미만인 부분 전사는 끼어들기로 보지 않는다.
-MIN_INTERRUPT_CHARS = 2
-# 에코·잡음은 보통 한 번의 부분 전사로 끝나고 사라진다. 길이 조건을 만족하는 부분 전사가
-# 이만큼 연속으로 이어져야 실제 사용자 발화로 보고 끼어든다. 확정 전사는 길이와 상관없이
-# 바로 끼어든다 (이미 그 턴을 답하기로 확정됐으므로).
-MIN_INTERRUPT_STREAK = 2
 
 
 def intro(*, custom_voice: bool) -> str:
@@ -222,6 +219,8 @@ class Call:
         # 이번 AI 답변에서 보낸 문장과 앱 재생이 끝날 것으로 보는 시각. 다음 턴에 기록으로 옮긴다
         self.said: list[tuple[str, float]] = []
         self.playing_until = 0.0
+        # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
+        self._pending_text: str | None = None
 
     async def run(self) -> None:
         # 시작 안내는 끼어들기로 끊지 않는다: 재생 시각(_play)에 넣지 않는다
@@ -301,6 +300,8 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self.playing_until = 0.0
+        # 명시적으로 끊었으니 말하는 중에 모아 둔 대기 질문도 같이 비운다
+        self._pending_text = None
         await _send(self.ws, Interrupt())
 
     def _record_said(self) -> None:
@@ -338,82 +339,97 @@ class Call:
             yield await self.audio.get()
 
     async def _listen(self) -> None:
+        """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
+        자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
+        중이 아니면 바로 답하고, 말하는 중이면 끊지 않고 모아 뒀다가 말이 끝나면 이어서
+        답한다(_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
+        """
         assert self.group is not None
-        partial_streak = 0
         async for heard in self.deps.transcribe(self._frames()):
+            if not heard.final:
+                continue
             text = heard.text.strip()
             if not text:
-                partial_streak = 0
                 continue
-            # AI가 말하는 중에 사용자 발화가 들리면 끼어들기다. 확정 전사는 그 턴을 답하기로
-            # 정해졌으니 바로 끼어든다. 부분 전사는 에코·잡음이 한 번 스치는 경우가 많아,
-            # 길이 조건을 만족하는 부분 전사가 연속으로 이어질 때만 끼어든다
-            if heard.final:
-                partial_streak = 0
-                await self._interrupt()
-                self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
+            if self._speaking():
+                self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
                 continue
-            partial_streak = partial_streak + 1 if len(text) >= MIN_INTERRUPT_CHARS else 0
-            if partial_streak >= MIN_INTERRUPT_STREAK:
-                await self._interrupt()
+            # 말은 끝났지만 재생 꼬리 구간에 들어와 쌓인 대기 질문이 있으면 같이 묻는다
+            pending, self._pending_text = self._pending_text, None
+            self.turn = self.group.create_task(
+                self._turn(f"{pending} {text}" if pending else text, time.perf_counter())
+            )
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
 
     async def _turn(self, text: str, heard_at: float) -> None:
-        self._record_said()
-        req = ChatRequest(
-            message=text[:2000],
-            history=self.history[-20:],
-            style=self.ctx.style,
-            parent_profile=self.ctx.parent_profile,
-            custom_persona=self.ctx.custom_persona,
-            family_id=self.ctx.family_id,
-        )
-        self.history.append(ChatTurn(role="user", content=req.message))
+        """하나 이상의 질문에 차례로 답한다. 답하는 동안 들어온 질문(_pending_text)이 있으면
+        끊지 않고 이어서 반복한다 - 새 태스크를 만들지 않아 self.turn은 이어지는 동안 계속
+        "말하는 중"으로 유지되고, 오디오도 보낸 순서 그대로 나간다.
+        """
+        while text:
+            self._record_said()
+            req = ChatRequest(
+                message=text[:2000],
+                history=self.history[-20:],
+                style=self.ctx.style,
+                parent_profile=self.ctx.parent_profile,
+                custom_persona=self.ctx.custom_persona,
+                family_id=self.ctx.family_id,
+            )
+            self.history.append(ChatTurn(role="user", content=req.message))
 
-        async def say(sentence: str) -> bool:
-            """문장에서 마크다운을 제거하고 가드 뒤 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
-            nonlocal heard_at
-            sentence = chat.strip_markdown(sentence).strip()
-            if not sentence:
-                return True
-            # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
-            ok = not chat.blocked(" ".join([*(t for t, _ in self.said), sentence]), self.quotes)
-            if not ok:
-                logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                sentence = FALLBACK
-            async for pcm in self.deps.speak(sentence, self.voice_id):
-                await self._play(pcm)
-                if heard_at:
-                    ms = round((time.perf_counter() - heard_at) * 1000)
-                    heard_at = 0.0
-                    logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
-                    await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
-            self.said.append((sentence, self.playing_until))
-            return ok
+            async def say(sentence: str) -> bool:
+                """마크다운 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
+                nonlocal heard_at
+                sentence = chat.strip_markdown(sentence).strip()
+                if not sentence:
+                    return True
+                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
+                ok = not chat.blocked(" ".join([*(t for t, _ in self.said), sentence]), self.quotes)
+                if not ok:
+                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                    sentence = FALLBACK
+                async for pcm in self.deps.speak(sentence, self.voice_id):
+                    await self._play(pcm)
+                    if heard_at:
+                        ms = round((time.perf_counter() - heard_at) * 1000)
+                        heard_at = 0.0
+                        logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
+                        await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
+                self.said.append((sentence, self.playing_until))
+                return ok
 
-        system, messages, _, _ = await asyncio.to_thread(
-            chat.prompt,
-            req,
-            lambda q: self.deps.retrieve(q, self.ctx.family_id),
-            knowledge_min_score=self.deps.knowledge_min_score,
-        )
-        persona = (
-            f" {PERSONA_RULE[self.ticket.persona]}"
-            if self.ticket.persona and not self.ctx.custom_persona
-            else ""
-        )
-        rest = ""
-        async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
-            done, rest = split_sentences(rest + chunk)
-            for sentence in done:
-                # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
-                if not await say(sentence):
-                    return
-        if rest.strip():
-            await say(rest.strip())
+            system, messages, _, _ = await asyncio.to_thread(
+                chat.prompt,
+                req,
+                lambda q: self.deps.retrieve(q, self.ctx.family_id),
+                knowledge_min_score=self.deps.knowledge_min_score,
+            )
+            persona = (
+                f" {PERSONA_RULE[self.ticket.persona]}"
+                if self.ticket.persona and not self.ctx.custom_persona
+                else ""
+            )
+            rest = ""
+            blocked = False
+            async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
+                done, rest = split_sentences(rest + chunk)
+                for sentence in done:
+                    # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
+                    if not await say(sentence):
+                        blocked = True
+                        break
+                if blocked:
+                    break
+            if not blocked and rest.strip():
+                await say(rest.strip())
+
+            # AI가 답하는 동안 들어온 질문이 있으면 끊지 않고 이어서 답한다
+            text, self._pending_text = self._pending_text or "", None
+            heard_at = time.perf_counter()
 
 
 async def run_call(

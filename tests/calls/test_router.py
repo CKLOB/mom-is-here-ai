@@ -56,6 +56,11 @@ class Fakes:
         self.cancelled = 0
         self.summary: CallSummary | None | Exception = CallSummary(summary="요약", tasks=[])
         self.summary_prompts: list[str] = []
+        # HANG을 만나면 서버 쪽(다른 스레드) 이벤트 루프에서 이 네이티브 Event로 멈춘다.
+        # 네이티브 asyncio.Event라 취소(task.cancel())에 바로 반응한다. 테스트(메인 스레드)가
+        # 이어서 말하게 하려면 release_hang()으로 스레드 안전하게 풀어 준다.
+        self._hang_event: asyncio.Event | None = None
+        self._hang_loop: asyncio.AbstractEventLoop | None = None
 
     async def transcribe(self, audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
         async for frame in audio:
@@ -68,12 +73,20 @@ class Fakes:
         self.spoken.append((text, voice_id))
         yield LONG_PCM if LONG in text else f"<{text}>".encode()
 
+    def release_hang(self) -> None:
+        """테스트(메인 스레드)에서 서버 쪽(다른 스레드) HANG을 풀어 하던 말을 마치게 한다."""
+        assert self._hang_event is not None and self._hang_loop is not None
+        self._hang_loop.call_soon_threadsafe(self._hang_event.set)
+
     async def reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         self.prompts.append((system, messages))
         try:
             for chunk in next(self.replies):
                 if chunk == HANG:
-                    await asyncio.Event().wait()
+                    self._hang_loop = asyncio.get_running_loop()
+                    self._hang_event = asyncio.Event()
+                    await self._hang_event.wait()
+                    continue
                 yield chunk
         except asyncio.CancelledError:
             self.cancelled += 1
@@ -270,23 +283,24 @@ def test_audio_and_transcripts_never_reach_logs(
     assert any("지연" in r.getMessage() for r in caplog.records)
 
 
-def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestClient) -> None:
+def test_final_transcript_while_ai_speaks_is_queued_and_answered_after(client: TestClient) -> None:
+    """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성 끼어들기를 없앴다.
+    말하는 중에 들어온 확정 전사는 끊지 않고 모아 뒀다가, 하던 말을 끝까지 마치면 이어서 답한다.
+    """
     fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
         ws.receive_json()  # latency
-        time.sleep(0.05)  # 첫 문장(1ms 미만 분량) 재생이 끝난 뒤 말한다
-        # 부분 전사가 연속으로 이어져야 끼어든다 (에코·잡음은 한 번으로 끝나는 경우가 많다)
-        ws.send_bytes(b"partial:wait")
-        ws.send_bytes(b"partial:wait")
-        assert ws.receive_json() == {"type": "interrupt"}
+        time.sleep(0.05)
         ws.send_bytes(b"final:q2")
+        time.sleep(0.05)  # q2가 대기열에 들어갈 시간을 준다 (아직 끼어들기 메시지는 없어야 한다)
+        fakes.release_hang()  # 이제서야 첫 답을 마치게 둔다
         assert ws.receive_bytes() == "<알겠어요.>".encode()
         end(ws)
 
-    assert fakes.cancelled == 1
+    assert fakes.cancelled == 0
     assert fakes.prompts[1][1] == [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "첫 문장이에요."},
@@ -294,9 +308,28 @@ def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestCli
     ]
 
 
-def test_single_partial_transcript_does_not_interrupt(client: TestClient) -> None:
-    """에코로 한 번만 스친 부분 전사는 길이가 있어도 연속되지 않으면 끼어들지 않는다."""
+def test_multiple_final_transcripts_while_speaking_are_combined(client: TestClient) -> None:
+    """말하는 중에 확정 전사가 여러 번 오면 하나로 합쳐서 이어서 답한다."""
     fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")
+        ws.send_bytes(b"final:q3")
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        end(ws)
+
+    assert fakes.prompts[1][1][-1] == {"role": "user", "content": "q2 q3"}
+
+
+def test_partial_transcripts_are_ignored(client: TestClient) -> None:
+    """부분 전사는 더 이상 끼어들기에 쓰지 않는다. 말하는 중이든 조용하든 아무 영향이 없다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
@@ -304,31 +337,10 @@ def test_single_partial_transcript_does_not_interrupt(client: TestClient) -> Non
         ws.receive_json()  # latency
         time.sleep(0.05)
         ws.send_bytes(b"partial:wait")
-        ws.send_bytes(b"final:q2")
-        assert ws.receive_json() == {"type": "interrupt"}
-        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        ws.send_bytes(b"partial:wait")
         end(ws)
 
-    assert fakes.cancelled == 1
-
-
-def test_short_partial_transcripts_never_interrupt_even_if_repeated(client: TestClient) -> None:
-    """에코·잡음으로 보이는 한 글자짜리 부분 전사는 아무리 이어져도 끼어들기를 일으키지 않는다."""
-    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
-    with connect(client, ticket()) as ws:
-        start(ws)
-        ws.send_bytes(b"final:q1")
-        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
-        ws.receive_json()  # latency
-        time.sleep(0.05)
-        ws.send_bytes(b"partial:a")
-        ws.send_bytes(b"partial:a")
-        ws.send_bytes(b"final:q2")
-        assert ws.receive_json() == {"type": "interrupt"}
-        assert ws.receive_bytes() == "<알겠어요.>".encode()
-        end(ws)
-
-    assert fakes.cancelled == 1
+    assert fakes.cancelled == 1  # end로 정리된 것이지 끼어들기 때문이 아니다
 
 
 def test_app_interrupt_control_cancels_reply(client: TestClient) -> None:
@@ -345,7 +357,25 @@ def test_app_interrupt_control_cancels_reply(client: TestClient) -> None:
     assert fakes.cancelled == 1
 
 
-def test_barge_in_keeps_only_sentences_already_played(client: TestClient) -> None:
+def test_explicit_interrupt_clears_pending_question(client: TestClient) -> None:
+    """명시적으로 끊으면 그 사이 쌓인 대기 질문도 같이 비운다(이어서 답하지 않는다)."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")  # 끊기 전에 대기열에 들어간다
+        ws.send_json({"type": "interrupt"})
+        assert ws.receive_json() == {"type": "interrupt"}
+        end(ws)
+
+    assert fakes.cancelled == 1
+    assert len(fakes.prompts) == 1  # q2는 답하지 않았다
+
+
+def test_explicit_interrupt_keeps_only_sentences_already_played(client: TestClient) -> None:
     fakes = use(Fakes(["짧아요. ", f"{LONG} 문장이에요. ", HANG], ["네."]))
     with connect(client, ticket()) as ws:
         start(ws)
@@ -355,8 +385,7 @@ def test_barge_in_keeps_only_sentences_already_played(client: TestClient) -> Non
         assert ws.receive_bytes() == LONG_PCM
         # 짧은 문장은 재생이 끝났고, 2초 분량인 긴 문장은 아직 재생 중이다
         time.sleep(0.05)
-        ws.send_bytes(b"partial:wait")
-        ws.send_bytes(b"partial:wait")
+        ws.send_json({"type": "interrupt"})
         assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
         ws.receive_bytes()
@@ -510,11 +539,17 @@ def test_call_rule_tells_model_not_to_repeat_ai_disclosure() -> None:
     assert "실제 그 사람이라고 단정" in service.CALL_RULE
 
 
-def test_persona_rule_asks_for_warm_tone_not_stiff_report_style() -> None:
-    """실기기 QA의 "너무 딱딱하다" 피드백으로 다정한 말버릇·보고체 금지를 명시했다."""
+def test_call_rule_answers_ambiguous_questions_without_asking_back() -> None:
+    """질문이 모호해도 되묻지 말고 바로 도움이 되는 답을 먼저 준다."""
+    assert "되묻지 않는다" in service.CALL_RULE
+
+
+def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
+    """실기기 QA 피드백으로 반말·다정한 말버릇·보고체 금지를 명시했다."""
     for label in ("mom", "dad"):
         assert "다정" in service.PERSONA_RULE[label]
         assert "보고체" in service.PERSONA_RULE[label]
+        assert "반말" in service.PERSONA_RULE[label]
 
 
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
