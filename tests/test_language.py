@@ -9,7 +9,7 @@ import pytest
 from app.briefings.schemas import BriefingRequest
 from app.briefings.service import BriefingDraft, build_briefing
 from app.chat.schemas import ChatDone, ChatRequest, ParentProfile
-from app.chat.service import ParentQuestion, Quotes, TaskList, blocked, chat
+from app.chat.service import AskTaskList, ProfileAskTaskList, Quotes, blocked, chat
 from app.errors import ProblemError
 from app.fridge.schemas import FridgeDraft, IngredientDraft, RecipeDraft, RecipeRequest
 from app.fridge.service import find_food_safety_claims, recognize_ingredients, recommend_dishes
@@ -31,8 +31,8 @@ class Recorder:
     def __init__(self) -> None:
         self.systems: list[str] = []
 
-    def returns(self, value: Any) -> Callable[[str, Any], Any]:
-        def call(system: str, _: Any) -> Any:
+    def returns(self, value: Any) -> Callable[..., Any]:
+        def call(system: str, *_: Any) -> Any:
             self.systems.append(system)
             return value
 
@@ -50,8 +50,7 @@ def _systems(name: str, **language: str) -> list[str]:
                 chat_req,
                 lambda q: [],
                 r.returns(["ok"]),
-                r.returns(TaskList(tasks=[])),
-                rewrite=r.returns(ParentQuestion(question="ok")),
+                r.returns(AskTaskList(tasks=[], parent_question="ok")),
             )
         )
     elif name == "guide":
@@ -138,8 +137,7 @@ def test_ask_parent_reason_per_language(language: str, expected: str) -> None:
         req,
         lambda q: [],
         r.returns(["ok"]),
-        r.returns(None),
-        rewrite=r.returns(ParentQuestion(question="ok")),
+        r.returns(ProfileAskTaskList(tasks=[], profile_item_ids=[], parent_question="ok")),
     )
     assert isinstance(done, ChatDone) and done.ask_parent
     assert done.ask_parent.reason == expected
