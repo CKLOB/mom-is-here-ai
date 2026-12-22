@@ -31,7 +31,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if "database_url" in settings.model_fields_set:
         with psycopg.connect(settings.database_url.get_secret_value()) as conn:
             ensure_schema(conn)
-    yield
+    async with ai_hub.shared_clients():
+        yield
 
 
 app = FastAPI(title="mom-is-here-ai", version="0.1.0", lifespan=lifespan)
