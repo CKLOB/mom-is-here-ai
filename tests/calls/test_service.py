@@ -203,6 +203,70 @@ def test_listening_verdict(language: Language, text: str, expected: str) -> None
     assert listening_verdict(text, language) == expected
 
 
+def test_drain_reads_source_ahead_of_the_consumer() -> None:
+    """source를 소비 속도와 무관하게 먼저 읽어 둔다.
+
+    문장마다 TTS를 기다리는 동안에도 LLM 쪽 동시성 슬롯을 오래 붙잡지 않기 위해서다.
+    """
+    produced: list[int] = []
+
+    async def source() -> AsyncIterator[str]:
+        for i in range(3):
+            produced.append(i)
+            yield str(i)
+
+    async def run() -> list[str]:
+        drained = service._drain(source())
+        first = await drained.__anext__()
+        await asyncio.sleep(0.05)  # 별도 태스크가 먼저 읽을 시간을 준다
+        assert produced == [0, 1, 2]  # 소비자는 아직 첫 조각만 받았지만 source는 이미 끝까지 읽혔다
+        rest = [await drained.__anext__(), await drained.__anext__()]
+        with pytest.raises(StopAsyncIteration):
+            await drained.__anext__()
+        return [first, *rest]
+
+    assert asyncio.run(run()) == ["0", "1", "2"]
+
+
+def test_drain_propagates_source_error_after_earlier_chunks() -> None:
+    async def source() -> AsyncIterator[str]:
+        yield "ok"
+        raise ValueError("boom")
+
+    async def run() -> str:
+        drained = service._drain(source())
+        first = await drained.__anext__()
+        with pytest.raises(ValueError, match="boom"):
+            await drained.__anext__()
+        return first
+
+    assert asyncio.run(run()) == "ok"
+
+
+def test_drain_cancels_cleanly_when_consumer_stops_early() -> None:
+    """소비자가 끝까지 읽지 않고 멈춰도(끼어들기 등) 백그라운드 읽기 태스크가 깔끔히 정리된다."""
+    cancelled = False
+
+    async def source() -> AsyncIterator[str]:
+        nonlocal cancelled
+        try:
+            yield "0"
+            await asyncio.sleep(10)
+            yield "1"
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    async def run() -> None:
+        drained = service._drain(source())
+        assert await drained.__anext__() == "0"
+        await drained.aclose()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert cancelled
+
+
 class FakeSocket:
     async def send_bytes(self, data: bytes) -> None: ...
 

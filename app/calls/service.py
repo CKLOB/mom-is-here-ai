@@ -14,7 +14,7 @@ import re
 import time
 import unicodedata
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -504,6 +504,42 @@ class _Silent(Exception):
     """오래 응답이 없어 통화를 끝낸다."""
 
 
+async def _drain(source: AsyncIterator[str]) -> AsyncGenerator[str]:
+    """source를 TTS 재생 속도와 무관하게 끝까지 먼저 읽어 둔다.
+
+    문장을 하나씩 말하는 동안에도(say()가 매 문장 TTS를 기다린다) LLM 스트림을 쥐고 있으면
+    그만큼 AI Hub 쪽 동시성 슬롯(app/ai_hub.py의 _slot/_aslot)을 오래 붙잡는다. 별도 태스크로
+    먼저 다 읽어 큐에 쌓아 두면 슬롯은 LLM이 실제로 응답을 보내는 동안만 잡는다.
+    """
+    queue: asyncio.Queue[str | None | Exception] = asyncio.Queue()
+
+    async def pull() -> None:
+        try:
+            async for chunk in source:
+                await queue.put(chunk)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - 소비자 쪽(아래 while)에서 다시 던진다
+            await queue.put(e)
+            return
+        await queue.put(None)
+
+    reader = asyncio.create_task(pull())
+    try:
+        while True:
+            item = await queue.get()
+            if item is None:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+    finally:
+        if not reader.done():
+            reader.cancel()
+        with suppress(asyncio.CancelledError):
+            await reader
+
+
 class Call:
     def __init__(
         self,
@@ -895,7 +931,7 @@ class Call:
                 system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
                 chunks = self._check_in(system, messages)
             else:
-                chunks = self._reply(system + self.prompt_tail, messages)
+                chunks = _drain(self._reply(system + self.prompt_tail, messages))
             failures = self.reply_failures
             rest = ""
             blocked = False
