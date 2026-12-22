@@ -377,7 +377,11 @@ def _family_doc(h: FamilyKnowledgeHit) -> str:
 
 
 def _system(
-    req: ChatRequest, hits: list[KnowledgeHit], family: list[FamilyKnowledgeHit] | None = None
+    req: ChatRequest,
+    hits: list[KnowledgeHit],
+    family: list[FamilyKnowledgeHit] | None = None,
+    *,
+    no_hits_rule: bool = True,
 ) -> str:
     custom_persona = req.custom_persona
     profile = None if custom_persona else req.parent_profile
@@ -393,7 +397,7 @@ def _system(
         rules.append(_GROUNDING)
         docs = "\n\n".join(f"[{h.id}] {h.title} ({h.source_name})\n{h.content}" for h in hits)
         tags.append(f"<참고자료>\n{untagged(docs)}\n</참고자료>")
-    elif not family:
+    elif not family and no_hits_rule:
         rules.append(_NO_HITS)
     if family:
         rules.append(_FAMILY)
@@ -631,18 +635,19 @@ class Prompt(NamedTuple):
 
 def prompt(
     req: ChatRequest,
-    retrieve: RetrieveWithFamily,
+    retrieve: RetrieveWithFamily | None,
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
 ) -> Prompt:
     """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다.
 
-    검색이 실패하면 근거 없이 답하게 한다.
+    검색이 실패하면 근거 없이 답하게 한다. retrieve가 None이면 지식이 필요 없는 말(통화 안부)이라
+    검색하지 않고, 지식을 찾지 못했다는 지시도 붙이지 않는다.
     """
     found: Sequence[SearchHit] = []
     searched = True
     try:
-        found = retrieve(req.message)
+        found = retrieve(req.message) if retrieve else []
     except ProblemError:
         logger.warning("지식 검색이 실패해 근거 없이 답한다", exc_info=True)
         searched = False
@@ -652,7 +657,8 @@ def prompt(
     family = [
         h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
     ][:_MAX_FAMILY]
-    return Prompt(_system(req, hits, family), _messages(req), hits, family, searched)
+    system = _system(req, hits, family, no_hits_rule=retrieve is not None)
+    return Prompt(system, _messages(req), hits, family, searched)
 
 
 def chat(

@@ -114,3 +114,9 @@ def test_language_claim_defaults_to_korean_and_rejects_unknown() -> None:
     assert ticket.verify(make_token({"language": "ja"}), SECRET, NOW).language == "ja"
     with pytest.raises(ProblemError):
         ticket.verify(make_token({"language": "fr"}), SECRET, NOW)
+
+
+def test_check_in_claim_defaults_to_false() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).check_in is False
+    assert ticket.verify(make_token({"checkIn": False}), SECRET, NOW).check_in is False
+    assert ticket.verify(make_token({"checkIn": True}), SECRET, NOW).check_in is True

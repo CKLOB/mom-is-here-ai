@@ -17,7 +17,11 @@ class CallContext(CamelModel):
     """
 
     history: list[ChatTurn] = Field(
-        default=[], max_length=20, description="최근 대화. 오래된 것부터. server가 고른다"
+        default=[],
+        max_length=20,
+        description=(
+            "지난 채팅. 오래된 것부터. server가 고른다. 참고로만 쓰고 다시 답하거나 요약하지 않는다"
+        ),
     )
     style: StyleId = Field(description="안내 스타일 (AI-02)")
     parent_profile: ParentProfile | None = Field(

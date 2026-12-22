@@ -1404,7 +1404,7 @@
         "properties": {
           "history": {
             "default": [],
-            "description": "최근 대화. 오래된 것부터. server가 고른다",
+            "description": "지난 채팅. 오래된 것부터. server가 고른다. 참고로만 쓰고 다시 답하거나 요약하지 않는다",
             "items": {
               "$ref": "#/components/schemas/ChatTurn"
             },
@@ -1616,6 +1616,12 @@
             "default": null,
             "description": "통화 페르소나. 기본 음성과 말투를 정한다. 없으면 기본 합성 음성",
             "title": "Persona"
+          },
+          "checkIn": {
+            "default": false,
+            "description": "안부 전화로 시작한 통화. true면 시작 안내 뒤 AI가 먼저 안부를 묻는다",
+            "title": "Checkin",
+            "type": "boolean"
           }
         },
         "required": [
