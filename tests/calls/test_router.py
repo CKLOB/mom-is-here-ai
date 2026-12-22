@@ -1024,6 +1024,93 @@ def test_echo_after_interrupt_is_dropped(client: TestClient) -> None:
     assert questions(fakes) == ["q1", "q2"]
 
 
+def test_backchannel_while_ai_speaks_is_dropped_not_queued(client: TestClient) -> None:
+    """AI가 말하는 중의 "응", "어 그래" 같은 맞장구는 버리고 큐에 쌓지 않는다.
+
+    is_echo()는 짧은 전사를 처음부터 통과시키므로 listening_verdict()가 따로 가려낸다.
+    """
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["OK."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{ANSWERS['ko']}>".encode()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:응".encode())
+        ws.send_bytes("final:어 그래".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        end(ws)
+    assert fakes.cancelled == 0
+    assert questions(fakes) == ["q1"]  # 맞장구는 새 질문으로 들어가지 않았다
+
+
+def test_stop_word_while_ai_speaks_interrupts_immediately(client: TestClient) -> None:
+    """ "엄마 잠깐만"처럼 멈춰 달라는 말은 끼어들기로 본다."""
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:엄마 잠깐만".encode())
+        assert ws.receive_json() == {"type": "interrupt"}
+        end(ws)
+    assert fakes.cancelled == 1
+
+
+def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> None:
+    """ "살려줘"처럼 짧아도 맞장구·끊기 말·에코가 아니면 큐에 쌓아 이어서 답한다."""
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:살려줘".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        end(ws)
+    assert questions(fakes) == ["q1", "살려줘"]
+
+
+def test_silence_prompts_twice_then_ends_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_END['ko']}>".encode()
+        summary = json.loads(ws.receive()["text"])
+        assert summary["type"] == "summary"
+        assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+
+
+def test_silence_does_not_end_call_after_crisis_signal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    fakes = use(Fakes(["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:나 자살하고 싶어".encode())
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
+        ws.send_json({"type": "end"})
+        end(ws)
+    assert fakes.frames  # 통화가 자동으로 끝나지 않고 계속 듣고 있었다
+
+
 def test_repeating_ai_words_after_echo_window_is_answered(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

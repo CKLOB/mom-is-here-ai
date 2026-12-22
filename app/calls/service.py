@@ -161,6 +161,29 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
+# 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
+_CRISIS: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
+    "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
+    "ja": re.compile(r"死にたい|自殺|自傷"),
+}
+# 오래 조용할 때 안내. "최대 두 번"까지만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
+SILENCE_PROMPT: dict[Language, str] = {
+    "ko": "여보세요? 듣고 있어?",
+    "en": "Hello? Are you still there?",
+    "ja": "もしもし？聞いてる？",
+}
+SILENCE_END: dict[Language, str] = {
+    "ko": "바쁜가 보네. 나중에 또 통화하자.",
+    "en": "Sounds like you're busy. Let's talk again later.",
+    "ja": "忙しいみたいだね。また電話するね。",
+}
+# 위기 신호 뒤 침묵이 길어져도 끊지 않고 이 안내만 하고 계속 듣는다
+CRISIS_WAIT: dict[Language, str] = {
+    "ko": "괜찮아, 천천히 말해도 돼.",
+    "en": "It's okay, take your time.",
+    "ja": "大丈夫、ゆっくりでいいよ。",
+}
 # 통화 시작에 실제로 한 인사말을 시스템 프롬프트에 남긴다. 그러지 않으면 "뭐 해?"라고 전화를
 # 받아 놓고 바로 다음 답에서 그 말을 한 적 없는 것처럼 군다(#110)
 _GREETING_NOTE: dict[Language, str] = {
@@ -225,6 +248,17 @@ _ECHO_LETTERS_PER_ERROR = 10
 # 더 긴 전사는 그대로 들어 있을 때만 에코로 본다
 _ECHO_MAX_LETTERS = 300
 _ECHO_MAX_SPOKEN = 1000
+# 오래 조용할 때. "최대 두 번" 안내 후에도 조용하면 끝낸다
+_SILENCE_PROMPT_SECONDS = 8.0
+_SILENCE_END_SECONDS = 20.0
+_MAX_SILENCE_PROMPTS = 2
+# 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등)
+_SILENCE_GRACE_SECONDS = 60.0
+_WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"(?:하고|되면|끝나면|마치면)\s*(?:말해|알려|불러)"),
+    "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
+    "ja": re.compile(r"(?:終わったら|できたら).{0,4}(?:言って|教えて|呼んで)"),
+}
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -381,6 +415,39 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
     return any(s[end - 2 : end] == h[-2:] for end in ends)
 
 
+# AI가 말하는 중에 들어온 짧은 맞장구·끊기 말. is_echo()는 AI 자신의 말이 그대로 돌아오는
+# 경우만 잡고 _ECHO_MIN_LETTERS보다 짧은 전사는 처음부터 통과시키므로("응", "잠깐만" 같은
+# 말은 AI 말과 안 겹쳐도 에코가 아니다), 그런 말까지 그대로 큐에 쌓여 엉뚱하게 "이어서"
+# 답하게 되는 문제가 따로 있었다(#110). 짧은 위기 표현("살려줘")은 여기 안 걸려 그대로 받는다
+_BACKCHANNEL: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"(?:응|어|음|아|네|예|오|그래|그렇구나|그렇지|맞아|아하|흠)+"),
+    "en": re.compile(r"(?:uh+|um+|mm+h?|ok(?:ay)?|yeah|yep|right|isee)+"),
+    "ja": re.compile(r"(?:うん|ええ|はい|そう|そっか|なるほど|へえ)+"),
+}
+_STOP_WORD: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"(?:엄마|아빠)?(?:잠깐만?|잠시만|그만|스톱|멈춰봐?)"),
+    "en": re.compile(r"(?:wait|holdon|hangon|stop)"),
+    "ja": re.compile(r"(?:ちょっと待って|待って|ストップ|やめて)"),
+}
+
+
+def listening_verdict(text: str, language: Language) -> Literal["drop", "stop", "accept"]:
+    """AI가 말하는 중에 들어온 확정 전사를 거른다.
+
+    맞장구는 버리고("drop"), 멈춰 달라는 말은 끼어들기로 보고("stop"), 그 밖은 큐에 쌓을
+    질문으로 받아들인다("accept"). AI가 말하는 중이 아닐 때는 호출하지 않는다 - 그때는
+    뭐든 바로 받아들인다(AI의 질문에 "응"이라고 답했을 수 있다).
+    """
+    normalized = _letters(text)
+    if not normalized:
+        return "drop"
+    if _STOP_WORD[language].fullmatch(normalized):
+        return "stop"
+    if _BACKCHANNEL[language].fullmatch(normalized):
+        return "drop"
+    return "accept"
+
+
 def _past_chat(turns: Sequence[ChatTurn]) -> str:
     """시스템 프롬프트 끝에 붙일 지난 채팅 참고 블록. 없으면 빈 문자열이다."""
     if not turns:
@@ -433,6 +500,10 @@ class _TimeUp(Exception):
     """최대 통화 시간에 닿았다."""
 
 
+class _Silent(Exception):
+    """오래 응답이 없어 통화를 끝낸다."""
+
+
 class Call:
     def __init__(
         self,
@@ -481,6 +552,12 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
+        # 침묵 감지 기준 시각. 사용자가 말하거나 AI가 말을 마치면 뒤로 민다
+        self._last_activity = time.perf_counter()
+        # 자해·자살 위험 신호가 있었는지. 있으면 침묵으로 자동 종료하지 않는다. 저장하지 않는다
+        self._crisis = False
+        # 다음 침묵 판단 한 번만 _SILENCE_GRACE_SECONDS로 늘릴지
+        self._silence_grace = False
 
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
@@ -497,12 +574,19 @@ class Call:
                 group.create_task(self._listen())
                 group.create_task(self._read())
                 group.create_task(self._time_limit())
+                group.create_task(self._silence_watch())
         except* _Ended:
             pass
         except* _TimeUp:
             # 제공자 비용 상한: 고정 문장으로 알린 뒤 end와 같이 요약하고 닫는다
             logger.info("최대 통화 시간에 닿아 통화를 끝낸다 sid=%s", self.ticket.sid)
             async for pcm in self.deps.speak(CLOSING[self.language], self.voice_id, self.language):
+                await self.ws.send_bytes(pcm)
+        except* _Silent:
+            logger.info("오랜 침묵으로 통화를 끝낸다 sid=%s", self.ticket.sid)
+            async for pcm in self.deps.speak(
+                SILENCE_END[self.language], self.voice_id, self.language
+            ):
                 await self.ws.send_bytes(pcm)
         # end: 재생되지 못한 문장을 빼고 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
         now = time.perf_counter()
@@ -514,6 +598,43 @@ class Call:
     async def _time_limit(self) -> None:
         await asyncio.sleep(self.max_seconds)
         raise _TimeUp
+
+    def _idle_seconds(self) -> float:
+        return time.perf_counter() - max(self._last_activity, self.playing_until)
+
+    async def _silence_watch(self) -> None:
+        """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다.
+
+        위기 신호(self._crisis)가 있었으면 끊지 않고 안내만 하고 계속 듣는다.
+        """
+        prompts = 0
+        while True:
+            await asyncio.sleep(0.5)
+            if self.muted or self._speaking():
+                continue
+            idle = self._idle_seconds()
+            if prompts < _MAX_SILENCE_PROMPTS:
+                threshold = (
+                    _SILENCE_GRACE_SECONDS if self._silence_grace else _SILENCE_PROMPT_SECONDS
+                )
+                if idle < threshold:
+                    continue
+                self._silence_grace = False
+                prompts += 1
+                self._last_activity = time.perf_counter()
+                async for pcm in self.deps.speak(
+                    SILENCE_PROMPT[self.language], self.voice_id, self.language
+                ):
+                    await self._play(pcm)
+            elif idle >= _SILENCE_END_SECONDS:
+                if self._crisis:
+                    self._last_activity = time.perf_counter()
+                    async for pcm in self.deps.speak(
+                        CRISIS_WAIT[self.language], self.voice_id, self.language
+                    ):
+                        await self._play(pcm)
+                    continue
+                raise _Silent
 
     async def _summary(self, turns: list[ChatTurn]) -> CallSummaryMessage:
         """요약과 작업 후보. 작업 등록은 앱이 사용자 확인 뒤 server에 한다."""
@@ -616,8 +737,9 @@ class Call:
     async def _listen(self) -> None:
         """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
         자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
-        중이 아니면 바로 답하고, 말하는 중이면 끊지 않고 모아 뒀다가 재생이 끝나면 이어서
-        답한다(_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
+        중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
+        (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
+        (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
         """
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
@@ -626,13 +748,22 @@ class Call:
             text = heard.text.strip()
             if not text:
                 continue
+            if _CRISIS[self.language].search(text):
+                self._crisis = True
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
             if self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 continue
             if self._speaking():
+                verdict = listening_verdict(text, self.language)
+                if verdict == "drop":
+                    continue
+                if verdict == "stop":
+                    await self._interrupt()
+                    continue
                 self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
                 continue
+            self._last_activity = time.perf_counter()
             self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
@@ -735,6 +866,8 @@ class Call:
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
                 self.said.append((sentence, self.playing_until))
+                if _WAIT_FOR_TASK[self.language].search(sentence):
+                    self._silence_grace = True
                 return ok
 
             system, messages, *_ = await asyncio.to_thread(

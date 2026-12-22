@@ -16,6 +16,7 @@ from app.calls.service import (
     CallDeps,
     intro,
     is_echo,
+    listening_verdict,
     split_sentences,
 )
 from app.calls.ticket import CallTicket
@@ -170,6 +171,36 @@ def test_echo_check_stays_fast_on_repetitive_speech() -> None:
     assert not is_echo("하" * 150 + "호" * 149, "하" * 5000, "ko")
     assert not is_echo("하" * 2000 + "호", "하" * 5000, "ko")
     assert time.perf_counter() - began < 1
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "expected"),
+    [
+        # is_echo()는 _ECHO_MIN_LETTERS보다 짧은 전사를 처음부터 통과시키므로, 그런 맞장구·끊기
+        # 말은 listening_verdict()가 따로 가려낸다
+        ("ko", "응", "drop"),
+        ("ko", "어 그래", "drop"),
+        ("ko", "그렇구나 맞아", "drop"),
+        ("ko", "엄마 잠깐만", "stop"),
+        ("ko", "잠깐", "stop"),
+        ("ko", "그만", "stop"),
+        # 짧아도 맞장구·끊기 말이 아니면 버리지 않는다 - "살려줘"를 놓치면 안 된다
+        ("ko", "살려줘", "accept"),
+        ("ko", "아파", "accept"),
+        ("ko", "", "drop"),
+        ("ko", "   ", "drop"),
+        ("en", "um", "drop"),
+        ("en", "yeah", "drop"),
+        ("en", "wait", "stop"),
+        ("en", "hold on", "stop"),
+        ("en", "help", "accept"),
+        ("ja", "うん", "drop"),
+        ("ja", "ちょっと待って", "stop"),
+        ("ja", "たすけて", "accept"),
+    ],
+)
+def test_listening_verdict(language: Language, text: str, expected: str) -> None:
+    assert listening_verdict(text, language) == expected
 
 
 class FakeSocket:
