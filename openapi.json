@@ -757,6 +757,16 @@
                     "type": "string",
                     "format": "binary",
                     "description": "냉장고 사진 (JPEG·PNG·GIF·WebP, 5MB 이하). 분석 뒤 버리고 저장하지 않는다"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "ko",
+                      "en",
+                      "ja"
+                    ],
+                    "description": "듣고 말하고 답할 언어. 없으면 한국어",
+                    "default": "ko"
                   }
                 },
                 "type": "object",
@@ -895,6 +905,16 @@
                     "type": "string",
                     "format": "binary",
                     "description": "음성 질문 파일. audio/* 형식, 10MB 이하입니다. 변환 뒤 버리고 저장하지 않습니다"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "ko",
+                      "en",
+                      "ja"
+                    ],
+                    "description": "듣고 말하고 답할 언어. 없으면 한국어",
+                    "default": "ko"
                   }
                 },
                 "type": "object",
@@ -1235,6 +1255,17 @@
       },
       "BriefingRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "date": {
             "type": "string",
             "format": "date",
@@ -1512,6 +1543,17 @@
       "CallTicket": {
         "description": "티켓 클레임. 모르는 클레임(iat 등)은 무시한다.",
         "properties": {
+          "language": {
+            "default": "ko",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
           "sub": {
             "description": "사용자 ID (내부 가명 ID)",
             "maxLength": 100,
@@ -1658,6 +1700,17 @@
       },
       "ChatRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "message": {
             "type": "string",
             "maxLength": 2000,
@@ -2143,6 +2196,17 @@
       },
       "GuideRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "question": {
             "type": "string",
             "maxLength": 500,
@@ -2587,6 +2651,17 @@
       },
       "NagRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "situation": {
             "$ref": "#/components/schemas/NagSituation"
           },
@@ -2625,7 +2700,7 @@
           "text": {
             "type": "string",
             "title": "Text",
-            "description": "알림에 바로 쓸 한국어 문구"
+            "description": "알림에 바로 쓸 요청 언어 문구"
           }
         },
         "type": "object",
@@ -3052,6 +3127,17 @@
       },
       "RecipeRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "ingredients": {
             "items": {
               "$ref": "#/components/schemas/Amount"
@@ -3195,6 +3281,17 @@
       },
       "SpeechRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "text": {
             "type": "string",
             "maxLength": 5000,
@@ -3366,6 +3463,17 @@
       },
       "TipReviewRequest": {
         "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
           "title": {
             "type": "string",
             "maxLength": 100,

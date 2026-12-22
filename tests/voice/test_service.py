@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.errors import ProblemError
+from app.language import Language
 from app.voice.service import (
     MAX_AUDIO_BYTES,
     Heard,
@@ -19,6 +20,7 @@ from app.voice.service import (
     stream_speech,
     synthesize,
     transcribe,
+    transcribe_stream,
 )
 
 SETTINGS = Settings(service_token=SecretStr("t"), elevenlabs_api_key=SecretStr("xi"))
@@ -40,7 +42,7 @@ def _client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.Client:
 
 
 def test_parse_audio_form_returns_content_type_and_bytes() -> None:
-    assert parse_audio_form(FORM_TYPE, _form(b"abc")) == ("audio/mp4", b"abc")
+    assert parse_audio_form(FORM_TYPE, _form(b"abc")) == ("audio/mp4", b"abc", "ko")
 
 
 @pytest.mark.parametrize(
@@ -397,3 +399,50 @@ def test_clone_revocation_lifecycle_blocks_synthesis_and_streaming() -> None:
     with pytest.raises(ProblemError) as e:
         asyncio.run(stream_after_delete())
     assert (e.value.status, e.value.code) == (404, "VOICE_NOT_FOUND")
+
+
+@pytest.mark.parametrize("language", ["en", "ja"])
+def test_language_code_follows_request_language(language: Language) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"text": "ok"})
+
+    async def stream() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            async for _ in stream_speech(http, SETTINGS, "hi", None, language):
+                pass
+
+    with _client(handler) as client:
+        transcribe(client, SETTINGS, b"abc", "audio/mp4", language)
+        synthesize(client, SETTINGS, "hi", None, language)
+    asyncio.run(stream())
+
+    assert f'name="language_code"\r\n\r\n{language}'.encode() in seen[0].content
+    assert json.loads(seen[1].content)["language_code"] == language
+    assert json.loads(seen[2].content)["language_code"] == language
+
+
+@pytest.mark.parametrize(("args", "expected"), [((), "ko"), (("en",), "en"), (("ja",), "ja")])
+def test_realtime_stt_language_code(
+    monkeypatch: pytest.MonkeyPatch, args: tuple[Language, ...], expected: str
+) -> None:
+    urls: list[str] = []
+
+    def connect(url: str, **_: Any) -> Any:
+        urls.append(url)
+        raise OSError("연결하지 않는다")
+
+    monkeypatch.setattr("app.voice.service.websockets.connect", connect)
+
+    async def frames() -> AsyncIterator[bytes]:
+        yield b""
+
+    async def run() -> None:
+        async for _ in transcribe_stream(SETTINGS, frames(), *args):
+            pass
+
+    with pytest.raises(ProblemError):
+        asyncio.run(run())
+    assert f"language_code={expected}&" in urls[0]

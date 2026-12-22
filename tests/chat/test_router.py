@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from app import llm
 from app.chat.router import get_family_retriever
-from app.chat.service import ParentQuestion, ProfileTaskList, TaskList
+from app.chat.service import AskTaskList, ProfileAskTaskList, TaskList
 from app.config import Settings, get_settings
 from app.errors import ProblemError
 from app.knowledge.schemas import KnowledgeHit
@@ -135,18 +135,21 @@ def test_failure_mid_stream_is_problem_error_event_then_close(
     assert "done" not in [n for n, _ in got]
 
 
-def test_retrieval_outage_is_error_event(
+def test_retrieval_outage_still_answers_without_sources(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def down(query: str, family_id: str | None) -> list[KnowledgeHit]:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 
     app.dependency_overrides[get_family_retriever] = lambda: down
+    monkeypatch.setattr(llm, "stream", fake_stream("말려요."))
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: None)
 
     res = client.post("/v1/chat", json=BODY, headers=AUTH)
 
-    [(name, problem)] = events(res.text)
-    assert (name, problem["code"], problem["retryable"]) == ("error", "UPSTREAM_UNAVAILABLE", True)
+    [delta, (name, done)] = events(res.text)
+    assert delta == ("delta", {"text": "말려요."})
+    assert name == "done" and done["sources"] == []
 
 
 def test_requires_service_token(client: TestClient) -> None:
@@ -182,16 +185,16 @@ def test_parent_profile_items_used_in_answer_come_back_as_sources(
     monkeypatch.setattr(llm, "stream", fake_stream('엄마 프로필에 따르면 "수건은 삶아라"예요.'))
     seen_json: dict[str, Any] = {}
 
-    def fake_json(settings: Settings, **kwargs: Any) -> ProfileTaskList:
+    def fake_json(settings: Settings, **kwargs: Any) -> ProfileAskTaskList:
         seen_json.update(kwargs)
-        return ProfileTaskList.model_validate({"tasks": [], "profileItemIds": ["p1"]})
+        return ProfileAskTaskList.model_validate({"tasks": [], "profileItemIds": ["p1"]})
 
     monkeypatch.setattr(llm, "complete_json", fake_json)
 
     res = client.post("/v1/chat", json=BODY | {"parentProfile": PROFILE}, headers=AUTH)
 
     name, done = events(res.text)[-1]
-    assert name == "done" and seen_json["output"] is ProfileTaskList
+    assert name == "done" and seen_json["output"] is ProfileAskTaskList
     assert done["sources"][-1] == {
         "origin": "parentProfile",
         "id": "p1",
@@ -229,16 +232,14 @@ def test_family_id_reaches_retrieval_and_done_carries_ask_parent(
 
     def fake_json(settings: Settings, **kwargs: Any) -> Any:
         outputs.append(kwargs["output"])
-        if kwargs["output"] is ParentQuestion:
-            return ParentQuestion(question="엄마, 수건 냄새 어떻게 빼요?")
-        return TaskList(tasks=[])
+        return AskTaskList(tasks=[], parent_question="엄마, 수건 냄새 어떻게 빼요?")
 
     monkeypatch.setattr(llm, "complete_json", fake_json)
 
     res = client.post("/v1/chat", json=BODY | {"familyId": "fam-a"}, headers=AUTH)
 
     name, done = events(res.text)[-1]
-    assert seen == ["fam-a"] and tuple(outputs) == (TaskList, ParentQuestion)
+    assert seen == ["fam-a"] and outputs == [AskTaskList]
     assert name == "done"
     assert done["askParent"]["question"] == "엄마, 수건 냄새 어떻게 빼요?"
     assert "가족 지식" in done["askParent"]["reason"]

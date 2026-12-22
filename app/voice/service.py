@@ -19,6 +19,7 @@ import websockets
 
 from app.config import Settings
 from app.errors import ProblemError
+from app.language import Language
 from app.upload import parse_file_field
 
 # ponytail: 짧은 음성 질문용 상한. 1분 m4a는 1MB 안팎이다
@@ -47,16 +48,16 @@ def _invalid(status: int, detail: str) -> ProblemError:
     return ProblemError(status, "INVALID_INPUT", detail)
 
 
-def parse_audio_form(content_type: str, body: bytes) -> tuple[str, bytes]:
-    """multipart/form-data 본문에서 audio 파일 하나를 꺼내 (content type, 바이트)로 돌려준다."""
-    kind, data = parse_file_field(
+def parse_audio_form(content_type: str, body: bytes) -> tuple[str, bytes, Language]:
+    """multipart/form-data 본문에서 audio 파일을 꺼내 (content type, 바이트, 언어)로 돌려준다."""
+    kind, data, language = parse_file_field(
         content_type, body, field="audio", label="음성", max_bytes=MAX_AUDIO_BYTES
     )
     if not kind.startswith("audio/"):
         raise _invalid(415, "audio/* 형식의 음성 파일만 받습니다.")
     if not data:
         raise _invalid(422, "음성 파일이 비어 있습니다.")
-    return kind, data
+    return kind, data, language
 
 
 @contextmanager
@@ -96,8 +97,14 @@ def _post(http: httpx.Client, settings: Settings, path: str, **kwargs: Any) -> h
     return response
 
 
-def transcribe(http: httpx.Client, settings: Settings, audio: bytes, content_type: str) -> str:
-    """음성 파일 하나를 한국어 텍스트로 바꾼다 (Scribe 배치)."""
+def transcribe(
+    http: httpx.Client,
+    settings: Settings,
+    audio: bytes,
+    content_type: str,
+    language: Language = "ko",
+) -> str:
+    """음성 파일 하나를 language 텍스트로 바꾼다 (Scribe 배치)."""
     try:
         response = _post(
             http,
@@ -105,7 +112,7 @@ def transcribe(http: httpx.Client, settings: Settings, audio: bytes, content_typ
             "/speech-to-text",
             data={
                 "model_id": settings.stt_model,
-                "language_code": "ko",
+                "language_code": language,
                 "tag_audio_events": "false",
             },
             files={"file": ("audio", audio, content_type)},
@@ -118,15 +125,25 @@ def transcribe(http: httpx.Client, settings: Settings, audio: bytes, content_typ
     return str(response.json()["text"])
 
 
-def synthesize(http: httpx.Client, settings: Settings, text: str, voice_id: str | None) -> bytes:
+def synthesize(
+    http: httpx.Client,
+    settings: Settings,
+    text: str,
+    voice_id: str | None,
+    language: Language = "ko",
+) -> bytes:
     """텍스트를 MP3 음성으로 만든다. voice_id가 없으면 기본 합성 음성을 쓴다."""
+    payload = {"text": text, "model_id": settings.tts_model}
+    # ko는 전부터 언어를 지정하지 않았다. 기존 음성이 바뀌지 않게 그대로 둔다
+    if language != "ko":
+        payload["language_code"] = language
     try:
         response = _post(
             http,
             settings,
             f"/text-to-speech/{voice_id or settings.tts_voice_id}",
             params={"output_format": "mp3_44100_128"},
-            json={"text": text, "model_id": settings.tts_model},
+            json=payload,
         )
     except httpx.HTTPStatusError as e:
         # 삭제됐거나 없는 음색이다. server는 이 코드로 기본 음성 전환을 정한다
@@ -179,7 +196,11 @@ def delete_clone(http: httpx.Client, settings: Settings, voice_id: str) -> None:
 
 
 async def stream_speech(
-    http: httpx.AsyncClient, settings: Settings, text: str, voice_id: str | None
+    http: httpx.AsyncClient,
+    settings: Settings,
+    text: str,
+    voice_id: str | None,
+    language: Language = "ko",
 ) -> AsyncIterator[bytes]:
     """텍스트를 PCM 16kHz 음성으로 합성하며 받는 대로 낸다 (스트리밍 TTS, 통화용 Flash 모델).
 
@@ -192,7 +213,7 @@ async def stream_speech(
             f"{_BASE_URL}/text-to-speech/{voice_id or settings.tts_voice_id}/stream",
             headers=_headers(settings),
             params={"output_format": f"pcm_{CALL_SAMPLE_RATE}"},
-            json={"text": text, "model_id": settings.call_tts_model, "language_code": "ko"},
+            json={"text": text, "model_id": settings.call_tts_model, "language_code": language},
         ) as response:
             if response.is_error:
                 await response.aread()
@@ -231,7 +252,7 @@ def heard(message: dict[str, Any]) -> Heard | None:
 
 
 async def transcribe_stream(
-    settings: Settings, audio: AsyncIterator[bytes]
+    settings: Settings, audio: AsyncIterator[bytes], language: Language = "ko"
 ) -> AsyncIterator[Heard]:
     """audio(PCM 16kHz 프레임)를 실시간 STT로 보내고 부분·확정 전사를 받는 대로 낸다.
 
@@ -240,7 +261,7 @@ async def transcribe_stream(
     query = urlencode(
         {
             "model_id": settings.realtime_stt_model,
-            "language_code": "ko",
+            "language_code": language,
             "audio_format": f"pcm_{CALL_SAMPLE_RATE}",
             "commit_strategy": "vad",
         }

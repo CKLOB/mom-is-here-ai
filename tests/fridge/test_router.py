@@ -42,6 +42,15 @@ def test_fridge_sends_photo_to_main_model_and_returns_candidates(
     }
     assert seen["image"] == ("image/png", png)
     assert seen["model"] == "claude-sonnet-5-5"
+    assert "한국어 일반 이름" in seen["system"]
+
+    client.post(
+        "/v1/fridge",
+        files={"image": ("f.png", png, "image/png")},
+        data={"language": "en"},
+        headers=AUTH,
+    )
+    assert "영어 일반 이름" in seen["system"]
 
 
 def test_fridge_rejects_non_image_as_problem_json(client: TestClient) -> None:

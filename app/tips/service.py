@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pydantic import BaseModel, Field
 
 from app.errors import ProblemError
+from app.language import Language, in_language
 from app.prompt import untagged
 from app.tips.pii import find_pii, mask
 from app.tips.schemas import (
@@ -32,6 +33,38 @@ _SAFETY: dict[SafetyTopic, re.Pattern[str]] = {
     "food": re.compile(
         r"식중독|상한|변질|유통기한|소비기한|해동|날것|덜\s?익|(?:실온|상온)\s?보관"
     ),
+}
+# 언어별 최소 목록. 한국어 목록에 더해서 본다
+_SAFETY_BY_LANGUAGE: dict[Language, dict[SafetyTopic, re.Pattern[str]]] = {
+    "en": {
+        "gas": re.compile(
+            r"\b(?:gas|LPG|propane|boiler|carbon monoxide|burner)s?\b", re.IGNORECASE
+        ),
+        "electricity": re.compile(
+            r"\b(?:electric\w*|outlet|power strip|extension cord|short circuit|breaker|wiring"
+            r"|plug)s?\b",
+            re.IGNORECASE,
+        ),
+        "chemicals": re.compile(
+            r"\b(?:bleach|chlorine|ammonia|detergent|cleaner|citric acid|acidic|alkaline)s?\b",
+            re.IGNORECASE,
+        ),
+        "food": re.compile(
+            r"\b(?:food poisoning|spoiled|expired|expiration|use[- ]by|best[- ]before|thaw\w*"
+            r"|defrost\w*|raw|undercooked|room temperature)\b",
+            re.IGNORECASE,
+        ),
+    },
+    "ja": {
+        "gas": re.compile(r"ガス|ボイラー|一酸化炭素|バーナー"),
+        "electricity": re.compile(
+            r"電気|コンセント|電源タップ|延長コード|漏電|感電|ブレーカー|電線|プラグ"
+        ),
+        "chemicals": re.compile(r"漂白剤|塩素|クエン酸|アンモニア|洗剤|洗浄剤|酸性|アルカリ"),
+        "food": re.compile(
+            r"食中毒|傷んだ|腐った|賞味期限|消費期限|解凍|生焼け|半生|生肉|(?:常温|室温)保存"
+        ),
+    },
 }
 _TOPIC_LABEL: dict[SafetyTopic, str] = {
     "gas": "가스",
@@ -66,10 +99,10 @@ class TipJudgement(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
-def _judge(prompt: str, llm: Llm) -> TipJudgement:
+def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
     try:
         for _ in range(_ATTEMPTS):
-            judgement = llm(_TASK, prompt)
+            judgement = llm(in_language(_TASK, language), prompt)
             if judgement and judgement.reason.strip():
                 return judgement
             logger.warning("노하우 검토 출력이 스키마와 맞지 않아 다시 생성한다")
@@ -87,11 +120,16 @@ def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
         for p in found
     ]
     text = f"{req.title}\n{req.body}"
-    topics = [topic for topic, pattern in _SAFETY.items() if pattern.search(text)]
+    extra = _SAFETY_BY_LANGUAGE.get(req.language, {})
+    topics = [
+        topic
+        for topic, pattern in _SAFETY.items()
+        if pattern.search(text) or (topic in extra and extra[topic].search(text))
+    ]
 
     # LLM에는 가린 글만 보낸다
     body = untagged(f"제목: {masked_title}\n본문: {masked_body}")
-    judgement = _judge(f"<노하우>\n{body}\n</노하우>", llm)
+    judgement = _judge(f"<노하우>\n{body}\n</노하우>", llm, req.language)
 
     reasons = []
     if judgement.reliability == "risky":

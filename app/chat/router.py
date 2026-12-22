@@ -71,31 +71,11 @@ def create_chat(
     def stream(system: str, messages: list[MessageParam]) -> Iterator[str]:
         return llm.stream(settings, model=settings.main_model, system=system, messages=messages)
 
-    def extract(system: str, prompt: str) -> service.TaskList | None:
+    def extract(
+        system: str, prompt: str, output: type[service.TaskList]
+    ) -> service.TaskList | None:
         return llm.complete_json(
-            settings,
-            model=settings.light_model,
-            system=system,
-            prompt=prompt,
-            output=service.TaskList,
-        )
-
-    def extract_with_profile(system: str, prompt: str) -> service.ProfileTaskList | None:
-        return llm.complete_json(
-            settings,
-            model=settings.light_model,
-            system=system,
-            prompt=prompt,
-            output=service.ProfileTaskList,
-        )
-
-    def rewrite(system: str, prompt: str) -> service.ParentQuestion | None:
-        return llm.complete_json(
-            settings,
-            model=settings.light_model,
-            system=system,
-            prompt=prompt,
-            output=service.ParentQuestion,
+            settings, model=settings.light_model, system=system, prompt=prompt, output=output
         )
 
     def scoped(query: str) -> list[SearchHit]:
@@ -106,8 +86,6 @@ def create_chat(
         scoped,
         stream,
         extract,
-        extract_with_profile,
-        rewrite,
         knowledge_min_score=settings.knowledge_min_score,
     )
     yield from sse_events(events, ChatDelta, request)

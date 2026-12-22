@@ -20,6 +20,7 @@ from app.briefings.schemas import (
     Weather,
 )
 from app.errors import ProblemError
+from app.language import Language, in_language
 from app.prompt import untagged
 from app.style import find_forbidden_expressions, style_prompt
 
@@ -55,6 +56,67 @@ _KIND_LABEL = {
 }
 _CONDITION_LABEL = {"clear": "맑음", "cloudy": "흐림", "rain": "비", "snow": "눈"}
 
+# 규칙 항목의 제목·근거. 사용자에게 그대로 보인다
+_TEXT: dict[Language, dict[str, str]] = {
+    "ko": {
+        "conflict": "'{a}', '{b}' 시간 조정",
+        "conflict_reason": "{a}({a_time}), {b}({b_time}) 시간이 겹침",
+        "rain": "비 예보",
+        "snow": "눈 예보",
+        "chance": "강수확률 {n}%",
+        "going_out": " · {event} 일정으로 외출",
+        "umbrella": "우산",
+        "cold": "따뜻한 겉옷",
+        "low": "최저기온 {low}",
+        "heat": "물과 더위 대비",
+        "high": "최고기온 {high}",
+        "layer": "얇은 겉옷",
+        "swing": "일교차 {diff} ({low}~{high})",
+        "undated": "예정일 없는 미완료 작업",
+        "late": "예정일에서 {n}일 지남",
+        "today": "오늘 예정",
+        "later": "{n}일 뒤 예정",
+    },
+    "en": {
+        "conflict": "Reschedule '{a}' or '{b}'",
+        "conflict_reason": "{a} ({a_time}) and {b} ({b_time}) overlap",
+        "rain": "Rain in the forecast",
+        "snow": "Snow in the forecast",
+        "chance": "{n}% chance of precipitation",
+        "going_out": " · Going out for {event}",
+        "umbrella": "Umbrella",
+        "cold": "Warm coat",
+        "low": "Low of {low}",
+        "heat": "Water and heat protection",
+        "high": "High of {high}",
+        "layer": "Light jacket",
+        "swing": "Temperature swing of {diff} ({low}~{high})",
+        "undated": "Unfinished task with no due date",
+        "late": "Overdue (days: {n})",
+        "today": "Due today",
+        "later": "Coming up (days left: {n})",
+    },
+    "ja": {
+        "conflict": "「{a}」と「{b}」の時間調整",
+        "conflict_reason": "{a}({a_time})と{b}({b_time})の時間が重複",
+        "rain": "雨の予報",
+        "snow": "雪の予報",
+        "chance": "降水確率{n}%",
+        "going_out": " · {event}の予定で外出",
+        "umbrella": "傘",
+        "cold": "暖かい上着",
+        "low": "最低気温{low}",
+        "heat": "水分と暑さ対策",
+        "high": "最高気温{high}",
+        "layer": "薄手の上着",
+        "swing": "寒暖差{diff} ({low}~{high})",
+        "undated": "予定日のない未完了の作業",
+        "late": "予定日を{n}日過ぎています",
+        "today": "今日の予定",
+        "later": "{n}日後の予定",
+    },
+}
+
 
 class Suggestion(BaseModel):
     kind: Literal["supplies", "outing"]
@@ -82,7 +144,7 @@ def _deg(value: float) -> str:
     return f"{value:g}℃"
 
 
-def _conflicts(events: list[CalendarEvent]) -> list[BriefingItem]:
+def _conflicts(events: list[CalendarEvent], text: dict[str, str]) -> list[BriefingItem]:
     order = sorted(range(len(events)), key=lambda i: events[i].start)
     items = []
     for n, i in enumerate(order):
@@ -96,8 +158,10 @@ def _conflicts(events: list[CalendarEvent]) -> list[BriefingItem]:
                 BriefingItem(
                     id=f"conflict:{i}-{j}",
                     kind="conflict",
-                    title=f"'{a.title}', '{b.title}' 시간 조정",
-                    reason=f"{a.title}({_hm(a)}), {b.title}({_hm(b)}) 시간이 겹침",
+                    title=text["conflict"].format(a=a.title, b=b.title),
+                    reason=text["conflict_reason"].format(
+                        a=a.title, a_time=_hm(a), b=b.title, b_time=_hm(b)
+                    ),
                     priority=1,
                     source="rule",
                 )
@@ -105,23 +169,25 @@ def _conflicts(events: list[CalendarEvent]) -> list[BriefingItem]:
     return items
 
 
-def _weather_items(weather: Weather, events: list[CalendarEvent]) -> list[BriefingItem]:
+def _weather_items(
+    weather: Weather, events: list[CalendarEvent], text: dict[str, str]
+) -> list[BriefingItem]:
     items = []
     chance = weather.precipitation_chance
     if weather.condition in ("rain", "snow") or (chance is not None and chance >= _RAIN_CHANCE):
         facts = []
         if weather.condition in ("rain", "snow"):
-            facts.append(f"{_CONDITION_LABEL[weather.condition]} 예보")
+            facts.append(text[weather.condition])
         if chance is not None:
-            facts.append(f"강수확률 {chance}%")
+            facts.append(text["chance"].format(n=chance))
         reason = ", ".join(facts)
         if events:
-            reason += f" · {events[0].title} 일정으로 외출"
+            reason += text["going_out"].format(event=events[0].title)
         items.append(
             BriefingItem(
                 id="umbrella",
                 kind="supplies",
-                title="우산",
+                title=text["umbrella"],
                 reason=reason,
                 priority=1 if events else 2,
                 source="rule",
@@ -135,8 +201,8 @@ def _weather_items(weather: Weather, events: list[CalendarEvent]) -> list[Briefi
             BriefingItem(
                 id="outing:cold",
                 kind="outing",
-                title="따뜻한 겉옷",
-                reason=f"최저기온 {_deg(low)}",
+                title=text["cold"],
+                reason=text["low"].format(low=_deg(low)),
                 priority=2,
                 source="rule",
             )
@@ -146,8 +212,8 @@ def _weather_items(weather: Weather, events: list[CalendarEvent]) -> list[Briefi
             BriefingItem(
                 id="outing:heat",
                 kind="outing",
-                title="물과 더위 대비",
-                reason=f"최고기온 {_deg(high)}",
+                title=text["heat"],
+                reason=text["high"].format(high=_deg(high)),
                 priority=2,
                 source="rule",
             )
@@ -157,8 +223,8 @@ def _weather_items(weather: Weather, events: list[CalendarEvent]) -> list[Briefi
             BriefingItem(
                 id="outing:layer",
                 kind="outing",
-                title="얇은 겉옷",
-                reason=f"일교차 {_deg(high - low)} ({_deg(low)}~{_deg(high)})",
+                title=text["layer"],
+                reason=text["swing"].format(diff=_deg(high - low), low=_deg(low), high=_deg(high)),
                 priority=3,
                 source="rule",
             )
@@ -166,20 +232,20 @@ def _weather_items(weather: Weather, events: list[CalendarEvent]) -> list[Briefi
     return items
 
 
-def _chore_items(req: BriefingRequest) -> list[BriefingItem]:
+def _chore_items(req: BriefingRequest, text: dict[str, str]) -> list[BriefingItem]:
     best: dict[str, BriefingItem] = {}
     for task in req.tasks:
         name = task.task_type.strip()
         if task.next_due_on is None:
-            priority, reason = 3, "예정일 없는 미완료 작업"
+            priority, reason = 3, text["undated"]
         else:
             late = (req.date - task.next_due_on).days
             if late > 0:
-                priority, reason = 1, f"예정일에서 {late}일 지남"
+                priority, reason = 1, text["late"].format(n=late)
             elif late == 0:
-                priority, reason = 2, "오늘 예정"
+                priority, reason = 2, text["today"]
             else:
-                priority, reason = 3, f"{-late}일 뒤 예정"
+                priority, reason = 3, text["later"].format(n=-late)
         item = BriefingItem(
             id=f"chore:{name}",
             kind="chore",
@@ -197,10 +263,11 @@ def _chore_items(req: BriefingRequest) -> list[BriefingItem]:
 def rule_items(req: BriefingRequest) -> list[BriefingItem]:
     """일정 충돌·날씨·작업 예정일로 정해지는 항목. 캘린더나 날씨가 없으면 그 규칙은 건너뛴다."""
     events = req.events or []
-    items = _conflicts(events)
+    text = _TEXT[req.language]
+    items = _conflicts(events, text)
     if req.weather:
-        items += _weather_items(req.weather, events)
-    return items + _chore_items(req)
+        items += _weather_items(req.weather, events, text)
+    return items + _chore_items(req, text)
 
 
 def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
@@ -229,12 +296,12 @@ def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
     return f"<브리핑자료>\n{body}\n</브리핑자료>"
 
 
-def _usable(draft: BriefingDraft | None) -> BriefingDraft | None:
+def _usable(draft: BriefingDraft | None, language: Language) -> BriefingDraft | None:
     if draft is None:
         logger.warning("브리핑 출력이 스키마와 맞지 않아 다시 생성한다")
         return None
     texts = [draft.summary] + [f"{s.title} {s.reason}" for s in draft.suggestions]
-    if not draft.summary.strip() or find_forbidden_expressions(" ".join(texts)):
+    if not draft.summary.strip() or find_forbidden_expressions(" ".join(texts), language):
         logger.warning("브리핑 문구가 가드에 걸려 다시 생성한다")
         return None
     return draft
@@ -242,11 +309,11 @@ def _usable(draft: BriefingDraft | None) -> BriefingDraft | None:
 
 def build_briefing(req: BriefingRequest, llm: Llm) -> BriefingResponse:
     items = rule_items(req)
-    system = f"{_TASK} {style_prompt(req.style)}"
+    system = in_language(f"{_TASK} {style_prompt(req.style)}", req.language)
     prompt = _prompt(req, items)
 
     for _ in range(_ATTEMPTS):
-        draft = _usable(llm(system, prompt))
+        draft = _usable(llm(system, prompt), req.language)
         if draft:
             break
     else:

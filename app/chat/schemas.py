@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from app.knowledge.sources import Category
+from app.language import LanguageModel
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
 from app.style import StyleId
@@ -58,7 +59,7 @@ class CustomPersona(CamelModel):
         return value
 
 
-class ChatRequest(CamelModel):
+class ChatRequest(LanguageModel):
     message: str = Field(min_length=1, max_length=2000, description="이번 사용자 메시지")
     history: list[ChatTurn] = Field(
         default=[], max_length=20, description="최근 대화. 오래된 것부터. server가 고른다"

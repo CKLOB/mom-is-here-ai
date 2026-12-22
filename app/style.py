@@ -3,6 +3,8 @@
 import re
 from typing import Literal, get_args
 
+from app.language import Language
+
 StyleId = Literal["gentle", "thorough", "cheerful", "practical"]
 STYLE_IDS: tuple[StyleId, ...] = get_args(StyleId)
 
@@ -51,6 +53,20 @@ _FORBIDDEN = re.compile(
     )
 )
 
+# 언어별 최소 목록. 한국어 목록에 더해서 검사한다
+_FORBIDDEN_BY_LANGUAGE: dict[Language, re.Pattern[str]] = {
+    "en": re.compile(
+        r"\b(?:pathetic|stupid|idiot|moron|useless|shame on you"
+        r"|ashamed of yourself|(?:it(?:'|’)s|this is) (?:all )?your (?:own )?fault"
+        r"|what(?:'|’)?s wrong with you|how many times (?:do|did|have) I)\b",
+        re.IGNORECASE,
+    ),
+    "ja": re.compile(
+        r"情けない|バカ(?!ンス)|馬鹿|アホ|役立たず|恥を知|恥ずかしくないの|だらしない"
+        r"|(?:あなた|お前|おまえ)のせい(?!じゃ|では)|何度言(?:えば|わせ|ったら)|しっかりしなさい"
+    ),
+}
+
 
 def style_prompt(style: str) -> str:
     """스타일 ID에 맞는 시스템 프롬프트 조각. 요청마다 호출해 스타일 변경을 바로 반영한다."""
@@ -59,6 +75,9 @@ def style_prompt(style: str) -> str:
     return f"{_PRESETS[style]} {_GUARD}"
 
 
-def find_forbidden_expressions(text: str) -> list[str]:
+def find_forbidden_expressions(text: str, language: Language = "ko") -> list[str]:
     """모델 출력에서 비난·수치심 유발 표현을 찾는다. 빈 목록이면 통과다."""
-    return [m.group() for m in _FORBIDDEN.finditer(text)]
+    patterns = [_FORBIDDEN]
+    if language in _FORBIDDEN_BY_LANGUAGE:
+        patterns.append(_FORBIDDEN_BY_LANGUAGE[language])
+    return [m.group() for p in patterns for m in p.finditer(text)]

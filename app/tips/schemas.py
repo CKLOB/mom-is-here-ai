@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.language import LanguageModel
 from app.schemas import CamelModel
 from app.tips.pii import PiiType
 
@@ -9,7 +10,7 @@ Reliability = Literal["verified", "needs_check", "risky"]
 SafetyTopic = Literal["gas", "electricity", "chemicals", "food"]
 
 
-class TipReviewRequest(CamelModel):
+class TipReviewRequest(LanguageModel):
     title: str = Field(min_length=1, max_length=100, description="노하우 제목")
     body: str = Field(min_length=1, max_length=5000, description="노하우 본문")
 

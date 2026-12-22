@@ -3,6 +3,7 @@ from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from app.language import LanguageModel
 from app.schemas import CamelModel
 from app.style import StyleId
 
@@ -38,7 +39,7 @@ class PendingTask(CamelModel):
     )
 
 
-class BriefingRequest(CamelModel):
+class BriefingRequest(LanguageModel):
     date: dt.date = Field(description="브리핑 날짜")
     events: list[CalendarEvent] | None = Field(
         default=None, max_length=50, description="오늘 일정. null이면 캘린더 미연동"
