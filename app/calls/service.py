@@ -23,7 +23,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
-from app.calls.fragments import has_fragment, remove_fragments
+from app.calls.fragments import has_english_or_code, remove_fragments
 from app.calls.schemas import (
     CallContext,
     CallControl,
@@ -596,13 +596,13 @@ class Call:
             )
 
     def _user_text(self) -> str:
-        """지난 채팅과 이번 통화에서 사용자가 한 말. 여기 나온 영어는 답변에서 지우지 않는다."""
+        """지난 채팅과 이번 통화에서 사용자가 한 말. 여기 나온 영어는 섞인 말로 보지 않는다."""
         turns = [*self.ctx.history, *self.history]
         return " ".join(t.content for t in turns if t.role == "user")
 
     async def _check_in(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         """안부 문장. 말하다 마는 일이 없게 다 받은 뒤 내보낸다. 생성이 실패하거나 늦거나 가드에
-        걸리거나 통화 언어가 아니면 고정 문장으로 바꾼다. 한국어에 영어·코드 조각이 섞이면 같은
+        걸리거나 통화 언어가 아니면 고정 문장으로 바꾼다. 한국어에 영어나 코드 기호가 섞이면 같은
         시간 상한 안에서 한 번만 다시 만든다. 사용자가 물은 말이 아니므로 연속 실패로 세지 않는다.
         """
         text = ""
@@ -611,9 +611,9 @@ class Call:
                 for _ in range(2):
                     text = "".join([c async for c in self.deps.reply(system, messages)])
                     text = chat.strip_markdown(text).strip()
-                    if self.language != "ko" or not has_fragment(text, self._user_text()):
+                    if self.language != "ko" or not has_english_or_code(text, self._user_text()):
                         break
-                    logger.warning("안부에 영어·코드 조각이 섞였다 sid=%s", self.ticket.sid)
+                    logger.warning("안부에 영어나 코드 기호가 섞였다 sid=%s", self.ticket.sid)
                     text = ""
         except (ProblemError, TimeoutError) as e:
             code = e.code if isinstance(e, ProblemError) else "TIMEOUT"

@@ -209,14 +209,16 @@ async def check_in(call: Call) -> str:
     ("replies", "said"),
     [
         ([["저녁=time쯤 ", "됐네. 밥은?"], ["저녁은 먹었어?"]], "저녁은 먹었어?"),
+        ([["저녁meal 시간인데 뭐 해?"], ["저녁은 먹었어?"]], "저녁은 먹었어?"),
+        ([["이맘때 해가 금방 지는데, Body 따뜻하게 해?"], ["응,/connection됐네."]], CHECK_IN["ko"]),
         ([["이제 저녁.getTime야"], ["시간-have 있어?"]], CHECK_IN["ko"]),
         # 다시 만든 문장도 가드를 거친다
         ([["속fully 답답해?"], ["그것도 못 하니?"]], CHECK_IN["ko"]),
-        # 조각이 없으면 다시 만들지 않는다. 두 번째 답변이 없어 부르면 실패한다
-        ([["USB로 충전은 했어?"]], "USB로 충전은 했어?"),
+        # 한국어뿐이면 다시 만들지 않는다. 두 번째 답변이 없어 부르면 실패한다
+        ([["충전은 했어?"]], "충전은 했어?"),
     ],
 )
-def test_check_in_with_fragment_is_made_once_more(
+def test_check_in_with_english_or_code_is_made_once_more(
     replies: list[list[str | float]], said: str
 ) -> None:
     call, _ = make_call(*replies)

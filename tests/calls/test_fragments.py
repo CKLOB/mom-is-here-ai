@@ -1,6 +1,6 @@
 import pytest
 
-from app.calls.fragments import has_fragment, remove_fragments
+from app.calls.fragments import has_english_or_code, remove_fragments
 
 
 @pytest.mark.parametrize(
@@ -24,8 +24,7 @@ from app.calls.fragments import has_fragment, remove_fragments
         ("저녁=time쯤 속fully한 얘기", "저녁쯤 속fully한 얘기"),
     ],
 )
-def test_fragment_is_found_and_removed_only_when_natural(text: str, read: str) -> None:
-    assert has_fragment(text)
+def test_fragment_is_removed_only_when_natural(text: str, read: str) -> None:
     assert remove_fragments(text) == read
 
 
@@ -67,7 +66,6 @@ def test_fragment_is_found_and_removed_only_when_natural(text: str, read: str) -
     ],
 )
 def test_normal_expression_is_kept(text: str) -> None:
-    assert not has_fragment(text)
     assert remove_fragments(text) == text
 
 
@@ -77,6 +75,35 @@ def test_english_word_the_user_said_is_kept() -> None:
         remove_fragments(text.lower(), "Really라는 노래 들었어")
         == "아까 말한-really 그 노래? 속 답답했어."
     )
-    assert not has_fragment("저녁=time쯤 됐네", "time이 무슨 뜻이야?")
+    assert remove_fragments("저녁=time쯤 됐네", "time이 무슨 뜻이야?") == "저녁=time쯤 됐네"
     # 낱말의 일부만 같으면 사용자가 쓴 말이 아니다
-    assert has_fragment("저녁=time쯤 됐네", "sometimes가 무슨 뜻이야?")
+    assert remove_fragments("저녁=time쯤 됐네", "sometimes가 뭐야?") == "저녁쯤 됐네"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 운영 모델에서 나온 안부
+        "저녁meal 시간인데 지금 뭐 하고 있어?",
+        "이맘때 해가 금방 지는데, Body 따뜻하게 하고 있는지 궁금하다.",
+        "응,/connection됐네. 저녁은 드셨어?",
+        "저녁=time쯤 됐네",
+        "이제 저녁.getTime야",
+        "지금 저녁$file무렵인데",
+        "잠깐 숨 고를 시간-have 있어?",
+        "속fully 답답했는데",
+        # 정상 표현도 사용자가 쓴 적 없으면 걸린다
+        "USB로 충전은 했어?",
+        *(f"저녁{symbol} 먹었어?" for symbol in "=${}<>_\\/"),
+    ],
+)
+def test_check_in_rejects_any_unsaid_english_or_code_symbol(text: str) -> None:
+    assert has_english_or_code(text)
+
+
+def test_check_in_accepts_korean_and_english_the_user_said() -> None:
+    assert not has_english_or_code("저녁 7시 30분인데, 밥은 먹었어? 궁금해서~")
+    assert not has_english_or_code("usb는 찾았어?", "USB를 잃어버렸어")
+    assert has_english_or_code("USB랑 LED는 샀어?", "USB를 사야 해")
+    # 코드 기호는 사용자가 썼어도 걸린다
+    assert has_english_or_code("A/S는 맡겼어?", "A/S 맡겨야 해")
