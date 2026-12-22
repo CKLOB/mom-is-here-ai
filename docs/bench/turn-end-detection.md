@@ -8,14 +8,18 @@
 | 이름 | 내용 | 필요한 환경변수 |
 |---|---|---|
 | `rule` | 끝말만 보는 규칙 (기준선) | 없음 |
-| `jev-vercel` | Jev, Vercel AI Gateway 경유 | `AI_GATEWAY_API_KEY` |
-| `jev-cloudflare` | Jev, Cloudflare 경유 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
+| `jev-omni` | Sionic AI의 `sionic-ai/jev-omni`, OpenGateway 경유 | `OPENGATEWAY_API_KEY` |
+| `jev-vercel` | TypeSafe의 Jev, Vercel AI Gateway 경유 | `AI_GATEWAY_API_KEY` |
+| `jev-cloudflare` | TypeSafe의 Jev, Cloudflare 경유 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
 | `llm` | 지금 `MAIN_MODEL`에 YES/NO로 묻기 (기준선) | `LLM_PROVIDER`에 따라 `AI_HUB_API_KEY` 또는 `ANTHROPIC_API_KEY` |
 
-키가 없는 판정기는 `SKIP:` 이유를 출력하고 건너뛴다. Vercel과 Cloudflare 가운데 하나만 있어도 된다.
+키가 없는 판정기는 `SKIP:` 이유를 출력하고 건너뛴다. 먼저 볼 것은 `jev-omni`와 `jev-vercel`이다. Cloudflare는 Vercel 대신 쓸 수 있다.
+
+`jev-omni`와 TypeSafe의 Jev는 이름이 비슷하지만 제공자가 다르다. 같은 모델이라고 보지 않고 따로 잰다. `twigpine.com`의 OpenGateway는 다른 서비스다.
 
 ## 키 발급
 
+- **OpenGateway**: [콘솔](https://opengateway.ai) → API Keys → Create new key. 키는 한 번만 보인다 ([문서](https://opengateway.ai/llms.txt)). 선불 잔액이 필요하다.
 - **Vercel**: 대시보드 → AI Gateway → API Keys → Create API Key ([문서](https://vercel.com/docs/ai-gateway/authentication-and-byok))
 - **Cloudflare**: 대시보드 → Workers AI → Use REST API에서 API 토큰을 만들고 Account ID를 복사한다 ([문서](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)). 토큰에는 `Workers AI Read` 권한이 필요하다. Jev는 외부 모델이라 계정에 크레딧이 있어야 한다 ([문서](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)).
 
@@ -41,6 +45,7 @@ uv run python -m evals.turn_end --judges jev-vercel llm --max-calls 60 --max-sec
 - `--max-seconds`에 닿으면 새 호출을 멈춘다. 이미 보낸 호출은 끝까지 기다리므로 조금 넘을 수 있다. LLM 호출의 제한 시간은 앱 설정(AI Hub 20초)을 따른다.
 - `--timeout`(기본 3초)보다 늦은 답은 모든 판정기에서 타임아웃으로 센다.
 - 5번 연속 실패한 판정기는 중단하고 종료 코드 1로 끝낸다.
+- 단가는 `--price jev-omni=0.126`처럼 덮어쓴다. 단위는 입력 100만 토큰당 USD다.
 - 모델 버전은 `--vercel-model`, `--cloudflare-model`로 바꾼다. 별칭이 가리키는 버전은 바뀔 수 있으므로 문턱값을 정할 때는 버전이 붙은 ID를 쓴다.
 - `out/`은 아직 `.gitignore`에 없다. 결과 파일을 커밋하지 않는다.
 
@@ -61,7 +66,8 @@ uv run python -m evals.turn_end --judges jev-vercel llm --max-calls 60 --max-sec
 - **더 기다림**: 끝났는데 아니라고 한 비율. 지금처럼 1.5초를 기다릴 뿐이라 덜 나쁘다.
 - **새 연결**: 첫 요청과 실패 바로 다음 요청의 시간. p50·p90·p95에서 뺀다.
 - **실패·타임아웃**: 정확도에서 빼고 따로 센다. 정확도만 보지 말고 함께 본다.
-- **문턱값별**: 문턱값을 올리면 말 끊김이 줄고 더 기다림이 는다. 확률을 주는 Jev만 나온다.
+- **문턱값별**: 문턱값을 올리면 말 끊김이 줄고 더 기다림이 는다. 확률을 주는 `jev-omni`와 Jev만 나온다.
+- **판정 1만 번당 비용**: 응답 `usage`의 평균 입력 토큰에 단가를 곱한 값이다. `usage`가 없으면 글자 수로 어림하고 `(추정)`을 붙인다. `llm`은 앱의 호출 함수가 `usage`를 주지 않고 단가도 확인하지 못해 `-`로 나온다.
 - **절약(추정)**: 침묵 T초 뒤 판정하고, 끝났다고 하면 바로 답하고, 아니면 1.5초까지 기다린다고 가정한 값이다. 끝난 말 하나당 `1500 - T - 응답 시간`을 평균한다(0보다 작으면 0). 중간 전사가 늦게 오는 시간과 판정 뒤 사용자가 말을 잇는 경우는 들어 있지 않다. 실제 통화에서 다시 재야 한다.
 
 ## 통과 기준 (제안)
@@ -81,18 +87,28 @@ uv run python -m evals.turn_end --judges jev-vercel llm --max-calls 60 --max-sec
 
 ## API 출처 (2026-12-22 확인)
 
-| 항목 | Vercel AI Gateway | Cloudflare |
-|---|---|---|
-| 주소 | `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone` | `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run` |
-| 인증 | `Authorization: Bearer <키>` | `Authorization: Bearer <토큰>` |
-| 모델 ID | `typesafe-ai/jev` | `typesafe/jev` |
-| 본문 | `model`, `state`, `questions` | `model`, `input.state`, `input.questions` |
-| 문서 | [TypeSafe API](https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe) | [Jev 모델](https://developers.cloudflare.com/ai/models/typesafe/jev/) |
+| 항목 | OpenGateway | Vercel AI Gateway | Cloudflare |
+|---|---|---|---|
+| 주소 | `POST https://apis.opengateway.ai/v1/decisions` | `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone` | `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run` |
+| 모델 ID | `sionic-ai/jev-omni` | `typesafe-ai/jev` | `typesafe/jev` |
+| 본문 | `model`, `state`, `questions` | `model`, `state`, `questions` | `model`, `input.state`, `input.questions` |
+| 단가 (입력 100만 토큰) | $0.0126 (정가 $0.126의 90% 할인) | $0.042 | $0.042 |
+| 문서 | [API](https://opengateway.ai/docs/reference/endpoints/decisions), [모델](https://opengateway.ai/models/sionic-ai/jev-omni) | [API](https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe), [모델](https://vercel.com/ai-gateway/models/typesafe-ai/jev) | [모델](https://developers.cloudflare.com/ai/models/typesafe/jev/) |
 
-질문 종류는 예/아니오 확률을 주는 [`noul`](https://docs.typesafe.ai/primitives/noul)이다. 확률은 `answers.<질문 이름>.noul`에 온다. 버전 목록은 [TypeSafe 모델 문서](https://docs.typesafe.ai/models)에 있다.
+세 곳 모두 `Authorization: Bearer <키>`로 인증하고 출력 토큰은 무료다.
+
+`jev-omni`의 데이터 처리 ([개인정보 처리방침](https://opengateway.ai/legal/privacy-policy) §2.4·§4.1):
+
+- 요청·응답 본문을 저장하지 않는다. 호출 메타데이터는 저장한다.
+- 요청·응답을 모델 학습에 쓰지 않는다.
+- Sionic AI가 한국에서 운영하는 데이터센터에서 처리하고 다른 제공자로 보내지 않는다.
+
+질문 종류는 예/아니오 확률을 주는 [`noul`](https://docs.typesafe.ai/primitives/noul)이고 세 곳이 같다. 확률은 `answers.<질문 이름>.noul`에 온다. Jev 버전 목록은 [TypeSafe 모델 문서](https://docs.typesafe.ai/models)에 있다.
 
 문서로 확인하지 못한 것:
 
 - 한국어·일본어 정확도와 한국에서의 응답 시간. 이 시험으로 잰다.
 - Cloudflare REST 응답을 `result`로 감싸는지. 모델 문서의 예시에는 없고 [Workers AI REST 예시](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)에는 있다. 도구는 둘 다 받는다.
+- `jev-omni`의 버전, 바탕 모델, TypeSafe Jev와의 관계, 할인이 끝나는 날. 문서의 응답 시간 예시(질문 3개에 약 0.4초)는 보장값이 아니다.
+- `MAIN_MODEL`의 단가.
 - `typesafe-ai/jev`와 `typesafe/jev`가 실행 시점에 가리키는 정확한 버전. Cloudflare 문서는 1.13이라고 적는다.
