@@ -20,7 +20,7 @@ from app.calls.service import CallSummary
 from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
 from app.errors import ProblemError
-from app.language import Language
+from app.language import Language, in_language
 from app.main import app
 from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
@@ -1224,3 +1224,59 @@ def test_empty_history_adds_no_past_chat_to_prompt(client: TestClient) -> None:
     system = fakes.prompts[0][0]
     assert system.endswith(f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}")
     assert "지난채팅" not in system
+
+
+@pytest.mark.parametrize(("language", "name"), [("en", "영어"), ("ja", "일본어")])
+@pytest.mark.parametrize("ctx", [CTX, CTX_WITH_HISTORY], ids=["empty", "history"])
+def test_language_rule_is_last_in_check_in_and_reply_prompts(
+    client: TestClient, language: Language, name: str, ctx: str
+) -> None:
+    """한국어 지시와 지난 채팅이 뒤에 길게 붙으면 언어 지시가 묻혀 한국어로 말한다."""
+    fakes = use(Fakes(["OK?"], ["OK."]))
+    with connect(client, ticket(ctx, checkIn=True, language=language)) as ws:
+        ws.send_text(ctx)
+        ws.receive_bytes()
+        ws.receive_json()  # listening
+        assert ws.receive_bytes() == b"<OK?>"
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+
+    assert len(fakes.prompts) == 2
+    for system, _ in fakes.prompts:
+        last = system.rsplit("\n\n", 1)[1]
+        assert last == in_language(service.CALL_LANGUAGE_RULE, language)
+        assert f"{name}로만 말한다" in last and "한국어" not in last
+        assert ("</지난채팅>" in system) == (ctx == CTX_WITH_HISTORY)
+
+
+def test_korean_prompt_has_no_extra_language_rule(client: TestClient) -> None:
+    fakes = use(Fakes(["밥은 먹었어?"], ["그래."]))
+    with connect(client, ticket(CTX_WITH_HISTORY, checkIn=True)) as ws:
+        start(ws, CTX_WITH_HISTORY)
+        # 한국어 통화의 안부는 한글이어도 그대로 읽는다
+        assert ws.receive_bytes() == "<밥은 먹었어?>".encode()
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<그래.>".encode()
+        end(ws)
+    assert all(system.endswith(PAST_CHAT) for system, _ in fakes.prompts)
+
+
+@pytest.mark.parametrize("language", ["en", "ja"])
+def test_korean_check_in_is_replaced_but_reply_may_contain_hangul(
+    client: TestClient, language: Language
+) -> None:
+    fakes = use(Fakes(["OK. ", "그 면접은 어땠어?"], ["Try 김치."]))
+    with connect(client, ticket(checkIn=True, language=language)) as ws:
+        listen(ws)
+        done, rest = service.split_sentences(service.CHECK_IN[language], language)
+        fixed = [*done, rest]
+        for sentence in fixed:
+            assert ws.receive_bytes() == f"<{sentence}>".encode()
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<Try 김치.>".encode()
+        end(ws)
+    assert [t for t, _ in fakes.spoken[1:]] == [*fixed, "Try 김치."]
