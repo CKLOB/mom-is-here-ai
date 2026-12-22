@@ -1,6 +1,7 @@
 import pytest
 
-from app.calls.service import intro, split_sentences
+from app.calls.service import RETRY, intro, split_sentences
+from app.chat.service import blocked
 from app.language import Language
 
 
@@ -75,3 +76,8 @@ def test_intro_translates_contract_label_but_keeps_custom_relation() -> None:
 
     assert "It's Dad!" in said("아빠")
     assert "It's Grandma!" in said("Grandma")
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_retry_sentence_passes_answer_guard(language: Language) -> None:
+    assert not blocked(RETRY[language], language=language)

@@ -145,6 +145,14 @@ FALLBACK: dict[Language, str] = {
     "en": "That's not something I can talk about.",
     "ja": "その話は、ちょっとできないんだ。",
 }
+# 답변 생성이 재시도 가능한 오류로 실패하면 읽는 고정 문장
+RETRY: dict[Language, str] = {
+    "ko": "미안, 지금 대답이 잘 안 나오네. 다시 한번 말해 줄래?",
+    "en": "Sorry, I couldn't get my answer out. Could you say that again?",
+    "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
+}
+# 답변 생성이 이만큼 연속으로 실패하면 통화를 오류로 닫는다
+MAX_REPLY_FAILURES = 3
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -289,6 +297,7 @@ class Call:
         # 이번 AI 답변에서 보낸 문장과 앱 재생이 끝날 것으로 보는 시각. 다음 턴에 기록으로 옮긴다
         self.said: list[tuple[str, float]] = []
         self.playing_until = 0.0
+        self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
 
@@ -369,16 +378,15 @@ class Call:
         self.playing_until = max(now, self.playing_until) + len(pcm) / _BYTES_PER_SECOND
 
     def _speaking(self) -> bool:
-        running = self.turn is not None and not self.turn.done()
-        return running or time.perf_counter() < self.playing_until
+        # 턴은 앱 재생이 끝날 때까지 이어진다 (_turn)
+        return self.turn is not None and not self.turn.done()
 
     async def _interrupt(self) -> None:
         """끼어들기: Claude 스트림과 TTS를 멈추고 앱에 재생 버퍼를 비우라고 알린다."""
-        if not self._speaking():
+        if self.turn is None or self.turn.done():
             return
-        if self.turn is not None and not self.turn.done():
-            self.turn.cancel()
-            await asyncio.wait([self.turn])
+        self.turn.cancel()
+        await asyncio.wait([self.turn])
         # 재생되지 못한 문장은 기록에서 뺀다
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
@@ -424,7 +432,7 @@ class Call:
     async def _listen(self) -> None:
         """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
         자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
-        중이 아니면 바로 답하고, 말하는 중이면 끊지 않고 모아 뒀다가 말이 끝나면 이어서
+        중이 아니면 바로 답하고, 말하는 중이면 끊지 않고 모아 뒀다가 재생이 끝나면 이어서
         답한다(_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
         """
         assert self.group is not None
@@ -437,20 +445,31 @@ class Call:
             if self._speaking():
                 self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
                 continue
-            # 말은 끝났지만 재생 꼬리 구간에 들어와 쌓인 대기 질문이 있으면 같이 묻는다
-            pending, self._pending_text = self._pending_text, None
-            self.turn = self.group.create_task(
-                self._turn(f"{pending} {text}" if pending else text, time.perf_counter())
-            )
+            self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
 
+    async def _reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        """답변 조각. 재시도 가능한 생성 오류면 reply_failures만 늘리고 거기서 끝낸다.
+        재시도할 수 없거나 연속 상한에 닿은 오류는 올려서 통화를 닫는다.
+        """
+        try:
+            async for chunk in self.deps.reply(system, messages):
+                yield chunk
+        except ProblemError as e:
+            self.reply_failures += 1
+            if not e.retryable or self.reply_failures >= MAX_REPLY_FAILURES:
+                raise
+            logger.warning(
+                "답변 생성이 실패해 다시 말해 달라고 한다 sid=%s code=%s", self.ticket.sid, e.code
+            )
+
     async def _turn(self, text: str, heard_at: float) -> None:
-        """하나 이상의 질문에 차례로 답한다. 답하는 동안 들어온 질문(_pending_text)이 있으면
-        끊지 않고 이어서 반복한다 - 새 태스크를 만들지 않아 self.turn은 이어지는 동안 계속
-        "말하는 중"으로 유지되고, 오디오도 보낸 순서 그대로 나간다.
+        """하나 이상의 질문에 차례로 답한다. 답을 보내고 앱 재생이 끝날 때까지 들어온
+        질문(_pending_text)이 있으면 끊지 않고 이어서 반복한다 - 새 태스크를 만들지 않아
+        self.turn은 이어지는 동안 계속 "말하는 중"으로 유지되고, 오디오도 보낸 순서 그대로 나간다.
         """
         while text:
             self._record_said()
@@ -498,9 +517,10 @@ class Call:
                 if self.ticket.persona and not self.ctx.custom_persona
                 else ""
             )
+            failures = self.reply_failures
             rest = ""
             blocked = False
-            async for chunk in self.deps.reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
+            async for chunk in self._reply(f"{system}\n\n{CALL_RULE}{persona}", messages):
                 done, rest = split_sentences(rest + chunk, self.language)
                 for sentence in done:
                     # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
@@ -509,10 +529,18 @@ class Call:
                         break
                 if blocked:
                     break
-            if not blocked and rest.strip():
-                await say(rest.strip())
+            if self.reply_failures > failures:
+                # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
+                await say(RETRY[self.language])
+            else:
+                self.reply_failures = 0
+                if not blocked and rest.strip():
+                    await say(rest.strip())
 
-            # AI가 답하는 동안 들어온 질문이 있으면 끊지 않고 이어서 답한다
+            # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
+            while (left := self.playing_until - time.perf_counter()) > 0:
+                await asyncio.sleep(left)
+            # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
             heard_at = time.perf_counter()
 

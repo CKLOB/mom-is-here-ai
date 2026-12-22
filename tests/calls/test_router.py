@@ -4,7 +4,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -31,6 +31,8 @@ HANG = "<hang>"
 # 가짜 TTS가 이 글자가 든 문장을 2초 분량 PCM으로 만든다 (16kHz 16비트 = 초당 32000바이트)
 LONG = "긴"
 LONG_PCM = b"\x00" * 64000
+# LLM 슬롯이 모자라거나 제공자가 잠깐 막힌 상태
+BUSY = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 CTX = json.dumps({"style": "gentle", "history": []}, ensure_ascii=False)
 
 
@@ -49,7 +51,7 @@ def ticket(ctx: str = CTX, **claims: Any) -> str:
 class Fakes:
     """STT·TTS·LLM 가짜. 앱 오디오 프레임 `final:텍스트`·`partial:텍스트`를 전사 결과로 바꾼다."""
 
-    def __init__(self, *replies: list[str]) -> None:
+    def __init__(self, *replies: Sequence[str | Exception]) -> None:
         self.replies = iter(replies)
         self.frames: list[bytes] = []
         self.languages: list[Language] = []
@@ -90,6 +92,8 @@ class Fakes:
         self.prompts.append((system, messages))
         try:
             for chunk in next(self.replies):
+                if isinstance(chunk, Exception):
+                    raise chunk
                 if chunk == HANG:
                     self._hang_loop = asyncio.get_running_loop()
                     self._hang_event = asyncio.Event()
@@ -706,3 +710,171 @@ def test_guard_fallback_uses_ticket_language(client: TestClient) -> None:
         assert ws.receive_bytes() == f"<{service.FALLBACK['en']}>".encode()
         end(ws)
     assert not any("real mom" in t for t, _ in fakes.spoken)
+
+
+def test_question_heard_during_playback_tail_is_answered_after_playback(
+    client: TestClient,
+) -> None:
+    """오디오 전송은 끝났고 앱이 아직 재생 중일 때 온 질문도 사용자가 다시 말하지 않아도 답한다."""
+    fakes = use(Fakes([f"{LONG} 문장이에요."], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == LONG_PCM
+        played_from = time.perf_counter()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        assert time.perf_counter() - played_from > 1.5  # 재생(2초)이 끝난 뒤에 답한다
+        # 재생을 기다린 시간은 지연에 넣지 않는다
+        assert ws.receive_json()["sttFinalToFirstAudioMs"] < 1000
+        end(ws)
+
+    assert fakes.prompts[1][1] == [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": f"{LONG} 문장이에요."},
+        {"role": "user", "content": "q2"},
+    ]
+
+
+def test_interrupt_during_playback_tail_drops_question_and_unplayed_sentence(
+    client: TestClient,
+) -> None:
+    fakes = use(Fakes([f"{LONG} 문장이에요."], ["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == LONG_PCM
+        ws.receive_json()  # latency
+        ws.send_bytes(b"final:q2")
+        time.sleep(0.05)
+        ws.send_json({"type": "interrupt"})
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_bytes(b"final:q3")
+        assert ws.receive_bytes() == "<네.>".encode()
+        end(ws)
+
+    assert len(fakes.prompts) == 2
+    assert [m["content"] for m in fakes.prompts[1][1]] == ["q1", "q3"]
+
+
+def test_end_during_playback_tail_closes_without_waiting(client: TestClient) -> None:
+    use(Fakes([f"{LONG} 문장이에요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == LONG_PCM
+        ws.receive_json()  # latency
+        began = time.perf_counter()
+        end(ws)
+        assert time.perf_counter() - began < 1
+
+
+def test_time_limit_during_playback_tail_still_closes_call(settings: Settings) -> None:
+    app.dependency_overrides[get_settings] = lambda: settings.model_copy(
+        update={"call_max_seconds": 0.3}
+    )
+    use(Fakes([f"{LONG} 문장이에요."]))
+    try:
+        with connect(TestClient(app), ticket()) as ws:
+            start(ws)
+            ws.send_bytes(b"final:q1")
+            assert ws.receive_bytes() == LONG_PCM
+            ws.receive_json()  # latency
+            assert ws.receive_bytes() == f"<{service.CLOSING['ko']}>".encode()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_knowledge_outage_does_not_end_call(client: TestClient) -> None:
+    fakes = Fakes(["말려요."])
+
+    def down(query: str, family_id: str | None) -> list[Any]:
+        raise BUSY
+
+    app.dependency_overrides[get_call_deps] = lambda: replace(fakes.deps(), retrieve=down)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        assert ws.receive_bytes() == "<말려요.>".encode()
+        end(ws)
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_retryable_reply_failure_asks_to_repeat_and_keeps_call(
+    client: TestClient, language: Language
+) -> None:
+    fakes = use(Fakes([BUSY], ["OK."]))
+    with connect(client, ticket(language=language)) as ws:
+        ws.send_text(CTX)
+        ws.receive_bytes()
+        ws.receive_json()  # listening
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{service.RETRY[language]}>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == b"<OK.>"
+        end(ws)
+    assert len(fakes.prompts) == 2
+
+
+def test_reply_failure_after_partial_output_records_what_was_spoken(client: TestClient) -> None:
+    fakes = use(Fakes(["첫 문장이에요. 말하다 만", BUSY], ["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.RETRY['ko']}>".encode()
+        time.sleep(0.05)
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == "<네.>".encode()
+        end(ws)
+
+    assert fakes.prompts[1][1] == [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": f"첫 문장이에요. {service.RETRY['ko']}"},
+        {"role": "user", "content": "q2"},
+    ]
+
+
+def test_consecutive_reply_failures_end_call_but_success_resets_count(client: TestClient) -> None:
+    limit = service.MAX_REPLY_FAILURES
+    failures: list[Sequence[str | Exception]] = [[BUSY]] * (limit - 1)
+    use(Fakes(*failures, ["네."], *failures, [BUSY]))
+    said = [service.RETRY["ko"]] * (limit - 1)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        for sentence in [*said, "네.", *said]:
+            ws.send_bytes(b"final:q")
+            assert ws.receive_bytes() == f"<{sentence}>".encode()
+            ws.receive_json()  # latency
+            time.sleep(0.05)
+        ws.send_bytes(b"final:q")
+        closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
+
+
+def test_non_retryable_reply_failure_ends_call(client: TestClient) -> None:
+    use(Fakes([ProblemError(503, "UPSTREAM_QUOTA_EXHAUSTED", "x")]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        closed_with_error(ws, "UPSTREAM_QUOTA_EXHAUSTED", 4503)
+
+
+def test_tts_failure_ends_call(client: TestClient) -> None:
+    """음성을 못 만들면 다시 말해 달라는 문장도 읽을 수 없으므로 통화를 닫는다."""
+    fakes = Fakes(["네."])
+
+    async def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
+        if text == "네.":
+            raise BUSY
+        yield f"<{text}>".encode()
+
+    app.dependency_overrides[get_call_deps] = lambda: replace(fakes.deps(), speak=speak)
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q")
+        closed_with_error(ws, "UPSTREAM_UNAVAILABLE", 4503)
