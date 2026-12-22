@@ -123,13 +123,25 @@ _SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
 _QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
 
 
-def intro(*, custom_voice: bool) -> str:
-    """통화 시작 고정 안내. LLM이 만들지 않으므로 빠지지 않는다 (ADR 0003 §2)."""
-    voice = " 지금 들리는 목소리는 합성 음성이에요." if custom_voice else ""
-    return (
-        f"안녕하세요, 엄빠 AI예요. 이 통화는 사람이 아닌 AI와 하는 통화예요.{voice} "
-        "무엇이 궁금하세요?"
-    )
+# 통화 시작 안내에 쓸 호칭. 커스텀 페르소나는 run()에서 relation_label을 직접 넘긴다
+_PERSONA_LABEL = {"mom": "엄마", "dad": "아빠"}
+
+
+def _vocative(name: str) -> str:
+    """한국어 호격 조사(야/아)를 마지막 글자 받침 유무로 골라 붙인다 ('엄마'+야='엄마야')."""
+    last = name[-1]
+    if "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 != 0:
+        return f"{name}아"
+    return f"{name}야"
+
+
+def intro(*, persona: str | None, custom_relation: str | None, custom_voice: bool) -> str:
+    """통화 시작 고정 안내. 실기기 QA 피드백으로 AI라는 사실만 최대한 짧게 알리고, 바로
+    그 역할(엄마·아빠 등) 말투로 받는다. LLM이 만들지 않으므로 빠지지 않는다 (ADR 0003 §2).
+    """
+    voice = " 목소리는 합성이야." if custom_voice else ""
+    relation = custom_relation or _PERSONA_LABEL.get(persona or "", "엄빠 AI")
+    return f"AI 통화라는 것만 짧게 알려줄게.{voice} 여보세요? {_vocative(relation)}!"
 
 
 def _in_quote(text: str) -> bool:
@@ -225,7 +237,9 @@ class Call:
     async def run(self) -> None:
         # 시작 안내는 끼어들기로 끊지 않는다: 재생 시각(_play)에 넣지 않는다
         custom = bool(self.ticket.voice_id)
-        async for pcm in self.deps.speak(intro(custom_voice=custom), self.voice_id):
+        relation = self.ctx.custom_persona.relation_label if self.ctx.custom_persona else None
+        greeting = intro(persona=self.ticket.persona, custom_relation=relation, custom_voice=custom)
+        async for pcm in self.deps.speak(greeting, self.voice_id):
             await self.ws.send_bytes(pcm)
         await _send(self.ws, Listening())
         try:
