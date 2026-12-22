@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 
 from app.errors import ProblemError
+from app.language import in_language
 from app.nags.schemas import NagRequest
 from app.prompt import untagged
 from app.style import find_forbidden_expressions, style_prompt
@@ -30,7 +31,8 @@ _ATTEMPTS = 2
 
 
 def generate_nag(req: NagRequest, llm: Llm) -> str:
-    system = f"{_TASK} {style_prompt(req.style)} {_INTENSITY[req.intensity]}"
+    rules = f"{_TASK} {style_prompt(req.style)} {_INTENSITY[req.intensity]}"
+    system = in_language(rules, req.language)
     s = req.situation
     lines = [f"할 일: {s.task}"]
     if s.overdue_days:
@@ -41,7 +43,7 @@ def generate_nag(req: NagRequest, llm: Llm) -> str:
 
     for _ in range(_ATTEMPTS):
         text = llm(system, prompt).strip().strip("\"'“”").strip()
-        if text and not find_forbidden_expressions(text):
+        if text and not find_forbidden_expressions(text, req.language):
             return text
         logger.warning("잔소리 문구가 가드에 걸려 다시 생성한다")
     raise ProblemError(

@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.language import LanguageModel
 from app.schemas import CamelModel
 from app.style import StyleId
 
@@ -14,11 +15,11 @@ class NagSituation(CamelModel):
     )
 
 
-class NagRequest(CamelModel):
+class NagRequest(LanguageModel):
     situation: NagSituation
     style: StyleId = Field(description="안내 스타일 (AI-02)")
     intensity: Literal[1, 2, 3] = Field(description="1: 가볍게, 2: 분명하게, 3: 단호하게")
 
 
 class NagResponse(CamelModel):
-    text: str = Field(description="알림에 바로 쓸 한국어 문구")
+    text: str = Field(description="알림에 바로 쓸 요청 언어 문구")

@@ -1,11 +1,12 @@
 from pydantic import Field
 
 from app.chat.schemas import ChatSource, TaskCandidate
+from app.language import LanguageModel
 from app.schemas import CamelModel
 from app.style import StyleId
 
 
-class GuideRequest(CamelModel):
+class GuideRequest(LanguageModel):
     question: str = Field(
         min_length=1,
         max_length=500,
