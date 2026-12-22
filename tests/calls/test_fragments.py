@@ -1,0 +1,109 @@
+import pytest
+
+from app.calls.fragments import has_english_or_code, remove_fragments
+
+
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        # 지우면 자연스러운 조각
+        ("저녁=time쯤 됐네", "저녁쯤 됐네"),
+        ("지금 저녁$file무렵인데", "지금 저녁무렵인데"),
+        ("지금 저녁${file}무렵인데", "지금 저녁무렵인데"),
+        ("잠깐 숨 고를 시간-have 있어?", "잠깐 숨 고를 시간 있어?"),
+        ("속fully 답답했는데", "속 답답했는데"),
+        ("마음really은 어때?", "마음은 어때?"),
+        ("서울=city로 가자", "서울로 가자"),
+        ("날씨.getTime()는 어때?", "날씨는 어때?"),
+        # 조사가 어긋나거나 뜻이 바뀌면 지우지 않는다 ("저녁야", "속한")
+        ("이제 저녁.getTime야", "이제 저녁.getTime야"),
+        ("저녁=time는 먹었어?", "저녁=time는 먹었어?"),
+        ("날씨=weather은 어때?", "날씨=weather은 어때?"),
+        ("속fully한 얘기", "속fully한 얘기"),
+        # 조각마다 따로 정한다
+        ("저녁=time쯤 속fully한 얘기", "저녁쯤 속fully한 얘기"),
+    ],
+)
+def test_fragment_is_removed_only_when_natural(text: str, read: str) -> None:
+    assert remove_fragments(text) == read
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "LED등 켰어?",
+        "USB로 충전해.",
+        "KF94 마스크 써.",
+        "마스크는KF94로 써.",
+        "pH가 낮아.",
+        "세제pH는 중성이야.",
+        "30cm쯤 띄워.",
+        "약30cm 띄워.",
+        "몇cm야?",
+        "몇kcal야?",
+        "혈압은 몇mmHg야?",
+        "A/S 맡겨.",
+        "무상A/S 돼.",
+        "비타민C랑 비타민B12 먹어.",
+        "T자 모양이야.",
+        "e-메일 보내.",
+        "K-공감 봤어?",
+        "LG전자랑 iPhone으로 해.",
+        "애플iPhone이야.",
+        "아이폰pro로 찍어.",
+        "카카오talk으로 보내.",
+        "마켓kurly에서 사.",
+        "네이버.com에서 찾아.",
+        "사진.jpg를 열어.",
+        "글루텐-free 빵이야.",
+        "회원only 할인이야.",
+        "운동ing 중이야?",
+        "커피time 어때?",
+        "넷플릭스 really 재밌어?",
+        "합계=3이야.",
+        "저녁은 먹었어?",
+        "",
+    ],
+)
+def test_normal_expression_is_kept(text: str) -> None:
+    assert remove_fragments(text) == text
+
+
+def test_english_word_the_user_said_is_kept() -> None:
+    text = "아까 말한-Really 그 노래? 속fully 답답했어."
+    assert (
+        remove_fragments(text.lower(), "Really라는 노래 들었어")
+        == "아까 말한-really 그 노래? 속 답답했어."
+    )
+    assert remove_fragments("저녁=time쯤 됐네", "time이 무슨 뜻이야?") == "저녁=time쯤 됐네"
+    # 낱말의 일부만 같으면 사용자가 쓴 말이 아니다
+    assert remove_fragments("저녁=time쯤 됐네", "sometimes가 뭐야?") == "저녁쯤 됐네"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 운영 모델에서 나온 안부
+        "저녁meal 시간인데 지금 뭐 하고 있어?",
+        "이맘때 해가 금방 지는데, Body 따뜻하게 하고 있는지 궁금하다.",
+        "응,/connection됐네. 저녁은 드셨어?",
+        "저녁=time쯤 됐네",
+        "이제 저녁.getTime야",
+        "지금 저녁$file무렵인데",
+        "잠깐 숨 고를 시간-have 있어?",
+        "속fully 답답했는데",
+        # 정상 표현도 사용자가 쓴 적 없으면 걸린다
+        "USB로 충전은 했어?",
+        *(f"저녁{symbol} 먹었어?" for symbol in "=${}<>_\\/"),
+    ],
+)
+def test_check_in_rejects_any_unsaid_english_or_code_symbol(text: str) -> None:
+    assert has_english_or_code(text)
+
+
+def test_check_in_accepts_korean_and_english_the_user_said() -> None:
+    assert not has_english_or_code("저녁 7시 30분인데, 밥은 먹었어? 궁금해서~")
+    assert not has_english_or_code("usb는 찾았어?", "USB를 잃어버렸어")
+    assert has_english_or_code("USB랑 LED는 샀어?", "USB를 사야 해")
+    # 코드 기호는 사용자가 썼어도 걸린다
+    assert has_english_or_code("A/S는 맡겼어?", "A/S 맡겨야 해")

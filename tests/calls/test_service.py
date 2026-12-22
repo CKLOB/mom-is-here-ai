@@ -1,8 +1,25 @@
+import asyncio
 import time
+from collections.abc import AsyncIterator
+from typing import Any, cast
 
 import pytest
+from anthropic.types import MessageParam
 
-from app.calls.service import CHECK_IN, RETRY, intro, is_echo, split_sentences
+from app.calls import service
+from app.calls.schemas import CallContext
+from app.calls.service import (
+    CHECK_IN,
+    FALLBACK,
+    RETRY,
+    Call,
+    CallDeps,
+    intro,
+    is_echo,
+    split_sentences,
+)
+from app.calls.ticket import CallTicket
+from app.chat.schemas import ChatTurn
 from app.chat.service import blocked
 from app.language import Language
 
@@ -146,3 +163,104 @@ def test_echo_check_stays_fast_on_repetitive_speech() -> None:
     assert not is_echo("하" * 150 + "호" * 149, "하" * 5000, "ko")
     assert not is_echo("하" * 2000 + "호", "하" * 5000, "ko")
     assert time.perf_counter() - began < 1
+
+
+class FakeSocket:
+    async def send_bytes(self, data: bytes) -> None: ...
+
+    async def send_text(self, data: str) -> None: ...
+
+
+def make_call(
+    *replies: list[str | float], language: Language = "ko", history: list[ChatTurn] | None = None
+) -> tuple[Call, list[str]]:
+    """가짜 LLM·TTS를 쓰는 통화와 실제로 읽은 문장 목록. 답변 조각의 숫자는 기다리는 초다."""
+    left = iter(replies)
+    read: list[str] = []
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        for chunk in next(left):
+            if isinstance(chunk, str):
+                yield chunk
+            else:
+                await asyncio.sleep(chunk)
+
+    async def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
+        read.append(text)
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+    )
+    ctx = CallContext(style="gentle", history=history or [])
+    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language=language)
+    return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), read
+
+
+async def check_in(call: Call) -> str:
+    return "".join([chunk async for chunk in call._check_in("", [])])
+
+
+@pytest.mark.parametrize(
+    ("replies", "said"),
+    [
+        ([["저녁=time쯤 ", "됐네. 밥은?"], ["저녁은 먹었어?"]], "저녁은 먹었어?"),
+        ([["저녁meal 시간인데 뭐 해?"], ["저녁은 먹었어?"]], "저녁은 먹었어?"),
+        ([["이맘때 해가 금방 지는데, Body 따뜻하게 해?"], ["응,/connection됐네."]], CHECK_IN["ko"]),
+        ([["이제 저녁.getTime야"], ["시간-have 있어?"]], CHECK_IN["ko"]),
+        # 다시 만든 문장도 가드를 거친다
+        ([["속fully 답답해?"], ["그것도 못 하니?"]], CHECK_IN["ko"]),
+        # 한국어뿐이면 다시 만들지 않는다. 두 번째 답변이 없어 부르면 실패한다
+        ([["충전은 했어?"]], "충전은 했어?"),
+    ],
+)
+def test_check_in_with_english_or_code_is_made_once_more(
+    replies: list[list[str | float]], said: str
+) -> None:
+    call, _ = make_call(*replies)
+    assert asyncio.run(check_in(call)) == said
+
+
+def test_check_in_retry_shares_one_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """한 번씩은 상한 안이어도 두 번을 합쳐 넘으면 고정 문장이다."""
+    monkeypatch.setattr(service, "CHECK_IN_TIMEOUT_SECONDS", 0.3)
+    call, _ = make_call([0.2, "저녁=time쯤 됐네"], [0.2, "저녁은 먹었어?"])
+    assert asyncio.run(check_in(call)) == CHECK_IN["ko"]
+
+
+def test_check_in_keeps_word_the_user_wrote_in_chat() -> None:
+    call, _ = make_call(
+        ["그-really 노래는 어땠어?"], history=[ChatTurn(role="user", content="Really 들어")]
+    )
+    assert asyncio.run(check_in(call)) == "그-really 노래는 어땠어?"
+
+
+def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
+    call, read = make_call(["속fully 답답했", "겠네. 저녁=time쯤 USB로 충전해."])
+    asyncio.run(call._turn("힘들어", 0.0))
+    assert read == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
+    assert list(call.spoken) == read
+    assert [text for text, _ in call.said] == read
+
+
+def test_guard_checks_sentence_after_fragment_is_removed() -> None:
+    call, read = make_call(["그것-have도 못 하니?"])
+    asyncio.run(call._turn("힘들어", 0.0))
+    assert read == [FALLBACK["ko"]]
+
+
+def test_reply_keeps_word_the_user_just_said() -> None:
+    call, read = make_call(["그건-really 정말이라는 뜻이야."])
+    asyncio.run(call._turn("really가 뭐야?", 0.0))
+    assert read == ["그건-really 정말이라는 뜻이야."]
+
+
+@pytest.mark.parametrize("language", ["en", "ja"])
+def test_other_languages_keep_fragment_like_text(language: Language) -> None:
+    call, read = make_call(["김치-have OK?"], language=language)
+    asyncio.run(call._turn("q", 0.0))
+    assert read == ["김치-have OK?"]
