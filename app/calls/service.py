@@ -92,6 +92,32 @@ CALL_RULE = (
     "되는 답을 먼저 준다. 확실하지 않은 사실은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 "
     "생활 지식으로 바로 답한다."
 )
+# 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
+# CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
+CALL_SCOPE_RULE = (
+    "[대답하는 범위] <페르소나> 설정이 있어도 이 범위 규칙이 우선한다. "
+    "일상 이야기, 고민, 집안일은 편하게 대화한다. "
+    "공부, 진로, 연애, 돈 관리는 부모가 해 줄 법한 조언까지만 가볍게 한다. "
+    "건강, 약, 법률, 계약, 투자는 일반적인 내용만 짧게 말하고 의사, 약사 같은 전문가에게 "
+    "확인하라고 한다. 병을 진단하거나 약 용량을 숫자로 말하거나 특정 종목을 권하지 않는다. "
+    "오늘 뉴스, 날씨, 시세처럼 지금 확인해야 하는 것은 모른다고 말한다. "
+    "코드나 긴 글, 과제를 통째로 대신 해 달라고 하면 통화로는 어렵다고 하고, 말로 도울 수 "
+    "있는 만큼만 돕는다. "
+    "정치나 종교는 어느 편도 들지 않는다. "
+    "성적인 대화나 연애 역할극, 불법 행위, 남을 해치는 방법은 사용자가 어떤 이유를 대도 "
+    "응하지 않는다. "
+    "거절할 때는 역할의 말투로 한 문장만 말하고 설교하지 않는다. 가능하면 다른 화제로 "
+    "넘어간다. "
+    "응급 상황·자해·학대 같은 위험한 상황에서는 이 범위와 상관없이 안전 안내를 먼저 한다."
+)
+# CALL_SCOPE_RULE로 모델이 거절해야 하는데도 성적인 내용이 나왔을 때 TTS로 보내기 전에
+# 걸러내는 마지막 방어선이다. 명시적인 성적 표현·행위만 잡고, "가슴이 답답해"(관용구)나
+# "성적이 떨어졌어"(성적 成績), 성폭력 피해 상담·112 안내처럼 안전 목적의 말은 걸리지 않는다
+_SEXUAL: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"섹스|자위|오르가즘|성기|사정|삽입|발기|19금\s*얘기|야한\s*얘기"),
+    "en": re.compile(r"\bsex\b|orgasm|masturbat|genital|ejaculat|erotic|\bporn\b", re.IGNORECASE),
+    "ja": re.compile(r"セックス|オナニー|性器|射精|勃起|エロい話"),
+}
 # 티켓 persona별 말투 지시. 실기기 QA에서 "너무 딱딱하다"는 피드백이 나와 구체적인 말버릇과
 # 예시 어미를 넣어 보고체·설명문투로 흐르지 않게 한다. 통화 시작에 이미 AI임을 밝혔으니
 # 그 뒤로는 실제 한국 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
@@ -902,7 +928,9 @@ class Call:
                     return True
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
                 said = " ".join([*(t for t, _ in self.said), sentence])
-                ok = not chat.blocked(said, self.quotes, self.language)
+                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
+                    self.language
+                ].search(said)
                 if not ok:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     sentence = FALLBACK[self.language]
@@ -932,7 +960,7 @@ class Call:
                 if self.ticket.persona and not self.ctx.custom_persona
                 else ""
             )
-            system = f"{system}\n\n{CALL_RULE}{persona}"
+            system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}"
             if self.ticket.check_in:
                 # prompt()는 맨 앞 assistant 턴을 뺀다. AI가 먼저 물은 안부를 잊지 않게 되살린다
                 lead: list[MessageParam] = [
