@@ -1,5 +1,5 @@
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Annotated
 
 import httpx
@@ -20,6 +20,10 @@ router = APIRouter(tags=["calls"])
 
 _used = ticket.UsedTickets()
 
+# 통화 답변은 길게 늘어지지 않게 짧게 자른다. 통화 전용 프롬프트(CALL_CORE)도 "한두 문장,
+# 길어도 세 문장"을 요구한다
+_CALL_MAX_TOKENS = 300
+
 
 async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps]:
     # 티켓 검사 전에 실행되므로 여기서는 네트워크·DB 연결을 열지 않는다
@@ -32,12 +36,18 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
 
     async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
 
-        def speak(text: str, voice_id: str | None) -> AsyncIterator[bytes]:
-            return voice.stream_speech(http, settings, text, voice_id)
+        def speak(
+            text: str, voice_id: str | None, voice_settings: Mapping[str, float] | None
+        ) -> AsyncIterator[bytes]:
+            return voice.stream_speech(http, settings, text, voice_id, voice_settings)
 
         def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             return llm.astream(
-                settings, model=settings.main_model, system=system, messages=messages
+                settings,
+                model=settings.main_model,
+                system=system,
+                messages=messages,
+                max_tokens=_CALL_MAX_TOKENS,
             )
 
         def summarize(system: str, prompt: str) -> service.CallSummary | None:

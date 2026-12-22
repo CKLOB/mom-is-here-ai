@@ -317,7 +317,10 @@ def family_section(family: list[FamilyKnowledgeHit]) -> tuple[str, str]:
 
 
 def profile_section(profile: ParentProfile | None) -> tuple[str, str]:
-    """(부모 프로필 인용 규칙, <부모프로필> 태그). profile이 없으면 ("", "")다. 통화 전용 프롬프트가 쓴다."""
+    """(부모 프로필 인용 규칙, <부모프로필> 태그). profile이 없으면 ("", "")다.
+
+    통화 전용 프롬프트가 쓴다.
+    """
     if not profile:
         return "", ""
     return _profile_rule(profile.label), _profile_tag(profile)

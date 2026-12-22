@@ -211,7 +211,9 @@ def test_concurrency_limit_is_configurable(monkeypatch: pytest.MonkeyPatch) -> N
 
     _client(monkeypatch, httpx.MockTransport(respond))
     settings = Settings(
-        service_token=SecretStr("service"), ai_hub_api_key=SecretStr("test"), ai_hub_max_concurrency=2
+        service_token=SecretStr("service"),
+        ai_hub_api_key=SecretStr("test"),
+        ai_hub_max_concurrency=2,
     )
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(

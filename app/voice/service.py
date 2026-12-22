@@ -9,7 +9,7 @@ import asyncio
 import base64
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
@@ -179,20 +179,33 @@ def delete_clone(http: httpx.Client, settings: Settings, voice_id: str) -> None:
 
 
 async def stream_speech(
-    http: httpx.AsyncClient, settings: Settings, text: str, voice_id: str | None
+    http: httpx.AsyncClient,
+    settings: Settings,
+    text: str,
+    voice_id: str | None,
+    voice_settings: Mapping[str, float] | None = None,
 ) -> AsyncIterator[bytes]:
     """텍스트를 PCM 16kHz 음성으로 합성하며 받는 대로 낸다 (스트리밍 TTS, 통화용 Flash 모델).
 
+    voice_settings(stability·similarity_boost·style·speed)를 주면 페르소나별 목소리 특성을
+    적용한다. 없으면 제공자 기본값이다.
     청크는 짝수 바이트로 잘라 16비트 샘플이 두 프레임에 갈리지 않게 한다.
     https://elevenlabs.io/docs/api-reference/text-to-speech/stream
     """
+    body: dict[str, Any] = {
+        "text": text,
+        "model_id": settings.call_tts_model,
+        "language_code": "ko",
+    }
+    if voice_settings:
+        body["voice_settings"] = dict(voice_settings)
     with _upstream_errors():
         async with http.stream(
             "POST",
             f"{_BASE_URL}/text-to-speech/{voice_id or settings.tts_voice_id}/stream",
             headers=_headers(settings),
             params={"output_format": f"pcm_{CALL_SAMPLE_RATE}"},
-            json={"text": text, "model_id": settings.call_tts_model, "language_code": "ko"},
+            json=body,
         ) as response:
             if response.is_error:
                 await response.aread()
@@ -236,6 +249,10 @@ async def transcribe_stream(
     """audio(PCM 16kHz 프레임)를 실시간 STT로 보내고 부분·확정 전사를 받는 대로 낸다.
 
     확정(committed)은 제공자 VAD가 발화 끝을 감지할 때 온다 (commit_strategy=vad).
+
+    filter_background_audio는 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다.
+    include_timestamps와는 같이 켤 수 없어(제공자 제약) 쓰지 않는다.
+    https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
     """
     query = urlencode(
         {
@@ -243,6 +260,9 @@ async def transcribe_stream(
             "language_code": "ko",
             "audio_format": f"pcm_{CALL_SAMPLE_RATE}",
             "commit_strategy": "vad",
+            "filter_background_audio": str(settings.realtime_stt_filter_background_audio).lower(),
+            "vad_silence_threshold_secs": settings.realtime_stt_vad_silence_threshold_secs,
+            "min_speech_duration_ms": settings.realtime_stt_min_speech_duration_ms,
         }
     )
     with _upstream_errors():
