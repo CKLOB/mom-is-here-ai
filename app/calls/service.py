@@ -23,6 +23,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.calls.fragments import has_fragment, remove_fragments
 from app.calls.schemas import (
     CallContext,
     CallControl,
@@ -594,21 +595,30 @@ class Call:
                 "답변 생성이 실패해 다시 말해 달라고 한다 sid=%s code=%s", self.ticket.sid, e.code
             )
 
+    def _user_text(self) -> str:
+        """지난 채팅과 이번 통화에서 사용자가 한 말. 여기 나온 영어는 답변에서 지우지 않는다."""
+        turns = [*self.ctx.history, *self.history]
+        return " ".join(t.content for t in turns if t.role == "user")
+
     async def _check_in(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         """안부 문장. 말하다 마는 일이 없게 다 받은 뒤 내보낸다. 생성이 실패하거나 늦거나 가드에
-        걸리거나 통화 언어가 아니면 고정 문장으로 바꾼다. 사용자가 물은 말이 아니므로
-        연속 실패로 세지 않는다.
+        걸리거나 통화 언어가 아니면 고정 문장으로 바꾼다. 한국어에 영어·코드 조각이 섞이면 같은
+        시간 상한 안에서 한 번만 다시 만든다. 사용자가 물은 말이 아니므로 연속 실패로 세지 않는다.
         """
         text = ""
         try:
             async with asyncio.timeout(CHECK_IN_TIMEOUT_SECONDS):
-                async for chunk in self.deps.reply(system, messages):
-                    text += chunk
+                for _ in range(2):
+                    text = "".join([c async for c in self.deps.reply(system, messages)])
+                    text = chat.strip_markdown(text).strip()
+                    if self.language != "ko" or not has_fragment(text, self._user_text()):
+                        break
+                    logger.warning("안부에 영어·코드 조각이 섞였다 sid=%s", self.ticket.sid)
+                    text = ""
         except (ProblemError, TimeoutError) as e:
             code = e.code if isinstance(e, ProblemError) else "TIMEOUT"
             logger.warning("안부 생성이 실패해 고정 문장을 읽는다 sid=%s %s", self.ticket.sid, code)
             text = ""
-        text = chat.strip_markdown(text).strip()
         if text and chat.blocked(text, self.quotes, self.language):
             logger.warning("안부가 가드에 걸려 고정 문장을 읽는다 sid=%s", self.ticket.sid)
             text = ""
@@ -641,9 +651,12 @@ class Call:
                 self.history.append(ChatTurn(role="user", content=req.message))
 
             async def say(sentence: str) -> bool:
-                """마크다운 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
+                """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
+                문장을 읽는다."""
                 nonlocal heard_at
                 sentence = chat.strip_markdown(sentence).strip()
+                if self.language == "ko":
+                    sentence = remove_fragments(sentence, self._user_text())
                 if not sentence:
                     return True
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
