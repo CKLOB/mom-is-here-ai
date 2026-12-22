@@ -49,6 +49,11 @@ class Settings(BaseSettings):
         Annotated[float, Field(ge=0.192, le=3.0)] | None,
         BeforeValidator(lambda value: None if value == "" else value),
     ] = None
+    # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
+    # 없다(제공자 제약) - 쓰지 않으니 상관없다
+    call_stt_filter_background_audio: bool = True
+    # 이보다 짧은 발화는 소음으로 보고 무시한다(ms). 비우면 보내지 않아 제공자 기본값을 쓴다
+    call_stt_min_speech_duration_ms: int | None = None
 
     # 통화 페르소나별 기본 음성. 비면 tts_voice_id를 쓴다.
     # 복제 음색(티켓 voiceId)과 달리 합성 음성 안내를 하지 않는다
