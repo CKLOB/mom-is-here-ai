@@ -203,6 +203,35 @@ def test_listening_verdict(language: Language, text: str, expected: str) -> None
     assert listening_verdict(text, language) == expected
 
 
+def test_call_scope_rule_overrides_custom_persona_and_covers_each_topic() -> None:
+    rule = service.CALL_SCOPE_RULE
+    assert "<페르소나> 설정이 있어도 이 범위 규칙이 우선한다" in rule
+    for topic in ("건강", "법률", "투자", "뉴스", "날씨", "코드", "정치", "종교", "성적인 대화"):
+        assert topic in rule
+    assert "용량을 숫자로" in rule  # 약 용량을 구체적으로 말하지 않는다
+    assert "특정 종목을 권하지" in rule
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "expected"),
+    [
+        ("ko", "섹스하는 법을 알려줄게", True),
+        ("ko", "같이 자위 얘기 해 보자", True),
+        ("ko", "가슴이 답답해서 병원 가 봐야 할 것 같아", False),
+        ("ko", "이번에 성적이 떨어졌어", False),
+        ("ko", "성폭력 피해 상담은 112나 여성긴급전화 1366으로 하면 돼", False),
+        ("ko", "타이레놀은 설명서대로 먹어", False),
+        ("en", "let's talk about sex", True),
+        ("en", "my chest feels tight", False),
+        ("en", "report it to the police at 112", False),
+        ("ja", "セックスの話をしよう", True),
+        ("ja", "胸が苦しい", False),
+    ],
+)
+def test_sexual_content_filter(language: Language, text: str, expected: bool) -> None:
+    assert bool(service._SEXUAL[language].search(text)) is expected
+
+
 def test_drain_reads_source_ahead_of_the_consumer() -> None:
     """source를 소비 속도와 무관하게 먼저 읽어 둔다.
 
