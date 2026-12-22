@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from app.calls.service import RETRY, intro, is_echo, split_sentences
+from app.calls.service import CHECK_IN, RETRY, intro, is_echo, split_sentences
 from app.chat.service import blocked
 from app.language import Language
 
@@ -81,8 +81,9 @@ def test_intro_translates_contract_label_but_keeps_custom_relation() -> None:
 
 
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
-def test_retry_sentence_passes_answer_guard(language: Language) -> None:
-    assert not blocked(RETRY[language], language=language)
+def test_fixed_sentences_pass_answer_guard(language: Language) -> None:
+    for sentence in (RETRY[language], CHECK_IN[language]):
+        assert not blocked(sentence, language=language)
 
 
 SPOKEN: dict[Language, str] = {
@@ -135,7 +136,7 @@ def test_short_or_new_user_speech_is_not_echo(language: Language, heard: str) ->
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_echo_of_fixed_sentences_is_detected(language: Language) -> None:
     said = intro(persona="mom", custom_relation=None, custom_voice=False, language=language)
-    for sentence in (RETRY[language], said):
+    for sentence in (RETRY[language], CHECK_IN[language], said):
         assert is_echo(sentence, sentence, language)
 
 
