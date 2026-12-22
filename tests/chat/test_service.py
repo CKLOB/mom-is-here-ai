@@ -540,6 +540,20 @@ def test_unusable_rewrite_drops_suggestion(question: ParentQuestion | None) -> N
     assert isinstance(done, ChatDone) and done.ask_parent is None
 
 
+def test_retrieval_outage_never_claims_family_knowledge_is_missing() -> None:
+    """찾아보지 못한 것이지 없는 것이 아니다. "가족 지식에 없다"는 제안을 하지 않는다."""
+    f = Fakes(["답"], question=ASK)
+
+    def down(query: str) -> list[SearchHit]:
+        raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+
+    events = list(chat(req(familyId="fam-a"), down, f.stream, f.extract, None, f.rewrite))
+
+    assert events[0] == ChatDelta(text="답")
+    done = events[-1]
+    assert isinstance(done, ChatDone) and done.sources == [] and done.ask_parent is None
+
+
 def test_rewrite_outage_keeps_answer_and_drops_suggestion() -> None:
     f = Fakes(["답"], hits=[])
 

@@ -629,6 +629,8 @@ class Prompt(NamedTuple):
     messages: list[MessageParam]
     hits: list[KnowledgeHit]
     family: list[FamilyKnowledgeHit]
+    # 검색이 실패해 지식이 있는지 모르면 False
+    searched: bool
 
 
 def prompt(
@@ -637,15 +639,24 @@ def prompt(
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
 ) -> Prompt:
-    """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다."""
-    found = retrieve(req.message)
+    """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다.
+
+    검색이 실패하면 근거 없이 답하게 한다.
+    """
+    found: Sequence[SearchHit] = []
+    searched = True
+    try:
+        found = retrieve(req.message)
+    except ProblemError:
+        logger.warning("지식 검색이 실패해 근거 없이 답한다", exc_info=True)
+        searched = False
     hits = [h for h in found if isinstance(h, KnowledgeHit) and h.score >= knowledge_min_score][
         :_MAX_COMMON
     ]
     family = [
         h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
     ][:_MAX_FAMILY]
-    return Prompt(_system(req, hits, family), _messages(req), hits, family)
+    return Prompt(_system(req, hits, family), _messages(req), hits, family, searched)
 
 
 def chat(
@@ -662,7 +673,9 @@ def chat(
 
     금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas). rewrite가 없으면 제안하지 않는다.
     """
-    system, messages, hits, family = prompt(req, retrieve, knowledge_min_score=knowledge_min_score)
+    system, messages, hits, family, searched = prompt(
+        req, retrieve, knowledge_min_score=knowledge_min_score
+    )
     profile = None if req.custom_persona else req.parent_profile
     quotes = Quotes(profile, req.language) if profile else None
     answer = yield from guarded_deltas(stream(system, messages), quotes, req.language)
@@ -674,5 +687,6 @@ def chat(
     yield ChatDone(
         sources=[*sources(hits), *family_sources, *profile_sources],
         task_candidates=tasks,
-        ask_parent=_ask_parent(req, family, bool(profile_sources), rewrite),
+        # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
+        ask_parent=_ask_parent(req, family, bool(profile_sources), rewrite if searched else None),
     )

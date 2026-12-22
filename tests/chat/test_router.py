@@ -135,18 +135,21 @@ def test_failure_mid_stream_is_problem_error_event_then_close(
     assert "done" not in [n for n, _ in got]
 
 
-def test_retrieval_outage_is_error_event(
+def test_retrieval_outage_still_answers_without_sources(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def down(query: str, family_id: str | None) -> list[KnowledgeHit]:
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 
     app.dependency_overrides[get_family_retriever] = lambda: down
+    monkeypatch.setattr(llm, "stream", fake_stream("말려요."))
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: None)
 
     res = client.post("/v1/chat", json=BODY, headers=AUTH)
 
-    [(name, problem)] = events(res.text)
-    assert (name, problem["code"], problem["retryable"]) == ("error", "UPSTREAM_UNAVAILABLE", True)
+    [delta, (name, done)] = events(res.text)
+    assert delta == ("delta", {"text": "말려요."})
+    assert name == "done" and done["sources"] == []
 
 
 def test_requires_service_token(client: TestClient) -> None:

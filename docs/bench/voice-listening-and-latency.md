@@ -109,7 +109,7 @@ uv run python -m evals.call_latency recordings/ \
 스크립트가 측정하는 두 지표:
 
 - **왕복 지연 (`round_trip`)**: 마지막 발화 오디오 프레임 전송 시점 → 첫 AI 응답 오디오 프레임 수신 시점 (STT VAD 확정 대기 + 네트워크 + LLM + TTS 포함). ADR 0003 §6-3의 잠정 목표 **p95 ≤ 1,500ms** 기준이다.
-- **서버 지연 (`server`)**: 서버가 `Latency` 메시지로 보내는 `sttFinalToFirstAudioMs` (STT 확정 → 첫 TTS 오디오 전송). 왕복 지연에서 이 값을 빼면 STT VAD 확정과 네트워크 왕복 비중을 분리해 볼 수 있다.
+- **서버 지연 (`server`)**: 서버가 `Latency` 메시지로 보내는 `sttFinalToFirstAudioMs` (STT 확정 → 첫 TTS 오디오 전송. AI가 말하는 중에 확정된 발화는 앞 답변의 재생이 끝난 때부터). 왕복 지연에서 이 값을 빼면 STT VAD 확정과 네트워크 왕복 비중을 분리해 볼 수 있다.
 
 ### 3-2. `gemini-4-live` 비교
 
