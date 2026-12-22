@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from app import llm
 from app.calls import service, ticket
 from app.chat.router import get_family_retriever
-from app.config import SettingsDep
+from app.config import Settings, SettingsDep
 from app.errors import ProblemError
 from app.knowledge.embedding import get_embedder
 from app.knowledge.schemas import SearchHit
@@ -20,6 +20,39 @@ from app.voice import service as voice
 router = APIRouter(tags=["calls"])
 
 _used = ticket.UsedTickets()
+
+# 통화 답변은 길게 늘어지지 않게 짧게 자른다. 통화 전용 프롬프트(CALL_RULE)도 "한두 문장씩"을
+# 요구한다
+_CALL_MAX_TOKENS = 300
+
+# service.CACHEABLE_FIXED_TEXTS(고정 문장)의 합성 결과. 프로세스가 떠 있는 동안 유지하고
+# 앱이 재시작되면 비운다. 키가 고정 집합 안에서만 생기므로 끝없이 늘어나지 않는다
+_voice_cache: dict[tuple[str, str | None, Language], bytes] = {}
+
+
+async def _speak_with_cache(
+    http: httpx.AsyncClient,
+    settings: Settings,
+    text: str,
+    voice_id: str | None,
+    language: Language,
+) -> AsyncIterator[bytes]:
+    """고정 문장(CACHEABLE_FIXED_TEXTS)이면 처음 한 번만 합성하고 다음부터는 캐싱된 오디오를
+    그대로 낸다. 그 밖의 텍스트(LLM 답변·인사말 등)는 캐싱하지 않고 바로 합성한다.
+    """
+    if text not in service.CACHEABLE_FIXED_TEXTS:
+        async for pcm in voice.stream_speech(http, settings, text, voice_id, language):
+            yield pcm
+        return
+    key = (text, voice_id, language)
+    if (cached := _voice_cache.get(key)) is not None:
+        yield cached
+        return
+    chunks = []
+    async for pcm in voice.stream_speech(http, settings, text, voice_id, language):
+        chunks.append(pcm)
+        yield pcm
+    _voice_cache[key] = b"".join(chunks)
 
 
 async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps]:
@@ -34,11 +67,15 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
     async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
 
         def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
-            return voice.stream_speech(http, settings, text, voice_id, language)
+            return _speak_with_cache(http, settings, text, voice_id, language)
 
         def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             return llm.astream(
-                settings, model=settings.main_model, system=system, messages=messages
+                settings,
+                model=settings.main_model,
+                system=system,
+                messages=messages,
+                max_tokens=_CALL_MAX_TOKENS,
             )
 
         def summarize(system: str, prompt: str) -> service.CallSummary | None:

@@ -257,15 +257,20 @@ async def transcribe_stream(
     """audio(PCM 16kHz 프레임)를 실시간 STT로 보내고 부분·확정 전사를 받는 대로 낸다.
 
     확정(committed)은 제공자 VAD가 발화 끝을 감지할 때 온다 (commit_strategy=vad).
+    filter_background_audio는 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다.
+    https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
     """
-    params: dict[str, str | float] = {
+    params: dict[str, str | float | int] = {
         "model_id": settings.realtime_stt_model,
         "language_code": language,
         "audio_format": f"pcm_{CALL_SAMPLE_RATE}",
         "commit_strategy": "vad",
+        "filter_background_audio": str(settings.call_stt_filter_background_audio).lower(),
     }
     if settings.call_stt_silence_secs is not None:
         params["vad_silence_threshold_secs"] = settings.call_stt_silence_secs
+    if settings.call_stt_min_speech_duration_ms is not None:
+        params["min_speech_duration_ms"] = settings.call_stt_min_speech_duration_ms
     query = urlencode(params)
     with _upstream_errors():
         async with websockets.connect(

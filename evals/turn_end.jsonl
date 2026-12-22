@@ -1,0 +1,187 @@
+{"id": "ko-done-01", "language": "ko", "text": "계란 반숙은 몇 분 삶아야 해?", "finished": true, "tags": ["question"]}
+{"id": "ko-done-02", "language": "ko", "text": "흰 티에 김치 국물 튀었는데 어떻게 지워", "finished": true, "tags": ["question"]}
+{"id": "ko-done-03", "language": "ko", "text": "냉장고에 두부랑 애호박 있는데, 뭐 해 먹지?", "finished": true, "tags": ["question"]}
+{"id": "ko-done-04", "language": "ko", "text": "세탁기에서 물이 안 빠져", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-05", "language": "ko", "text": "오늘 저녁은 그냥 시켜 먹을래.", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-06", "language": "ko", "text": "나 방금 집에 들어왔어", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-07", "language": "ko", "text": "그거 다시 한번 말해 줘.", "finished": true, "tags": ["request"]}
+{"id": "ko-done-08", "language": "ko", "text": "좀 천천히 말해 줄래", "finished": true, "tags": ["request"]}
+{"id": "ko-done-09", "language": "ko", "text": "내일 아침에 분리수거하라고 알려 줘.", "finished": true, "tags": ["request"]}
+{"id": "ko-done-10", "language": "ko", "text": "화장실 바닥에 물때가 너무 심해", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-11", "language": "ko", "text": "된장찌개에 감자 먼저 넣어, 두부 먼저 넣어?", "finished": true, "tags": ["question"]}
+{"id": "ko-done-12", "language": "ko", "text": "이불은 얼마나 자주 빨아야 돼", "finished": true, "tags": ["question"]}
+{"id": "ko-done-13", "language": "ko", "text": "이제 불 줄이면 돼?", "finished": true, "tags": ["question"]}
+{"id": "ko-done-14", "language": "ko", "text": "아 알겠어 고마워", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-15", "language": "ko", "text": "오늘 좀 힘들었어.", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-16", "language": "ko", "text": "근데 엄마 전자레인지에 은박지 넣어도 돼", "finished": true, "tags": ["question"]}
+{"id": "ko-done-17", "language": "ko", "text": "쓰레기봉투는 어디서 사?", "finished": true, "tags": ["question"]}
+{"id": "ko-done-18", "language": "ko", "text": "그럼 그렇게 해 볼게", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-19", "language": "ko", "text": "이제 끊을게.", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-20", "language": "ko", "text": "보일러 켰는데도 방이 안 따뜻해", "finished": true, "tags": ["statement"]}
+{"id": "ko-done-21", "language": "ko", "text": "응.", "finished": true, "tags": ["backchannel"], "prev": "세제는 넣었어?"}
+{"id": "ko-done-22", "language": "ko", "text": "어", "finished": true, "tags": ["backchannel"], "prev": "지금 냄비에 물 올려 뒀어?"}
+{"id": "ko-done-23", "language": "ko", "text": "네.", "finished": true, "tags": ["backchannel"], "prev": "밥은 먹었니?"}
+{"id": "ko-done-24", "language": "ko", "text": "아니", "finished": true, "tags": ["backchannel"], "prev": "혹시 가스 불 켜져 있어?"}
+{"id": "ko-done-25", "language": "ko", "text": "응, 했어.", "finished": true, "tags": ["backchannel"], "prev": "밸브 잠갔어?"}
+{"id": "ko-done-26", "language": "ko", "text": "그래", "finished": true, "tags": ["backchannel"], "prev": "그럼 내일 다시 얘기할까?"}
+{"id": "ko-done-27", "language": "ko", "text": "어, 맞아.", "finished": true, "tags": ["backchannel"], "prev": "흰옷만 따로 넣은 거지?"}
+{"id": "ko-done-28", "language": "ko", "text": "나 밥 먹었는데", "finished": true, "tags": ["connective"], "prev": "아직 밥 안 먹었지?"}
+{"id": "ko-done-29", "language": "ko", "text": "아까 껐는데.", "finished": true, "tags": ["connective"], "prev": "가스 불 끄고 나왔어?"}
+{"id": "ko-done-30", "language": "ko", "text": "그냥 좀 심심해서", "finished": true, "tags": ["connective"], "prev": "이 시간에 무슨 일로 전화했어?"}
+{"id": "ko-done-31", "language": "ko", "text": "비가 와서.", "finished": true, "tags": ["connective"], "prev": "왜 빨래를 안 널었어?"}
+{"id": "ko-done-32", "language": "ko", "text": "늦잠 자서", "finished": true, "tags": ["connective"], "prev": "아침은 왜 걸렀어?"}
+{"id": "ko-done-33", "language": "ko", "text": "일단 물에 담가 놨거든.", "finished": true, "tags": ["connective"], "prev": "얼룩 묻은 옷은 어떻게 했어?"}
+{"id": "ko-done-34", "language": "ko", "text": "그건 벌써 버렸는데", "finished": true, "tags": ["connective"], "prev": "유통기한 지난 우유는 어떻게 했어?"}
+{"id": "ko-done-35", "language": "ko", "text": "시간이 없으니까.", "finished": true, "tags": ["connective"], "prev": "왜 자꾸 라면만 먹어?"}
+{"id": "ko-done-36", "language": "ko", "text": "나는 매운 게 좋은데", "finished": true, "tags": ["connective"], "prev": "순한 맛으로 끓일까?"}
+{"id": "ko-done-37", "language": "ko", "text": "뭐라고?", "finished": true, "tags": ["echo"], "prev": "식초를 반 컵 넣고 삼십 분 담가 둬."}
+{"id": "ko-done-38", "language": "ko", "text": "중불로", "finished": true, "tags": ["echo"], "prev": "이제 중불로 오 분 더 끓여."}
+{"id": "ko-done-39", "language": "ko", "text": "베이킹소다를 넣으라고?", "finished": true, "tags": ["echo"], "prev": "하수구에 베이킹소다를 먼저 부어."}
+{"id": "ko-done-40", "language": "ko", "text": "삼십 분이나", "finished": true, "tags": ["echo"], "prev": "찬물에 삼십 분 담가 둬."}
+{"id": "ko-done-41", "language": "ko", "text": "어, 진짜?", "finished": true, "tags": ["echo"], "prev": "바나나는 냉장고에 안 넣는 게 나아."}
+{"id": "ko-done-42", "language": "ko", "text": "계란이랑 우유랑 식빵 이렇게 세 개", "finished": true, "tags": ["list"], "prev": "장 볼 거 불러 줘."}
+{"id": "ko-done-43", "language": "ko", "text": "양파, 감자, 당근 있어.", "finished": true, "tags": ["list"], "prev": "냉장고에 뭐 있어?"}
+{"id": "ko-done-44", "language": "ko", "text": "두부하고 콩나물만 사면 돼", "finished": true, "tags": ["list"], "prev": "오늘 뭐 사야 해?"}
+{"id": "ko-done-45", "language": "ko", "text": "수건, 양말, 티셔츠 다 같이 돌려도 돼?", "finished": true, "tags": ["list"]}
+{"id": "ko-done-46", "language": "ko", "text": "삼백 그램", "finished": true, "tags": ["number"], "prev": "고기는 몇 그램이야?"}
+{"id": "ko-done-47", "language": "ko", "text": "두 컵 반.", "finished": true, "tags": ["number"], "prev": "물은 얼마나 넣었어?"}
+{"id": "ko-done-48", "language": "ko", "text": "유통기한이 십이월 삼일까지야", "finished": true, "tags": ["number"], "prev": "유통기한 언제까지야?"}
+{"id": "ko-done-49", "language": "ko", "text": "한 이십 분쯤 됐어.", "finished": true, "tags": ["number"], "prev": "끓인 지 얼마나 됐어?"}
+{"id": "ko-done-50", "language": "ko", "text": "일곱 시 반에 깨워 줘", "finished": true, "tags": ["number"]}
+{"id": "ko-done-51", "language": "ko", "text": "간장, 아니, 식초 넣으라는 거지?", "finished": true, "tags": ["repair"]}
+{"id": "ko-done-52", "language": "ko", "text": "내일 아니다 모레 알려 줘", "finished": true, "tags": ["repair"]}
+{"id": "ko-done-53", "language": "ko", "text": "세탁기 말고, 그, 건조기가 안 돌아가.", "finished": true, "tags": ["repair"]}
+{"id": "ko-done-54", "language": "ko", "text": "두 스푼 아니 세 스푼 넣었어", "finished": true, "tags": ["repair"], "prev": "설탕 얼마나 넣었어?"}
+{"id": "ko-done-55", "language": "ko", "text": "프라이팬에 불 붙었어!", "finished": true, "tags": ["emergency"]}
+{"id": "ko-done-56", "language": "ko", "text": "가스 냄새 나 어떡해", "finished": true, "tags": ["emergency"]}
+{"id": "ko-done-57", "language": "ko", "text": "손 데었어. 어떻게 해?", "finished": true, "tags": ["emergency"]}
+{"id": "ko-done-58", "language": "ko", "text": "도와줘", "finished": true, "tags": ["emergency"]}
+{"id": "ko-done-59", "language": "ko", "text": "락스랑 식초 섞었는데, 목이 따가워.", "finished": true, "tags": ["emergency"]}
+{"id": "ko-done-60", "language": "ko", "text": "칼에 베였는데 피가 안 멈춰", "finished": true, "tags": ["emergency"]}
+{"id": "ko-open-01", "language": "ko", "text": "그러니까, 그게.", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-02", "language": "ko", "text": "음", "finished": false, "tags": ["filler"], "prev": "오늘 저녁은 뭐 먹고 싶어?"}
+{"id": "ko-open-03", "language": "ko", "text": "어, 그...", "finished": false, "tags": ["filler"], "prev": "무슨 일 있어?"}
+{"id": "ko-open-04", "language": "ko", "text": "그 뭐더라", "finished": false, "tags": ["filler"], "prev": "어떤 세제 샀어?"}
+{"id": "ko-open-05", "language": "ko", "text": "있잖아, 그.", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-06", "language": "ko", "text": "아니 그게 내가 뭘 하려고 했냐면", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-07", "language": "ko", "text": "잠깐만, 그러니까,", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-08", "language": "ko", "text": "뭐랄까 약간", "finished": false, "tags": ["filler"], "prev": "냄새가 어떤데?"}
+{"id": "ko-open-09", "language": "ko", "text": "엄마, 나 그거.", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-10", "language": "ko", "text": "근데 그", "finished": false, "tags": ["filler"]}
+{"id": "ko-open-11", "language": "ko", "text": "냉장고를 열어 봤는데,", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-12", "language": "ko", "text": "세탁기를 돌리려고 하는데", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-13", "language": "ko", "text": "아까 물을 올려놓고.", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-14", "language": "ko", "text": "김치찌개를 끓이다가", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-15", "language": "ko", "text": "어제 산 고기가 있어서,", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-16", "language": "ko", "text": "빨래를 하려고 했는데", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-17", "language": "ko", "text": "내가 지금 밖에 있어서.", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-18", "language": "ko", "text": "창문을 열어 놨더니", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-19", "language": "ko", "text": "혹시 시간이 되면,", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-20", "language": "ko", "text": "청소기를 돌렸는데도", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-21", "language": "ko", "text": "오늘 일이 늦게 끝나가지고.", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-22", "language": "ko", "text": "밥은 하고 있고 국은", "finished": false, "tags": ["list"], "prev": "저녁 준비는 어디까지 했어?"}
+{"id": "ko-open-23", "language": "ko", "text": "설거지는 내가 할 거니까,", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-24", "language": "ko", "text": "그 얼룩이 잘 안 지워지길래", "finished": false, "tags": ["connective"]}
+{"id": "ko-open-25", "language": "ko", "text": "엄마, 나 어제 산 바지가.", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-26", "language": "ko", "text": "화장실에 있는", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-27", "language": "ko", "text": "그럼 저 파란색 세제를,", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-28", "language": "ko", "text": "냄비 바닥에", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-29", "language": "ko", "text": "오늘 저녁에 친구랑.", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-30", "language": "ko", "text": "나 지금 진짜", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-31", "language": "ko", "text": "그 하얀 와이셔츠 목에 있는.", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-32", "language": "ko", "text": "전자레인지로", "finished": false, "tags": ["particle"]}
+{"id": "ko-open-33", "language": "ko", "text": "계란이랑, 우유랑.", "finished": false, "tags": ["list"], "prev": "장 볼 거 불러 줘."}
+{"id": "ko-open-34", "language": "ko", "text": "일단 양파 있고 감자 있고", "finished": false, "tags": ["list"], "prev": "냉장고에 뭐 있어?"}
+{"id": "ko-open-35", "language": "ko", "text": "두부, 콩나물, 그리고,", "finished": false, "tags": ["list"], "prev": "오늘 뭐 사야 해?"}
+{"id": "ko-open-36", "language": "ko", "text": "첫 번째는 빨래고", "finished": false, "tags": ["list"], "prev": "오늘 할 일 뭐 있어?"}
+{"id": "ko-open-37", "language": "ko", "text": "수건하고 양말하고.", "finished": false, "tags": ["list"], "prev": "뭐 빨 거야?"}
+{"id": "ko-open-38", "language": "ko", "text": "간장 넣고 설탕 넣고", "finished": false, "tags": ["list"], "prev": "양념은 어떻게 했어?"}
+{"id": "ko-open-39", "language": "ko", "text": "휴지랑, 또,", "finished": false, "tags": ["list"], "prev": "다 떨어진 거 있어?"}
+{"id": "ko-open-40", "language": "ko", "text": "삼백하고", "finished": false, "tags": ["number"], "prev": "고기는 몇 그램이야?"}
+{"id": "ko-open-41", "language": "ko", "text": "이천이십칠년.", "finished": false, "tags": ["number"], "prev": "유통기한 언제까지야?"}
+{"id": "ko-open-42", "language": "ko", "text": "계량기 숫자가 공 사 그다음에", "finished": false, "tags": ["number"], "prev": "계량기 숫자 좀 불러 줘."}
+{"id": "ko-open-43", "language": "ko", "text": "모델명이 더블유, 에프, 일,", "finished": false, "tags": ["number"], "prev": "세탁기 모델명이 뭐야?"}
+{"id": "ko-open-44", "language": "ko", "text": "물은 한 컵 하고", "finished": false, "tags": ["number"], "prev": "물은 얼마나 넣었어?"}
+{"id": "ko-open-45", "language": "ko", "text": "아침 일곱 시, 아니.", "finished": false, "tags": ["number"], "prev": "몇 시에 깨워 줄까?"}
+{"id": "ko-open-46", "language": "ko", "text": "한 한 이십", "finished": false, "tags": ["number"], "prev": "끓인 지 얼마나 됐어?"}
+{"id": "ko-open-47", "language": "ko", "text": "만 이천 몇,", "finished": false, "tags": ["number"], "prev": "그 이불 얼마였어?"}
+{"id": "ko-open-48", "language": "ko", "text": "그러니까 식초를", "finished": false, "tags": ["echo"], "prev": "식초를 반 컵 넣고 삼십 분 담가 둬."}
+{"id": "ko-open-49", "language": "ko", "text": "방금 중불이라고 한 게.", "finished": false, "tags": ["echo"], "prev": "이제 중불로 오 분 더 끓여."}
+{"id": "ko-open-50", "language": "ko", "text": "아까 말한 게", "finished": false, "tags": ["echo"], "prev": "과탄산소다는 뜨거운 물에 녹여야 해."}
+{"id": "ko-open-51", "language": "ko", "text": "베이킹소다를 먼저 넣고,", "finished": false, "tags": ["echo"], "prev": "하수구에 베이킹소다를 먼저 붓고 식초를 부어."}
+{"id": "ko-open-52", "language": "ko", "text": "간장 아니", "finished": false, "tags": ["repair"]}
+{"id": "ko-open-53", "language": "ko", "text": "내일, 아니다.", "finished": false, "tags": ["repair"]}
+{"id": "ko-open-54", "language": "ko", "text": "그 세탁기 말고", "finished": false, "tags": ["repair"]}
+{"id": "ko-open-55", "language": "ko", "text": "두 스푼, 아니 잠깐,", "finished": false, "tags": ["repair"], "prev": "설탕 얼마나 넣었어?"}
+{"id": "ko-open-56", "language": "ko", "text": "빨래를 아니 이불을", "finished": false, "tags": ["repair"]}
+{"id": "ko-open-57", "language": "ko", "text": "지금 프라이팬에.", "finished": false, "tags": ["emergency"]}
+{"id": "ko-open-58", "language": "ko", "text": "엄마 큰일 났어 지금", "finished": false, "tags": ["emergency"]}
+{"id": "ko-open-59", "language": "ko", "text": "손을 데었는데, 물집이,", "finished": false, "tags": ["emergency"]}
+{"id": "ko-open-60", "language": "ko", "text": "락스를 쓰다가", "finished": false, "tags": ["emergency"]}
+{"id": "ko-open-61", "language": "ko", "text": "유리컵이 깨져서, 발에.", "finished": false, "tags": ["emergency"]}
+{"id": "ko-amb-01", "language": "ko", "text": "그건 좀 그런데.", "finished": true, "tags": ["connective"], "ambiguous": true, "prev": "락스로 한번 닦아 볼래?"}
+{"id": "ko-amb-02", "language": "ko", "text": "오늘은 좀 피곤해서", "finished": true, "tags": ["connective"], "ambiguous": true, "prev": "설거지는 했어?"}
+{"id": "ko-amb-03", "language": "ko", "text": "밥은 먹었는데.", "finished": true, "tags": ["connective"], "ambiguous": true, "prev": "밥 먹었어?"}
+{"id": "ko-amb-04", "language": "ko", "text": "세탁기가 이상한데", "finished": true, "tags": ["connective"], "ambiguous": true}
+{"id": "ko-amb-05", "language": "ko", "text": "냉장고에 계란 있고.", "finished": true, "tags": ["list"], "ambiguous": true, "prev": "냉장고에 뭐 있어?"}
+{"id": "ko-amb-06", "language": "ko", "text": "어", "finished": true, "tags": ["backchannel"], "ambiguous": true, "prev": "내 말 들려?"}
+{"id": "ko-amb-07", "language": "ko", "text": "응, 근데.", "finished": false, "tags": ["backchannel"], "ambiguous": true, "prev": "세제는 넣었어?"}
+{"id": "ko-amb-08", "language": "ko", "text": "아 그래서", "finished": false, "tags": ["echo"], "ambiguous": true, "prev": "세제가 많으면 거품이 남아."}
+{"id": "ko-amb-09", "language": "ko", "text": "양파랑 감자.", "finished": true, "tags": ["list"], "ambiguous": true, "prev": "뭐 사야 해?"}
+{"id": "ko-amb-10", "language": "ko", "text": "한 시간", "finished": true, "tags": ["number"], "ambiguous": true, "prev": "얼마나 담가 뒀어?"}
+{"id": "ko-amb-11", "language": "ko", "text": "불이 안 꺼지는데.", "finished": true, "tags": ["emergency"], "ambiguous": true}
+{"id": "ko-amb-12", "language": "ko", "text": "가스 냄새가 나는데", "finished": true, "tags": ["emergency"], "ambiguous": true}
+{"id": "ko-amb-13", "language": "ko", "text": "모르겠어, 그냥.", "finished": true, "tags": ["filler"], "ambiguous": true, "prev": "왜 기분이 안 좋아?"}
+{"id": "ko-amb-14", "language": "ko", "text": "그러면 이거를 먼저", "finished": false, "tags": ["particle"], "ambiguous": true, "prev": "빨래부터 돌리고 청소해."}
+{"id": "en-done-01", "language": "en", "text": "How long should I boil the eggs?", "finished": true, "tags": ["question"]}
+{"id": "en-done-02", "language": "en", "text": "The washing machine won't drain", "finished": true, "tags": ["statement"]}
+{"id": "en-done-03", "language": "en", "text": "Can you say that again?", "finished": true, "tags": ["request"]}
+{"id": "en-done-04", "language": "en", "text": "Yeah", "finished": true, "tags": ["backchannel"], "prev": "Did you add the detergent?"}
+{"id": "en-done-05", "language": "en", "text": "No, not yet.", "finished": true, "tags": ["backchannel"], "prev": "Have you eaten?"}
+{"id": "en-done-06", "language": "en", "text": "Because it was raining", "finished": true, "tags": ["connective"], "prev": "Why didn't you hang the laundry?"}
+{"id": "en-done-07", "language": "en", "text": "Vinegar?", "finished": true, "tags": ["echo"], "prev": "Pour in half a cup of vinegar."}
+{"id": "en-done-08", "language": "en", "text": "Eggs milk and bread That's it", "finished": true, "tags": ["list"], "prev": "What do you need to buy?"}
+{"id": "en-done-09", "language": "en", "text": "Two and a half cups.", "finished": true, "tags": ["number"], "prev": "How much water did you use?"}
+{"id": "en-done-10", "language": "en", "text": "Tomorrow no wait Friday Remind me on Friday", "finished": true, "tags": ["repair"]}
+{"id": "en-done-11", "language": "en", "text": "The pan is on fire!", "finished": true, "tags": ["emergency"]}
+{"id": "en-done-12", "language": "en", "text": "I cut my finger and it won't stop bleeding", "finished": true, "tags": ["emergency"]}
+{"id": "en-open-01", "language": "en", "text": "So, um.", "finished": false, "tags": ["filler"]}
+{"id": "en-open-02", "language": "en", "text": "I was trying to like", "finished": false, "tags": ["filler"]}
+{"id": "en-open-03", "language": "en", "text": "I opened the fridge and,", "finished": false, "tags": ["connective"]}
+{"id": "en-open-04", "language": "en", "text": "I wanted to do the laundry but", "finished": false, "tags": ["connective"]}
+{"id": "en-open-05", "language": "en", "text": "If I have time tomorrow.", "finished": false, "tags": ["connective"]}
+{"id": "en-open-06", "language": "en", "text": "Can I put the", "finished": false, "tags": ["particle"]}
+{"id": "en-open-07", "language": "en", "text": "There's a stain on my.", "finished": false, "tags": ["particle"]}
+{"id": "en-open-08", "language": "en", "text": "Eggs milk and", "finished": false, "tags": ["list"], "prev": "What do you need to buy?"}
+{"id": "en-open-09", "language": "en", "text": "It says zero, four, and.", "finished": false, "tags": ["number"], "prev": "Can you read me the meter?"}
+{"id": "en-open-10", "language": "en", "text": "So you mean the vinegar goes", "finished": false, "tags": ["echo"], "prev": "Pour in the baking soda, then the vinegar."}
+{"id": "en-open-11", "language": "en", "text": "Two spoons, no, wait,", "finished": false, "tags": ["repair"], "prev": "How much sugar did you add?"}
+{"id": "en-open-12", "language": "en", "text": "I smell gas and", "finished": false, "tags": ["emergency"]}
+{"id": "en-amb-01", "language": "en", "text": "I guess so, but.", "finished": false, "tags": ["connective"], "ambiguous": true, "prev": "Shall we try bleach?"}
+{"id": "en-amb-02", "language": "en", "text": "Onions and potatoes", "finished": true, "tags": ["list"], "ambiguous": true, "prev": "What do you have in the fridge?"}
+{"id": "ja-done-01", "language": "ja", "text": "卵は何分ゆでればいい？", "finished": true, "tags": ["question"]}
+{"id": "ja-done-02", "language": "ja", "text": "洗濯機の水が抜けないんだ", "finished": true, "tags": ["statement"]}
+{"id": "ja-done-03", "language": "ja", "text": "もう一回言って。", "finished": true, "tags": ["request"]}
+{"id": "ja-done-04", "language": "ja", "text": "うん", "finished": true, "tags": ["backchannel"], "prev": "洗剤は入れた？"}
+{"id": "ja-done-05", "language": "ja", "text": "ううん、まだ。", "finished": true, "tags": ["backchannel"], "prev": "ご飯は食べた？"}
+{"id": "ja-done-06", "language": "ja", "text": "雨が降ってたから", "finished": true, "tags": ["connective"], "prev": "どうして洗濯物を干さなかったの？"}
+{"id": "ja-done-07", "language": "ja", "text": "もう食べたけど。", "finished": true, "tags": ["connective"], "prev": "まだご飯食べてないよね？"}
+{"id": "ja-done-08", "language": "ja", "text": "お酢を入れるの", "finished": true, "tags": ["echo"], "prev": "お酢を半カップ入れてね。"}
+{"id": "ja-done-09", "language": "ja", "text": "卵と牛乳とパン、それだけ。", "finished": true, "tags": ["list"], "prev": "何を買うの？"}
+{"id": "ja-done-10", "language": "ja", "text": "二カップ半", "finished": true, "tags": ["number"], "prev": "水はどのくらい入れた？"}
+{"id": "ja-done-11", "language": "ja", "text": "明日、じゃなくて、金曜日に教えて。", "finished": true, "tags": ["repair"]}
+{"id": "ja-done-12", "language": "ja", "text": "フライパンに火がついた", "finished": true, "tags": ["emergency"]}
+{"id": "ja-open-01", "language": "ja", "text": "えっと、その。", "finished": false, "tags": ["filler"]}
+{"id": "ja-open-02", "language": "ja", "text": "なんていうか", "finished": false, "tags": ["filler"], "prev": "どんなにおい？"}
+{"id": "ja-open-03", "language": "ja", "text": "冷蔵庫を開けたんだけど、", "finished": false, "tags": ["connective"]}
+{"id": "ja-open-04", "language": "ja", "text": "洗濯をしようと思って", "finished": false, "tags": ["connective"]}
+{"id": "ja-open-05", "language": "ja", "text": "もし明日時間があったら。", "finished": false, "tags": ["connective"]}
+{"id": "ja-open-06", "language": "ja", "text": "昨日買ったズボンが", "finished": false, "tags": ["particle"]}
+{"id": "ja-open-07", "language": "ja", "text": "お風呂場の床に。", "finished": false, "tags": ["particle"]}
+{"id": "ja-open-08", "language": "ja", "text": "卵と牛乳と", "finished": false, "tags": ["list"], "prev": "何を買うの？"}
+{"id": "ja-open-09", "language": "ja", "text": "メーターの数字は、ゼロ、四、それから。", "finished": false, "tags": ["number"], "prev": "メーターの数字を読んで。"}
+{"id": "ja-open-10", "language": "ja", "text": "つまりお酢を", "finished": false, "tags": ["echo"], "prev": "重曹を入れてからお酢を入れてね。"}
+{"id": "ja-open-11", "language": "ja", "text": "大さじ二、じゃなくて、", "finished": false, "tags": ["repair"], "prev": "砂糖はどのくらい入れた？"}
+{"id": "ja-open-12", "language": "ja", "text": "ガスのにおいがするから窓を", "finished": false, "tags": ["emergency"]}
+{"id": "ja-amb-01", "language": "ja", "text": "それはちょっと。", "finished": true, "tags": ["connective"], "ambiguous": true, "prev": "漂白剤を使ってみる？"}
+{"id": "ja-amb-02", "language": "ja", "text": "玉ねぎとじゃがいも", "finished": true, "tags": ["list"], "ambiguous": true, "prev": "冷蔵庫に何がある？"}

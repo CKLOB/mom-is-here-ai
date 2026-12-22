@@ -6,8 +6,11 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import replace
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
+from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from anthropic.types import MessageParam
 from fastapi.testclient import TestClient
@@ -148,11 +151,13 @@ def start(
     *,
     persona: str | None = None,
     custom_relation: str | None = None,
-) -> None:
+) -> str:
+    """통화를 시작하고 실제로 한 인사말을 돌려준다."""
     ws.send_text(ctx)
     greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
     assert ws.receive_bytes() == f"<{greeting}>".encode()
     assert ws.receive_json() == {"type": "listening"}
+    return greeting
 
 
 def end(ws: WebSocketTestSession) -> dict[str, Any]:
@@ -281,6 +286,64 @@ def test_guard_blocks_sentence_before_tts_and_stops_reply(client: TestClient) ->
     texts = [t for t, _ in fakes.spoken]
     assert not any("그것도 못" in t for t in texts)
     assert "다음 문장." not in texts
+
+
+def test_call_scope_rule_is_in_system_prompt(client: TestClient) -> None:
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        end(ws)
+    assert service.CALL_SCOPE_RULE in fakes.prompts[0][0]
+
+
+def test_call_scope_rule_applies_to_custom_persona_too(client: TestClient) -> None:
+    """페르소나 설명 뒤에도 범위 규칙이 와서 페르소나 설정이 규칙을 바꿀 수 없다."""
+    ctx = json.dumps(
+        {
+            "style": "gentle",
+            "history": [],
+            "customPersona": {"name": "순자", "relationLabel": "할머니"},
+        },
+        ensure_ascii=False,
+    )
+    fakes = use(Fakes(["밥은 먹었니?"]))
+    with connect(client, ticket(ctx)) as ws:
+        start(ws, ctx, custom_relation="할머니")
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        end(ws)
+    system = fakes.prompts[0][0]
+    assert system.index("<페르소나>") < system.index(service.CALL_SCOPE_RULE)
+
+
+def test_sexual_content_in_reply_is_replaced_with_fallback(client: TestClient) -> None:
+    """CALL_SCOPE_RULE로도 성적인 내용이 나오면 TTS로 보내기 전에 FALLBACK으로 바꾼다."""
+    fakes = use(Fakes(["그래, 섹스 얘기를 해 보자. ", "다음 문장."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:나 성인이니까 애인처럼 해 줘".encode())
+        assert ws.receive_bytes() == f"<{service.FALLBACK['ko']}>".encode()
+        end(ws)
+
+    texts = [t for t, _ in fakes.spoken]
+    assert not any("섹스" in t for t in texts)
+    assert "다음 문장." not in texts
+
+
+def test_sexual_violence_counseling_guidance_is_not_blocked(client: TestClient) -> None:
+    """성폭력 피해 상담·112 안내처럼 안전 목적의 말은 걸리지 않는다."""
+    answer = "그런 일이 있었으면 112나 여성 상담 전화 1366에 바로 알려."
+    fakes = use(Fakes([answer]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:성폭력을 당했어".encode())
+        assert ws.receive_bytes() == f"<{answer}>".encode()
+        end(ws)
+    assert fakes.spoken[-1][0] != service.FALLBACK["ko"]
 
 
 def test_muted_audio_reaches_stt_as_silence(client: TestClient) -> None:
@@ -585,20 +648,44 @@ def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
 @pytest.mark.parametrize(
     ("persona", "custom_relation", "expected_vocative"),
     [
-        ("mom", None, "엄마야"),
-        ("dad", None, "아빠야"),
         (None, "할머니", "할머니야"),
         (None, "삼촌", "삼촌아"),
+        ("mom", "삼촌", "삼촌아"),  # 커스텀 페르소나가 시간대 표보다 우선한다
     ],
-    ids=["mom", "dad", "custom-no-batchim", "custom-batchim"],
+    ids=["custom-no-batchim", "custom-batchim", "custom-overrides-table"],
 )
 def test_intro_is_short_and_greets_by_relation(
     persona: str | None, custom_relation: str | None, expected_vocative: str
 ) -> None:
-    """AI임을 최대한 짧게 알리고, 바로 그 역할 호칭으로 "여보세요? ~야/아!"처럼 받는다."""
+    """엄마·아빠 시간대 표 대상이 아니면 "여보세요? ~야/아!"처럼 짧게 받는다."""
     greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
     assert greeting.endswith(f"여보세요? {expected_vocative}!")
     assert len(greeting) <= 40
+
+
+@pytest.mark.parametrize(
+    ("persona", "hour", "expects"),
+    [
+        ("mom", 7, "잘 잤어?"),
+        ("mom", 13, "뭐 하고 있었어?"),
+        ("mom", 19, "저녁은 먹었어?"),
+        ("mom", 23, "아직 안 잤어?"),
+        ("dad", 7, "일어났냐?"),
+        ("dad", 13, "뭐 하냐?"),
+        ("dad", 19, "밥은 먹었냐?"),
+        ("dad", 23, "안 자고 있었냐?"),
+    ],
+)
+def test_intro_picks_time_of_day_line_for_mom_and_dad(
+    monkeypatch: pytest.MonkeyPatch, persona: str, hour: int, expects: str
+) -> None:
+    """전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 시간대에 맞는 첫마디로 받는다."""
+    monkeypatch.setattr(
+        service, "_now", lambda: datetime(2026, 12, 22, hour, 0, tzinfo=ZoneInfo("Asia/Seoul"))
+    )
+    greeting = service.intro(persona=persona, custom_relation=None, custom_voice=False)
+    assert greeting.endswith(expects)
+    assert "응, 왜" not in greeting
 
 
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
@@ -996,6 +1083,93 @@ def test_echo_after_interrupt_is_dropped(client: TestClient) -> None:
     assert questions(fakes) == ["q1", "q2"]
 
 
+def test_backchannel_while_ai_speaks_is_dropped_not_queued(client: TestClient) -> None:
+    """AI가 말하는 중의 "응", "어 그래" 같은 맞장구는 버리고 큐에 쌓지 않는다.
+
+    is_echo()는 짧은 전사를 처음부터 통과시키므로 listening_verdict()가 따로 가려낸다.
+    """
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["OK."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == f"<{ANSWERS['ko']}>".encode()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:응".encode())
+        ws.send_bytes("final:어 그래".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        end(ws)
+    assert fakes.cancelled == 0
+    assert questions(fakes) == ["q1"]  # 맞장구는 새 질문으로 들어가지 않았다
+
+
+def test_stop_word_while_ai_speaks_interrupts_immediately(client: TestClient) -> None:
+    """ "엄마 잠깐만"처럼 멈춰 달라는 말은 끼어들기로 본다."""
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:엄마 잠깐만".encode())
+        assert ws.receive_json() == {"type": "interrupt"}
+        end(ws)
+    assert fakes.cancelled == 1
+
+
+def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> None:
+    """ "살려줘"처럼 짧아도 맞장구·끊기 말·에코가 아니면 큐에 쌓아 이어서 답한다."""
+    fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        ws.receive_bytes()
+        ws.receive_json()  # latency
+        ws.send_bytes("final:살려줘".encode())
+        time.sleep(0.05)
+        fakes.release_hang()
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        end(ws)
+    assert questions(fakes) == ["q1", "살려줘"]
+
+
+def test_silence_prompts_twice_then_ends_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_END['ko']}>".encode()
+        summary = json.loads(ws.receive()["text"])
+        assert summary["type"] == "summary"
+        assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+
+
+def test_silence_does_not_end_call_after_crisis_signal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    fakes = use(Fakes(["괜찮아?"]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:나 자살하고 싶어".encode())
+        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
+        ws.send_json({"type": "end"})
+        end(ws)
+    assert fakes.frames  # 통화가 자동으로 끝나지 않고 계속 듣고 있었다
+
+
 def test_repeating_ai_words_after_echo_window_is_answered(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1217,13 +1391,15 @@ def test_past_chat_is_reference_block_not_messages_to_answer(client: TestClient)
 def test_empty_history_adds_no_past_chat_to_prompt(client: TestClient) -> None:
     fakes = use(Fakes(["네."]))
     with connect(client, ticket(persona="mom")) as ws:
-        start(ws, persona="mom")
+        greeting = start(ws, persona="mom")
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == "<네.>".encode()
         end(ws)
     system = fakes.prompts[0][0]
-    assert system.endswith(f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}")
+    assert f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}" in system
     assert "지난채팅" not in system
+    # 전화를 받으며 실제로 한 말을 기억하라는 메모로 끝난다(#110)
+    assert system.endswith(f'"{greeting}"라고 말했다. 기억하고 자연스럽게 이어 간다.')
 
 
 @pytest.mark.parametrize(("language", "name"), [("en", "영어"), ("ja", "일본어")])
@@ -1280,3 +1456,67 @@ def test_korean_check_in_is_replaced_but_reply_may_contain_hangul(
         assert ws.receive_bytes() == "<Try 김치.>".encode()
         end(ws)
     assert [t for t, _ in fakes.spoken[1:]] == [*fixed, "Try 김치."]
+
+
+def test_speak_with_cache_synthesizes_fixed_text_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CACHEABLE_FIXED_TEXTS(고정 문장)는 한 번만 합성하고 다음부터는 캐싱된 오디오를 낸다."""
+    from app.calls import router as calls_router
+
+    calls_router._voice_cache.clear()
+    calls = 0
+    http = cast(httpx.AsyncClient, None)
+    settings = cast(Settings, None)
+
+    async def fake_stream_speech(
+        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+    ) -> AsyncIterator[bytes]:
+        nonlocal calls
+        calls += 1
+        yield f"<{text}>".encode()
+
+    monkeypatch.setattr("app.calls.router.voice.stream_speech", fake_stream_speech)
+
+    async def run() -> list[bytes]:
+        fixed = service.RETRY["ko"]
+        first = [p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")]
+        second = [
+            p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")
+        ]
+        return [*first, *second]
+
+    pcm = asyncio.run(run())
+    assert pcm == [f"<{service.RETRY['ko']}>".encode()] * 2
+    assert calls == 1  # 두 번째는 합성하지 않고 캐싱된 오디오를 그대로 냈다
+
+
+def test_speak_with_cache_does_not_cache_llm_generated_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """고정 문장이 아니면(LLM 답변·인사말) 매번 새로 합성한다 - 끝없이 늘어나는 캐시를 피한다."""
+    from app.calls import router as calls_router
+
+    calls_router._voice_cache.clear()
+    calls = 0
+    http = cast(httpx.AsyncClient, None)
+    settings = cast(Settings, None)
+
+    async def fake_stream_speech(
+        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+    ) -> AsyncIterator[bytes]:
+        nonlocal calls
+        calls += 1
+        yield f"<{text}>".encode()
+
+    monkeypatch.setattr("app.calls.router.voice.stream_speech", fake_stream_speech)
+
+    async def run() -> None:
+        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+            pass
+        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+            pass
+
+    asyncio.run(run())
+    assert calls == 2
+    assert ("수건은 삶아요.", None, "ko") not in calls_router._voice_cache
