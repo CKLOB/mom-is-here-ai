@@ -65,9 +65,9 @@ def main() -> int:
         def stream(system: str, messages: list[MessageParam]) -> Iterator[str]:
             return llm.stream(settings, model=settings.main_model, system=system, messages=messages)
 
-        def extract(system: str, prompt: str) -> TaskList | None:
+        def extract(system: str, prompt: str, output: type[TaskList]) -> TaskList | None:
             return llm.complete_json(
-                settings, model=settings.light_model, system=system, prompt=prompt, output=TaskList
+                settings, model=settings.light_model, system=system, prompt=prompt, output=output
             )
 
         lines = [answer_line(c, args.style, retrieve, stream, extract) for c in load_cases()]
