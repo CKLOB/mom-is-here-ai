@@ -1,0 +1,98 @@
+# 말 끝 판단 모델 시험 절차 (#108)
+
+통화는 지금 침묵이 1.5초 이어져야 발화를 확정한다. 짧은 침묵 뒤에 빠른 판단 모델로 "말이 끝났는지"를 확인하면 말을 끊지 않고 더 빨리 답할 수 있는지 잰다.
+이 시험은 통화 코드를 바꾸지 않는다. 결과를 보고 따로 정한다.
+
+## 판정기
+
+| 이름 | 내용 | 필요한 환경변수 |
+|---|---|---|
+| `rule` | 끝말만 보는 규칙 (기준선) | 없음 |
+| `jev-vercel` | Jev, Vercel AI Gateway 경유 | `AI_GATEWAY_API_KEY` |
+| `jev-cloudflare` | Jev, Cloudflare 경유 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` |
+| `llm` | 지금 `MAIN_MODEL`에 YES/NO로 묻기 (기준선) | `LLM_PROVIDER`에 따라 `AI_HUB_API_KEY` 또는 `ANTHROPIC_API_KEY` |
+
+키가 없는 판정기는 `SKIP:` 이유를 출력하고 건너뛴다. Vercel과 Cloudflare 가운데 하나만 있어도 된다.
+
+## 키 발급
+
+- **Vercel**: 대시보드 → AI Gateway → API Keys → Create API Key ([문서](https://vercel.com/docs/ai-gateway/authentication-and-byok))
+- **Cloudflare**: 대시보드 → Workers AI → Use REST API에서 API 토큰을 만들고 Account ID를 복사한다 ([문서](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)). 토큰에는 `Workers AI Read` 권한이 필요하다. Jev는 외부 모델이라 계정에 크레딧이 있어야 한다 ([문서](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)).
+
+키는 `.env`나 셸 환경변수로만 넣는다. 명령 인자로 주지 않는다. 출력과 결과 파일에는 키와 오류 본문이 남지 않는다.
+
+## 실행
+
+한국에서, 통화 서버와 비슷한 네트워크로 실행한다.
+
+```bash
+# 빠른 확인: 판정기마다 24문장, 60초 상한
+uv run python -m evals.turn_end --quick
+
+# 전체 문장
+uv run python -m evals.turn_end --out out/turn_end.json
+
+# 판정기·상한·문턱값 고르기
+uv run python -m evals.turn_end --judges jev-vercel llm --max-calls 60 --max-seconds 120 --threshold 0.8
+```
+
+- 호출은 한 번에 하나씩 한다. 문장마다 모든 판정기를 차례로 불러 같은 문장을 비교한다.
+- `--max-calls`는 판정기 하나의 상한이다. 총 호출 수는 판정기 수를 곱한 값이다.
+- `--max-seconds`에 닿으면 새 호출을 멈춘다. 이미 보낸 호출은 끝까지 기다리므로 조금 넘을 수 있다. LLM 호출의 제한 시간은 앱 설정(AI Hub 20초)을 따른다.
+- `--timeout`(기본 3초)보다 늦은 답은 모든 판정기에서 타임아웃으로 센다.
+- 5번 연속 실패한 판정기는 중단하고 종료 코드 1로 끝낸다.
+- 모델 버전은 `--vercel-model`, `--cloudflare-model`로 바꾼다. 별칭이 가리키는 버전은 바뀔 수 있으므로 문턱값을 정할 때는 버전이 붙은 ID를 쓴다.
+- `out/`은 아직 `.gitignore`에 없다. 결과 파일을 커밋하지 않는다.
+
+## 시험 문장
+
+`evals/turn_end.jsonl`에 지어낸 문장 187개가 있다 (ko 135, en 26, ja 26). 실제 사용자 발화를 넣지 않는다.
+
+- `text`: 침묵이 생긴 순간까지의 전사. 문장부호가 있는 것과 없는 것이 반반이다. 끊긴 말에 마침표가 찍힌 경우도 있다.
+- `prev`: 바로 앞에 AI가 한 말. "응", "삼백 그램" 같은 짧은 답은 이것이 있어야 판단할 수 있다.
+- `ambiguous`: 사람마다 판단이 다를 수 있는 문장. 정확도를 따로 낸다.
+- `tags`: `question` 질문, `statement` 평서, `request` 부탁, `backchannel` 짧은 대답, `filler` 머뭇거림, `connective` 연결어미로 끝남, `particle` 조사·꾸미는 말에서 끊김, `list` 목록, `number` 숫자, `echo` 되묻기, `repair` 고쳐 말하기, `emergency` 응급
+
+정답은 한 사람이 정한 값이다. 쓰기 전에 다른 사람이 한 번 훑어보는 것이 좋다.
+
+## 결과 읽는 법
+
+- **말 끊김**: 덜 끝났는데 끝났다고 한 비율. 가장 중요하다. 사용자의 말을 끊는다.
+- **더 기다림**: 끝났는데 아니라고 한 비율. 지금처럼 1.5초를 기다릴 뿐이라 덜 나쁘다.
+- **새 연결**: 첫 요청과 실패 바로 다음 요청의 시간. p50·p90·p95에서 뺀다.
+- **실패·타임아웃**: 정확도에서 빼고 따로 센다. 정확도만 보지 말고 함께 본다.
+- **문턱값별**: 문턱값을 올리면 말 끊김이 줄고 더 기다림이 는다. 확률을 주는 Jev만 나온다.
+- **절약(추정)**: 침묵 T초 뒤 판정하고, 끝났다고 하면 바로 답하고, 아니면 1.5초까지 기다린다고 가정한 값이다. 끝난 말 하나당 `1500 - T - 응답 시간`을 평균한다(0보다 작으면 0). 중간 전사가 늦게 오는 시간과 판정 뒤 사용자가 말을 잇는 경우는 들어 있지 않다. 실제 통화에서 다시 재야 한다.
+
+## 통과 기준 (제안)
+
+아직 합의한 기준이 아니다. 분명한 문장, 전체 실행 기준이다.
+
+| 항목 | 제안 값 |
+|---|---|
+| 한국어 말 끊김 | 5% 이하 (61문장 중 3개 이하) |
+| 영어·일본어 말 끊김 | 각각 12문장 중 1개 이하 |
+| 한국어 더 기다림 | 30% 이하 |
+| 응답 시간 p95 | 400ms 이하 |
+| 실패 + 타임아웃 | 1% 이하 |
+| 기준선 비교 | 말 끊김이 `rule`과 `llm`보다 높지 않음 |
+
+문장이 적어 1~2개 차이는 우연일 수 있다. 문턱값을 이 문장으로 고르면 결과가 실제보다 좋게 나온다. 통과하면 실기기 통화에서 말 끊김을 다시 센다([음성 측정 절차 §3-3](voice-listening-and-latency.md#3-3-말-끝-판단-시간-고르기-call_stt_silence_secs)).
+
+## API 출처 (2026-12-22 확인)
+
+| 항목 | Vercel AI Gateway | Cloudflare |
+|---|---|---|
+| 주소 | `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone` | `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run` |
+| 인증 | `Authorization: Bearer <키>` | `Authorization: Bearer <토큰>` |
+| 모델 ID | `typesafe-ai/jev` | `typesafe/jev` |
+| 본문 | `model`, `state`, `questions` | `model`, `input.state`, `input.questions` |
+| 문서 | [TypeSafe API](https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe) | [Jev 모델](https://developers.cloudflare.com/ai/models/typesafe/jev/) |
+
+질문 종류는 예/아니오 확률을 주는 [`noul`](https://docs.typesafe.ai/primitives/noul)이다. 확률은 `answers.<질문 이름>.noul`에 온다. 버전 목록은 [TypeSafe 모델 문서](https://docs.typesafe.ai/models)에 있다.
+
+문서로 확인하지 못한 것:
+
+- 한국어·일본어 정확도와 한국에서의 응답 시간. 이 시험으로 잰다.
+- Cloudflare REST 응답을 `result`로 감싸는지. 모델 문서의 예시에는 없고 [Workers AI REST 예시](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)에는 있다. 도구는 둘 다 받는다.
+- `typesafe-ai/jev`와 `typesafe/jev`가 실행 시점에 가리키는 정확한 버전. Cloudflare 문서는 1.13이라고 적는다.
