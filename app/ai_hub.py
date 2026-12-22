@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 
 import httpx
@@ -17,7 +18,6 @@ from pydantic import BaseModel, ValidationError
 from app.config import Settings
 from app.errors import ProblemError
 
-_sync_slot = threading.BoundedSemaphore(1)
 request_id: ContextVar[str] = ContextVar("ai_request_id", default="")
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.StreamHandler())
@@ -146,28 +146,36 @@ def _post(
     raise AssertionError("unreachable")
 
 
+@lru_cache
+def _concurrency_slot(limit: int) -> threading.BoundedSemaphore:
+    # 크기별로 세마포어를 하나씩 캐싱한다. 운영은 같은 설정값을 쓰므로 사실상 전역 하나다
+    return threading.BoundedSemaphore(limit)
+
+
 @contextmanager
-def _slot() -> Iterator[None]:
-    if not _sync_slot.acquire(timeout=5):
+def _slot(settings: Settings) -> Iterator[None]:
+    slot = _concurrency_slot(settings.ai_hub_max_concurrency)
+    if not slot.acquire(timeout=5):
         raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "LLM concurrency limit", retryable=True)
     try:
         yield
     finally:
-        _sync_slot.release()
+        slot.release()
 
 
 @asynccontextmanager
-async def _aslot() -> AsyncIterator[None]:
+async def _aslot(settings: Settings) -> AsyncIterator[None]:
+    slot = _concurrency_slot(settings.ai_hub_max_concurrency)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 5
-    while not _sync_slot.acquire(blocking=False):
+    while not slot.acquire(blocking=False):
         if loop.time() >= deadline:
             raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "LLM concurrency limit", retryable=True)
         await asyncio.sleep(0.05)
     try:
         yield
     finally:
-        _sync_slot.release()
+        slot.release()
 
 
 def _headers(settings: Settings) -> dict[str, str]:
@@ -229,7 +237,7 @@ def _json_response(response: httpx.Response) -> dict[str, Any]:
 
 def complete(settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int) -> str:
     try:
-        with _slot(), http_client() as client:
+        with _slot(settings), http_client() as client:
             response = _post(
                 client,
                 settings,
@@ -267,7 +275,7 @@ def complete_json[T: BaseModel](
             {"type": "text", "text": prompt},
         ]
     try:
-        with _slot(), http_client() as client:
+        with _slot(settings), http_client() as client:
             response = _post(
                 client,
                 settings,
@@ -292,7 +300,7 @@ def stream(
     started = time.monotonic()
     try:
         with (
-            _slot(),
+            _slot(settings),
             http_client() as client,
             client.stream(
                 "POST",
@@ -343,7 +351,7 @@ async def astream(
     started = time.monotonic()
     try:
         async with (
-            _aslot(),
+            _aslot(settings),
             _async_http_client() as client,
             client.stream(
                 "POST",
