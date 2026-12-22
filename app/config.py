@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # 복제 음색(티켓 voiceId)과 달리 합성 음성 안내를 하지 않는다
     call_mom_voice_id: str | None = None
     call_dad_voice_id: str | None = None
+    # 기본 음성(call_mom_voice_id·call_dad_voice_id) 합성이 실패하면(VOICE_NOT_FOUND 등)
+    # 통화 중에도 이걸로 바꿔 이어간다. 아빠는 이 음성으로 바뀌면 말투도 standard로 돌아간다
+    call_mom_voice_id_fallback: str | None = None
+    call_dad_voice_id_fallback: str | None = None
     # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
     call_ticket_secret: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다

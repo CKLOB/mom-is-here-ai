@@ -9,7 +9,7 @@ import asyncio
 import base64
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
@@ -201,19 +201,29 @@ async def stream_speech(
     text: str,
     voice_id: str | None,
     language: Language = "ko",
+    voice_settings: Mapping[str, float] | None = None,
 ) -> AsyncIterator[bytes]:
     """텍스트를 PCM 16kHz 음성으로 합성하며 받는 대로 낸다 (스트리밍 TTS, 통화용 Flash 모델).
 
+    voice_settings(stability·similarity_boost·style·speed)를 주면 페르소나별 목소리 특성을
+    적용한다. 없으면 제공자 기본값이다.
     청크는 짝수 바이트로 잘라 16비트 샘플이 두 프레임에 갈리지 않게 한다.
     https://elevenlabs.io/docs/api-reference/text-to-speech/stream
     """
+    body: dict[str, Any] = {
+        "text": text,
+        "model_id": settings.call_tts_model,
+        "language_code": language,
+    }
+    if voice_settings:
+        body["voice_settings"] = dict(voice_settings)
     with _upstream_errors():
         async with http.stream(
             "POST",
             f"{_BASE_URL}/text-to-speech/{voice_id or settings.tts_voice_id}/stream",
             headers=_headers(settings),
             params={"output_format": f"pcm_{CALL_SAMPLE_RATE}"},
-            json={"text": text, "model_id": settings.call_tts_model, "language_code": language},
+            json=body,
         ) as response:
             if response.is_error:
                 await response.aread()
