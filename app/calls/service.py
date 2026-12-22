@@ -233,6 +233,21 @@ CHECK_IN: dict[Language, str] = {
     "en": "I was just calling to check in. How have you been lately?",
     "ja": "ちょっと気になって電話したよ。最近どうしてる？",
 }
+# 내용이 바뀌지 않는 고정 문장. 매번 새로 합성하지 않고 TTS 오디오를 캐싱해도 되는 대상이다
+# (app/calls/router.py). LLM이 만든 답변이나 인사말(시각·커스텀 호칭에 따라 달라진다)은
+# 넣지 않는다 - 끝없이 늘어나는 캐시가 되면 안 된다
+CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
+    {
+        *CLOSING.values(),
+        *FALLBACK.values(),
+        *RETRY.values(),
+        *SILENCE_PROMPT.values(),
+        *SILENCE_END.values(),
+        *CRISIS_WAIT.values(),
+        *CHECK_IN.values(),
+    }
+)
+
 _HANGUL = re.compile(r"[ᄀ-ᇿㄱ-ㆎ가-힣]")
 # 안부 생성을 기다리는 상한. 시작 안내가 재생되는 동안 만들므로 그 길이와 비슷하게 둔다
 CHECK_IN_TIMEOUT_SECONDS = 4.0

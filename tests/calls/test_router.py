@@ -7,9 +7,10 @@ import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from anthropic.types import MessageParam
 from fastapi.testclient import TestClient
@@ -1397,3 +1398,67 @@ def test_korean_check_in_is_replaced_but_reply_may_contain_hangul(
         assert ws.receive_bytes() == "<Try 김치.>".encode()
         end(ws)
     assert [t for t, _ in fakes.spoken[1:]] == [*fixed, "Try 김치."]
+
+
+def test_speak_with_cache_synthesizes_fixed_text_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CACHEABLE_FIXED_TEXTS(고정 문장)는 한 번만 합성하고 다음부터는 캐싱된 오디오를 낸다."""
+    from app.calls import router as calls_router
+
+    calls_router._voice_cache.clear()
+    calls = 0
+    http = cast(httpx.AsyncClient, None)
+    settings = cast(Settings, None)
+
+    async def fake_stream_speech(
+        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+    ) -> AsyncIterator[bytes]:
+        nonlocal calls
+        calls += 1
+        yield f"<{text}>".encode()
+
+    monkeypatch.setattr("app.calls.router.voice.stream_speech", fake_stream_speech)
+
+    async def run() -> list[bytes]:
+        fixed = service.RETRY["ko"]
+        first = [p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")]
+        second = [
+            p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")
+        ]
+        return [*first, *second]
+
+    pcm = asyncio.run(run())
+    assert pcm == [f"<{service.RETRY['ko']}>".encode()] * 2
+    assert calls == 1  # 두 번째는 합성하지 않고 캐싱된 오디오를 그대로 냈다
+
+
+def test_speak_with_cache_does_not_cache_llm_generated_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """고정 문장이 아니면(LLM 답변·인사말) 매번 새로 합성한다 - 끝없이 늘어나는 캐시를 피한다."""
+    from app.calls import router as calls_router
+
+    calls_router._voice_cache.clear()
+    calls = 0
+    http = cast(httpx.AsyncClient, None)
+    settings = cast(Settings, None)
+
+    async def fake_stream_speech(
+        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+    ) -> AsyncIterator[bytes]:
+        nonlocal calls
+        calls += 1
+        yield f"<{text}>".encode()
+
+    monkeypatch.setattr("app.calls.router.voice.stream_speech", fake_stream_speech)
+
+    async def run() -> None:
+        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+            pass
+        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+            pass
+
+    asyncio.run(run())
+    assert calls == 2
+    assert ("수건은 삶아요.", None, "ko") not in calls_router._voice_cache
