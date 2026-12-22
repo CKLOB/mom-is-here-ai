@@ -150,11 +150,13 @@ def start(
     *,
     persona: str | None = None,
     custom_relation: str | None = None,
-) -> None:
+) -> str:
+    """통화를 시작하고 실제로 한 인사말을 돌려준다."""
     ws.send_text(ctx)
     greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
     assert ws.receive_bytes() == f"<{greeting}>".encode()
     assert ws.receive_json() == {"type": "listening"}
+    return greeting
 
 
 def end(ws: WebSocketTestSession) -> dict[str, Any]:
@@ -1243,13 +1245,15 @@ def test_past_chat_is_reference_block_not_messages_to_answer(client: TestClient)
 def test_empty_history_adds_no_past_chat_to_prompt(client: TestClient) -> None:
     fakes = use(Fakes(["네."]))
     with connect(client, ticket(persona="mom")) as ws:
-        start(ws, persona="mom")
+        greeting = start(ws, persona="mom")
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == "<네.>".encode()
         end(ws)
     system = fakes.prompts[0][0]
-    assert system.endswith(f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}")
+    assert f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}" in system
     assert "지난채팅" not in system
+    # 전화를 받으며 실제로 한 말을 기억하라는 메모로 끝난다(#110)
+    assert system.endswith(f'"{greeting}"라고 말했다. 기억하고 자연스럽게 이어 간다.')
 
 
 @pytest.mark.parametrize(("language", "name"), [("en", "영어"), ("ja", "일본어")])

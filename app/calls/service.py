@@ -161,6 +161,16 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
+# 통화 시작에 실제로 한 인사말을 시스템 프롬프트에 남긴다. 그러지 않으면 "뭐 해?"라고 전화를
+# 받아 놓고 바로 다음 답에서 그 말을 한 적 없는 것처럼 군다(#110)
+_GREETING_NOTE: dict[Language, str] = {
+    "ko": '방금 전화를 받으며 "{greeting}"라고 말했다. 기억하고 자연스럽게 이어 간다.',
+    "en": (
+        'You just answered the call by saying "{greeting}". '
+        "Remember you said that and continue naturally."
+    ),
+    "ja": "電話に出た直後に「{greeting}」と言った。そう言ったことを覚えて自然に続ける。",
+}
 # 맥락 history(지난 채팅)를 담는 참고 블록의 지시. 대화 메시지로 넘기면 모델이 지난 질문에 전부
 # 다시 답한다
 PAST_CHAT_RULE = (
@@ -443,8 +453,18 @@ class Call:
         # 이번 통화의 기록만 담는다. 지난 채팅(ctx.history)은 시스템 프롬프트의 참고 블록으로만 쓴다
         self.history: list[ChatTurn] = []
         self.past_chat = _past_chat(ctx.history)
+        # 통화 시작에 실제로 한 말. history에는 안 남지만("뭐 해?"라고 전화를 받아 놓고 그
+        # 사실을 모르면 안 됨) 시스템 프롬프트에 기억 메모로 넣는다
+        custom_relation = ctx.custom_persona.relation_label if ctx.custom_persona else None
+        self.greeting = intro(
+            persona=ticket.persona,
+            custom_relation=custom_relation,
+            custom_voice=bool(ticket.voice_id),
+            language=self.language,
+        )
         # 시스템 프롬프트의 맨 끝. 한국어 통화는 지난 채팅으로 끝난다
-        self.prompt_tail = self.past_chat
+        self.prompt_tail = f"\n\n{_GREETING_NOTE[self.language].format(greeting=self.greeting)}"
+        self.prompt_tail += self.past_chat
         if self.language != "ko":
             self.prompt_tail += f"\n\n{in_language(CALL_LANGUAGE_RULE, self.language)}"
         profile = None if ctx.custom_persona else ctx.parent_profile
@@ -464,16 +484,8 @@ class Call:
 
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
-        custom = bool(self.ticket.voice_id)
-        relation = self.ctx.custom_persona.relation_label if self.ctx.custom_persona else None
-        greeting = intro(
-            persona=self.ticket.persona,
-            custom_relation=relation,
-            custom_voice=custom,
-            language=self.language,
-        )
-        self.spoken.append(greeting)
-        async for pcm in self.deps.speak(greeting, self.voice_id, self.language):
+        self.spoken.append(self.greeting)
+        async for pcm in self.deps.speak(self.greeting, self.voice_id, self.language):
             await self._play(pcm)
         await _send(self.ws, Listening())
         try:
