@@ -278,6 +278,8 @@ def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestCli
         assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
         ws.receive_json()  # latency
         time.sleep(0.05)  # 첫 문장(1ms 미만 분량) 재생이 끝난 뒤 말한다
+        # 부분 전사가 연속으로 이어져야 끼어든다 (에코·잡음은 한 번으로 끝나는 경우가 많다)
+        ws.send_bytes(b"partial:wait")
         ws.send_bytes(b"partial:wait")
         assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
@@ -292,19 +294,37 @@ def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestCli
     ]
 
 
-def test_short_partial_transcript_does_not_interrupt(client: TestClient) -> None:
-    """에코·잡음으로 보이는 한 글자짜리 부분 전사는 끼어들기를 일으키지 않는다."""
+def test_single_partial_transcript_does_not_interrupt(client: TestClient) -> None:
+    """에코로 한 번만 스친 부분 전사는 길이가 있어도 연속되지 않으면 끼어들지 않는다."""
     fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
         ws.receive_json()  # latency
-        time.sleep(0.05)  # 첫 문장 재생이 끝난 뒤 말한다
-        ws.send_bytes(b"partial:a")
+        time.sleep(0.05)
         ws.send_bytes(b"partial:wait")
-        assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
+        assert ws.receive_json() == {"type": "interrupt"}
+        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        end(ws)
+
+    assert fakes.cancelled == 1
+
+
+def test_short_partial_transcripts_never_interrupt_even_if_repeated(client: TestClient) -> None:
+    """에코·잡음으로 보이는 한 글자짜리 부분 전사는 아무리 이어져도 끼어들기를 일으키지 않는다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)
+        ws.send_bytes(b"partial:a")
+        ws.send_bytes(b"partial:a")
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_json() == {"type": "interrupt"}
         assert ws.receive_bytes() == "<알겠어요.>".encode()
         end(ws)
 
@@ -335,6 +355,7 @@ def test_barge_in_keeps_only_sentences_already_played(client: TestClient) -> Non
         assert ws.receive_bytes() == LONG_PCM
         # 짧은 문장은 재생이 끝났고, 2초 분량인 긴 문장은 아직 재생 중이다
         time.sleep(0.05)
+        ws.send_bytes(b"partial:wait")
         ws.send_bytes(b"partial:wait")
         assert ws.receive_json() == {"type": "interrupt"}
         ws.send_bytes(b"final:q2")
