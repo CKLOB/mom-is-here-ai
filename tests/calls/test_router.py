@@ -292,6 +292,25 @@ def test_user_speech_while_ai_speaks_cancels_reply_and_tells_app(client: TestCli
     ]
 
 
+def test_short_partial_transcript_does_not_interrupt(client: TestClient) -> None:
+    """에코·잡음으로 보이는 한 글자짜리 부분 전사는 끼어들기를 일으키지 않는다."""
+    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
+        ws.receive_json()  # latency
+        time.sleep(0.05)  # 첫 문장 재생이 끝난 뒤 말한다
+        ws.send_bytes(b"partial:a")
+        ws.send_bytes(b"partial:wait")
+        assert ws.receive_json() == {"type": "interrupt"}
+        ws.send_bytes(b"final:q2")
+        assert ws.receive_bytes() == "<알겠어요.>".encode()
+        end(ws)
+
+    assert fakes.cancelled == 1
+
+
 def test_app_interrupt_control_cancels_reply(client: TestClient) -> None:
     fakes = use(Fakes(["첫 문장이에요. ", HANG]))
     with connect(client, ticket()) as ws:
@@ -462,6 +481,12 @@ def test_max_duration_says_closing_sentence_then_summary_and_close(settings: Set
     finally:
         app.dependency_overrides.clear()
     assert "towel" in fakes.summary_prompts[0]
+
+
+def test_call_rule_tells_model_not_to_repeat_ai_disclosure() -> None:
+    """시작 안내에서 이미 AI임을 밝혔으니 매 답변마다 다시 밝히지 않는다. 사칭은 여전히 금지한다."""
+    assert "답변마다 다시 AI임을 밝히지 않고" in service.CALL_RULE
+    assert "실제 그 사람이라고 단정" in service.CALL_RULE
 
 
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(

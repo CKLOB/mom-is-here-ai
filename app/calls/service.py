@@ -75,7 +75,11 @@ class CallDeps:
 
 CALL_RULE = (
     "지금은 음성 통화다. 소리 내어 읽을 말만 짧은 구어체로 한두 문장씩 말한다. "
-    "목록·마크다운·표·이모지·URL을 쓰지 않는다."
+    "목록·마크다운·표·이모지·URL을 쓰지 않는다. "
+    "통화 시작 안내에서 이미 AI와 하는 통화라고 밝혔으니, 사용자가 엄마·아빠라고 불러도 "
+    "답변마다 다시 AI임을 밝히지 않고 자연스럽게 그 역할의 말투로 대화를 잇는다. "
+    "다만 네가 실제 그 사람이라고 단정하거나, 실제로 하지 않은 말을 그 사람이 한 말로 "
+    "지어내지는 않는다."
 )
 # 티켓 persona별 말투 지시
 PERSONA_RULE = {
@@ -105,6 +109,9 @@ MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
 # 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
 _SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
 _QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
+# 실기기 QA에서 AI 목소리가 마이크로 되돌아오는 에코·잡음이 한두 글자 부분 전사로 잡혀 매번
+# 끼어들기가 걸린다는 문제가 나왔다. 이 길이 미만인 부분 전사는 끼어들기로 보지 않는다.
+MIN_INTERRUPT_CHARS = 2
 
 
 def intro(*, custom_voice: bool) -> str:
@@ -321,10 +328,13 @@ class Call:
     async def _listen(self) -> None:
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames()):
-            if not heard.text.strip():
+            text = heard.text.strip()
+            if not text:
                 continue
-            # AI가 말하는 중에 사용자 발화(부분 전사 포함)가 들리면 끼어들기다
-            await self._interrupt()
+            # AI가 말하는 중에 사용자 발화(부분 전사 포함)가 들리면 끼어들기다.
+            # 에코·잡음으로 보이는 아주 짧은 부분 전사는 끼어들기로 보지 않는다
+            if heard.final or len(text) >= MIN_INTERRUPT_CHARS:
+                await self._interrupt()
             if heard.final:
                 self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
