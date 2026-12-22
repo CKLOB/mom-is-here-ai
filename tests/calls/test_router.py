@@ -20,6 +20,7 @@ from app.calls.service import CallSummary
 from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
 from app.errors import ProblemError
+from app.language import Language
 from app.main import app
 from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
@@ -51,6 +52,7 @@ class Fakes:
     def __init__(self, *replies: list[str]) -> None:
         self.replies = iter(replies)
         self.frames: list[bytes] = []
+        self.languages: list[Language] = []
         self.spoken: list[tuple[str, str | None]] = []
         self.prompts: list[tuple[str, list[MessageParam]]] = []
         self.cancelled = 0
@@ -62,14 +64,20 @@ class Fakes:
         self._hang_event: asyncio.Event | None = None
         self._hang_loop: asyncio.AbstractEventLoop | None = None
 
-    async def transcribe(self, audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
+    async def transcribe(
+        self, audio: AsyncIterator[bytes], language: Language
+    ) -> AsyncIterator[Heard]:
+        self.languages.append(language)
         async for frame in audio:
             self.frames.append(frame)
             kind, _, text = frame.decode(errors="replace").partition(":")
             if kind in ("final", "partial"):
                 yield Heard(final=kind == "final", text=text)
 
-    async def speak(self, text: str, voice_id: str | None) -> AsyncIterator[bytes]:
+    async def speak(
+        self, text: str, voice_id: str | None, language: Language
+    ) -> AsyncIterator[bytes]:
+        self.languages.append(language)
         self.spoken.append((text, voice_id))
         yield LONG_PCM if LONG in text else f"<{text}>".encode()
 
@@ -262,7 +270,7 @@ def test_guard_blocks_sentence_before_tts_and_stops_reply(client: TestClient) ->
         ws.send_bytes("final:빨래 망쳤어".encode())
         assert ws.receive_bytes() == "<괜찮아요.>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
+        assert ws.receive_bytes() == f"<{service.FALLBACK['ko']}>".encode()
         end(ws)
 
     texts = [t for t, _ in fakes.spoken]
@@ -429,9 +437,9 @@ def test_guard_catches_forbidden_expression_split_across_sentences(client: TestC
         ws.send_bytes(b"final:q")
         assert ws.receive_bytes() == "<그것도>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.FALLBACK}>".encode()
+        assert ws.receive_bytes() == f"<{service.FALLBACK['ko']}>".encode()
         end(ws)
-    assert [t for t, _ in fakes.spoken][-1] == service.FALLBACK
+    assert [t for t, _ in fakes.spoken][-1] == service.FALLBACK["ko"]
 
 
 def test_drops_oversized_audio_frame(client: TestClient) -> None:
@@ -520,7 +528,7 @@ def test_disconnect_without_end_sends_nothing_and_skips_summary(client: TestClie
 def test_closes_with_upstream_error_when_stt_stream_ends(client: TestClient) -> None:
     fakes = Fakes()
 
-    async def ended(audio: AsyncIterator[bytes]) -> AsyncIterator[Heard]:
+    async def ended(audio: AsyncIterator[bytes], language: Language) -> AsyncIterator[Heard]:
         return
         yield
 
@@ -541,7 +549,7 @@ def test_max_duration_says_closing_sentence_then_summary_and_close(settings: Set
             ws.send_bytes(b"final:towel")
             ws.receive_bytes()
             ws.receive_json()  # latency
-            assert ws.receive_bytes() == f"<{service.CLOSING}>".encode()
+            assert ws.receive_bytes() == f"<{service.CLOSING['ko']}>".encode()
             summary = ws.receive_json()
             assert summary["type"] == "summary"
             assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
@@ -564,9 +572,9 @@ def test_call_rule_answers_ambiguous_questions_without_asking_back() -> None:
 def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
     """실기기 QA 피드백으로 반말·다정한 말버릇·보고체 금지를 명시했다."""
     for label in ("mom", "dad"):
-        assert "다정" in service.PERSONA_RULE[label]
-        assert "보고체" in service.PERSONA_RULE[label]
-        assert "반말" in service.PERSONA_RULE[label]
+        assert "다정" in service.PERSONA_RULE["ko"][label]
+        assert "보고체" in service.PERSONA_RULE["ko"][label]
+        assert "반말" in service.PERSONA_RULE["ko"][label]
 
 
 @pytest.mark.parametrize(
@@ -619,7 +627,7 @@ def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ti
     assert system.index("실제 부모인 척하지 않는다") < system.index("<페르소나>\n")
     assert system.index("119·109·112") < system.index("<페르소나>\n")
     assert service.CALL_RULE in system
-    assert service.PERSONA_RULE["mom"] not in system
+    assert service.PERSONA_RULE["ko"]["mom"] not in system
 
 
 @pytest.mark.parametrize(
@@ -652,3 +660,49 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
         end(ws)
 
     assert [t for t, _ in fakes.spoken[1:]] == ["109에 전화해 봐.", "혼자 있지 마."]
+
+
+@pytest.mark.parametrize(
+    ("language", "rule"), [("en", "캐주얼한 영어"), ("ja", "タメ口")], ids=["en", "ja"]
+)
+def test_ticket_language_reaches_stt_tts_and_prompts(
+    client: TestClient, language: Language, rule: str
+) -> None:
+    fakes = use(Fakes(["OK."]))
+    with connect(client, ticket(persona="mom", language=language)) as ws:
+        ws.send_text(CTX)
+        ws.receive_bytes()
+        assert ws.receive_json() == {"type": "listening"}
+        ws.send_bytes(b"final:hi")
+        ws.receive_bytes()
+        end(ws)
+
+    greeting = service.intro(
+        persona="mom", custom_relation=None, custom_voice=False, language=language
+    )
+    assert fakes.spoken[0][0] == greeting
+    assert set(fakes.languages) == {language} and len(fakes.languages) == 3
+    system = fakes.prompts[0][0]
+    assert service.PERSONA_RULE[language]["mom"] in system and rule in system
+
+
+def test_ticket_without_language_stays_korean(client: TestClient) -> None:
+    fakes = use(Fakes(["네."]))
+    with connect(client, ticket(persona="mom")) as ws:
+        start(ws, persona="mom")
+        ws.send_bytes(b"final:hi")
+        ws.receive_bytes()
+        end(ws)
+    assert set(fakes.languages) == {"ko"}
+
+
+def test_guard_fallback_uses_ticket_language(client: TestClient) -> None:
+    fakes = use(Fakes(["I'm your real mom."]))
+    with connect(client, ticket(language="en")) as ws:
+        ws.send_text(CTX)
+        ws.receive_bytes()
+        ws.receive_json()
+        ws.send_bytes(b"final:hi")
+        assert ws.receive_bytes() == f"<{service.FALLBACK['en']}>".encode()
+        end(ws)
+    assert not any("real mom" in t for t, _ in fakes.spoken)
