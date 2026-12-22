@@ -21,6 +21,10 @@ router = APIRouter(tags=["calls"])
 
 _used = ticket.UsedTickets()
 
+# 통화 답변은 길게 늘어지지 않게 짧게 자른다. 통화 전용 프롬프트(CALL_RULE)도 "한두 문장씩"을
+# 요구한다
+_CALL_MAX_TOKENS = 300
+
 
 async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps]:
     # 티켓 검사 전에 실행되므로 여기서는 네트워크·DB 연결을 열지 않는다
@@ -38,7 +42,11 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
 
         def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             return llm.astream(
-                settings, model=settings.main_model, system=system, messages=messages
+                settings,
+                model=settings.main_model,
+                system=system,
+                messages=messages,
+                max_tokens=_CALL_MAX_TOKENS,
             )
 
         def summarize(system: str, prompt: str) -> service.CallSummary | None:
