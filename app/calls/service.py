@@ -17,7 +17,6 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 
 from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
@@ -162,6 +161,10 @@ ECHO_SECONDS = 3.0
 _ECHO_MIN_LETTERS: dict[Language, int] = {"ko": 8, "en": 20, "ja": 8}
 # 에코로 볼 때 허용하는 전사 오류. 글자 10개마다 하나
 _ECHO_LETTERS_PER_ERROR = 10
+# 오류를 허용하는 비교는 글자 수의 곱만큼 걸린다. 이벤트 루프를 막지 않게 길이를 제한한다.
+# 더 긴 전사는 그대로 들어 있을 때만 에코로 본다
+_ECHO_MAX_LETTERS = 300
+_ECHO_MAX_SPOKEN = 1000
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -257,19 +260,24 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
     if h in s:
         return True
     errors = len(h) // _ECHO_LETTERS_PER_ERROR
+    if not errors or len(h) > _ECHO_MAX_LETTERS:
+        return False
+    s = s[-_ECHO_MAX_SPOKEN:]
     # 앞뒤 두 글자는 정확히 맞아야 한다: 오류 허용치가 "왜?" 같은 덧붙인 말을 삼키지 않게 한다
-    starts = [i for i in range(len(s)) if s.startswith(h[:2], i)] if errors else []
-    for i in starts:
-        ops = SequenceMatcher(None, s[i : i + len(h) + errors], h, autojunk=False).get_opcodes()
-        if ops[-1][0] == "delete":  # 전사가 AI 말보다 먼저 끝났다
-            ops.pop()
-        tag, _, _, j1, j2 = ops[-1]
-        if tag != "equal" or j2 - j1 < 2:
-            continue
-        changed = [(a2 - a1, b2 - b1) for tag, a1, a2, b1, b2 in ops if tag != "equal"]
-        if all(ai >= user for ai, user in changed) and sum(ai for ai, _ in changed) <= errors:
-            return True
-    return False
+    # AI 말에서 여기까지 맞춘 위치 → 그때까지의 최소 오류 수. 위치 오름차순이다
+    ends = {i + 2: 0 for i in range(len(s)) if s.startswith(h[:2], i)}
+    for letter in h[2:]:
+        reached: dict[int, int] = {}
+        skipped = errors + 1  # 바로 앞 위치에서 AI 말 한 글자를 건너뛰고 온 오류 수
+        for at in range(min(ends, default=0), min(max(ends, default=0) + errors + 1, len(s))):
+            cost = min(ends.get(at, errors + 1), skipped)
+            skipped = cost + 1
+            if (total := cost + (s[at] != letter)) <= errors:
+                reached[at + 1] = total
+        if not reached:
+            return False
+        ends = reached
+    return any(s[end - 2 : end] == h[-2:] for end in ends)
 
 
 def context_hash(raw: bytes) -> str:

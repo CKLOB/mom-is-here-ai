@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from app.calls.service import RETRY, intro, is_echo, split_sentences
@@ -135,3 +137,11 @@ def test_echo_of_fixed_sentences_is_detected(language: Language) -> None:
     said = intro(persona="mom", custom_relation=None, custom_voice=False, language=language)
     for sentence in (RETRY[language], said):
         assert is_echo(sentence, sentence, language)
+
+
+def test_echo_check_stays_fast_on_repetitive_speech() -> None:
+    """같은 글자가 길게 이어져도 이벤트 루프를 오래 막지 않는다."""
+    began = time.perf_counter()
+    assert not is_echo("하" * 150 + "호" * 149, "하" * 5000, "ko")
+    assert not is_echo("하" * 2000 + "호", "하" * 5000, "ko")
+    assert time.perf_counter() - began < 1
