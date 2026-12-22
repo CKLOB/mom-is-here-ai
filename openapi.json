@@ -1404,7 +1404,7 @@
         "properties": {
           "history": {
             "default": [],
-            "description": "최근 대화. 오래된 것부터. server가 고른다",
+            "description": "지난 채팅. 오래된 것부터. server가 고른다. 참고로만 쓰고 다시 답하거나 요약하지 않는다",
             "items": {
               "$ref": "#/components/schemas/ChatTurn"
             },
