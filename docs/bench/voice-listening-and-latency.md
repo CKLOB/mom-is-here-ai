@@ -115,6 +115,32 @@ uv run python -m evals.call_latency recordings/ \
 
 같은 네트워크 환경과 같은 녹음 세트로 `gemini-4-live`의 발화 끝 → 첫 응답 오디오 p50/p95를 재어 파이프라인 결과와 나란히 비교한다.
 
+### 3-3. 말 끝 판단 시간 고르기 (`CALL_STT_SILENCE_SECS`)
+
+실시간 STT는 이 시간만큼 침묵이 이어지면 발화를 확정한다. 이 대기는 `sttFinalToFirstAudioMs`에 들어가지 않으므로 **왕복 지연**(`round_trip`)으로 비교한다.
+
+| 항목 | 값 |
+|---|---|
+| ElevenLabs 파라미터 | `vad_silence_threshold_secs` |
+| 범위 | 0.192~3.0초 |
+| 제공자 기본값 | 1.5초. `CALL_STT_SILENCE_SECS`를 비우면 파라미터를 보내지 않는다 |
+| 문서 | [Transcripts and commit strategies](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies), [Realtime API](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) |
+
+기본값 1.5초는 문서의 turn prediction 표에 적힌 값이다. 같은 문서는 VAD 파라미터가 두 방식에 똑같이 적용된다고 설명한다. 실제 값은 설정을 비우고 연결했을 때 오는 `session_started` 메시지의 `config.vad_silence_threshold_secs`로 확인한다.
+
+**후보**: 비움(기준), `1.2`, `1.0`, `0.8`, `0.6`. 아직 재지 않은 후보이고 권장값이 아니다.
+
+1. 녹음을 두 묶음 준비한다. `recordings/normal/`은 보통 속도, `recordings/slow/`는 문장 중간에 0.5~1.5초 쉬는 느린 발화다. 한국어·영어·일본어를 모두 넣는다.
+2. 후보마다 서버를 다시 띄우고 같은 녹음을 돌린다. `--silence-ms`는 후보보다 길어야 발화가 확정된다. 기본값 1500은 제공자 기본값과 같아 모자랄 수 있으므로 3500을 쓴다.
+   ```bash
+   CALL_STT_SILENCE_SECS=1.0 uv run uvicorn app.main:app
+   uv run python -m evals.call_latency recordings/normal/ --runs 3 --silence-ms 3500 --out out/call_latency_1.0.json
+   ```
+3. 느린 발화는 실기기 통화로 들려주고 **말 끊김 비율**(한 문장이 두 번 이상으로 확정된 발화 / 전체 느린 발화)을 센다. `evals.call_latency`는 말 끊김을 재지 않는다.
+4. 말 끊김 비율이 기준(비움)보다 늘지 않는 후보 가운데 왕복 지연 p95가 가장 낮은 값을 고른다. 없으면 비워 둔다.
+
+`evals.call_latency`는 턴마다 새 통화를 열지만 AI Hub 연결은 서버 프로세스 단위로 재사용한다. 서버를 띄운 뒤 첫 턴은 새 연결 비용이 들어가므로 비교에서 뺀다.
+
 ---
 
 ## 4. 수동 확인 항목 (사람 진행)
