@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     embedding_provider: Literal["voyage", "ai_hub"] = "voyage"
     ai_hub_api_key: SecretStr | None = None
     ai_hub_base_url: str = "https://jeb.https.gsmsv.site/v1"
+    # AI Hub LLM 동시 요청 상한. AI Hub 운영자에게 허용량을 확인하기 전에는 올리지 않는다
+    ai_hub_max_concurrency: int = 1
     embedding_dimensions: int = 768
     # 문구 생성·분류 같은 대량 경량 작업 모델 (ADR 0001)
     light_model: str = "claude-haiku-5-5"

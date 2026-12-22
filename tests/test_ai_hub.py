@@ -191,3 +191,38 @@ def test_concurrent_completions_use_one_slot(monkeypatch: pytest.MonkeyPatch) ->
         )
     assert results == ["hello", "hello"]
     assert maximum == 1
+
+
+def test_concurrency_limit_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI_HUB_MAX_CONCURRENCY를 올리면 그만큼 동시에 들어간다."""
+    active = 0
+    maximum = 0
+    guard = threading.Lock()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal active, maximum
+        with guard:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep(0.05)
+        with guard:
+            active -= 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hello"}}]})
+
+    _client(monkeypatch, httpx.MockTransport(respond))
+    settings = Settings(
+        service_token=SecretStr("service"),
+        ai_hub_api_key=SecretStr("test"),
+        ai_hub_max_concurrency=2,
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                lambda _: ai_hub.complete(
+                    settings, model="flash-next", system="s", prompt="p", max_tokens=50
+                ),
+                range(2),
+            )
+        )
+    assert results == ["hello", "hello"]
+    assert maximum == 2

@@ -188,5 +188,6 @@ def test_async_stream_does_not_wait_for_a_server_that_never_ends(
     started = time.monotonic()
     assert _run_astream(monkeypatch, lambda r: httpx.Response(200, stream=body)) == ["hi"]
     assert time.monotonic() - started < 5
-    assert ai_hub._sync_slot.acquire(blocking=False)
-    ai_hub._sync_slot.release()
+    slot = ai_hub._concurrency_slot(SETTINGS.ai_hub_max_concurrency)
+    assert slot.acquire(blocking=False)
+    slot.release()
