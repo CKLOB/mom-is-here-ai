@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
 
+    # 실시간 STT 배경음 필터 (ElevenLabs scribe_v2_realtime). include_timestamps와 같이 켤 수 없다
+    realtime_stt_filter_background_audio: bool = True
+    # 말이 끝났다고 보는 침묵(초). 허용 범위 0.192~3.0
+    realtime_stt_vad_silence_threshold_secs: float = 0.8
+    # 이보다 짧은 발화는 소음으로 보고 무시한다(ms)
+    realtime_stt_min_speech_duration_ms: int = 200
+
+    # AI Hub LLM 동시 요청 상한. AI Hub 운영자에게 허용량을 확인하기 전에는 올리지 않는다
+    ai_hub_max_concurrency: int = 1
+
 
 @lru_cache
 def get_settings() -> Settings:
