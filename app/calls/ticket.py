@@ -14,10 +14,10 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from app.errors import ProblemError
-from app.schemas import CamelModel
+from app.language import LanguageModel
 
 
-class CallTicket(CamelModel):
+class CallTicket(LanguageModel):
     """티켓 클레임. 모르는 클레임(iat 등)은 무시한다."""
 
     sub: str = Field(min_length=1, max_length=100, description="사용자 ID (내부 가명 ID)")

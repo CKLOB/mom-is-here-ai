@@ -13,6 +13,8 @@ HS256 JWT. 서명 키는 AI 서비스의 `CALL_TICKET_SECRET`과 같은 값이�
 
 `persona`(`mom` | `dad`, 선택)는 통화 페르소나다. AI는 그 페르소나의 기본 음성(`CALL_MOM_VOICE_ID`·`CALL_DAD_VOICE_ID`, 비어 있으면 `TTS_VOICE_ID`)으로 말하고 시스템 프롬프트에 엄마·아빠 말투 지시를 더한다. 기본 음성은 복제 음색이 아니므로 "합성 음성" 안내를 하지 않는다. `voiceId`는 동의받은 복제 음색 전용이다. 있으면 `persona` 기본 음성보다 우선하고 "합성 음성" 안내를 한다. `persona`가 없으면 기본 합성 음성을 쓴다 (하위 호환). `CallContext.customPersona`가 있으면 말투·캐릭터 설정은 `customPersona`가 티켓 `persona`와 `parentProfile`보다 우선한다.
 
+`language`(`ko` | `en` | `ja`, 선택, 기본 `ko`)는 통화 언어다. STT·TTS의 `language_code`, 시작 안내·마무리·대체 고정 문구, 답변과 요약의 언어를 정한다. 시작 안내는 모든 언어에서 AI 통화임을 밝힌다. 다른 값이면 티켓을 거부한다.
+
 `ctxHash` 계산: server가 통화 맥락 JSON을 문자열로 직렬화하고, 그 UTF-8 바이트의 SHA-256을 구한다. 앱은 **그 문자열을 바꾸지 않고** 첫 텍스트 메시지로 보낸다. 다시 파싱·직렬화하면 공백·키 순서·이스케이프가 바뀌어 해시가 달라진다. AI는 받은 바이트 그대로 해시한다 (정규화 없음).
 
 ## 순서

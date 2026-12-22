@@ -10,6 +10,7 @@ from app.chat.service import Retrieve, StreamLlm, blocked, guarded_deltas, sourc
 from app.errors import ProblemError
 from app.guides.schemas import GuideDone, GuideRequest
 from app.knowledge.schemas import KnowledgeHit
+from app.language import Language, in_language
 from app.prompt import untagged
 from app.schemas import CamelModel
 from app.style import style_prompt
@@ -60,10 +61,12 @@ _STRUCTURE = (
 
 
 def _system(req: GuideRequest, hits: list[KnowledgeHit]) -> str:
+    grounding = _GROUNDING if hits else _NO_HITS
+    rules = in_language(f"{_TASK} {style_prompt(req.style)} {grounding}", req.language)
     if not hits:
-        return f"{_TASK} {style_prompt(req.style)} {_NO_HITS}"
+        return rules
     docs = untagged("\n\n".join(f"[{h.id}] {h.title} ({h.source_name})\n{h.content}" for h in hits))
-    return f"{_TASK} {style_prompt(req.style)} {_GROUNDING}\n\n<참고자료>\n{docs}\n</참고자료>"
+    return f"{rules}\n\n<참고자료>\n{docs}\n</참고자료>"
 
 
 def _request(req: GuideRequest) -> str:
@@ -75,15 +78,15 @@ def _request(req: GuideRequest) -> str:
     return untagged("\n".join(lines))
 
 
-def _kept(items: list[str]) -> list[str]:
-    return [i for i in items if i.strip() and not blocked(i)]
+def _kept(items: list[str], language: Language) -> list[str]:
+    return [i for i in items if i.strip() and not blocked(i, language=language)]
 
 
 def _plan(req: GuideRequest, text: str, structure: StructureGuide) -> GuidePlan:
     prompt = f"<가이드>\n{_request(req)}\n가이드: {untagged(text)}\n</가이드>"
     empty = GuidePlan(supplies=[], steps=[], checklist=[], tasks=[])
     try:
-        out = structure(_STRUCTURE, prompt)
+        out = structure(in_language(_STRUCTURE, req.language), prompt)
     except ProblemError:
         # 가이드 글과 근거는 이미 나왔다. 구조화 실패로 스트림을 실패시키지 않는다
         logger.warning("가이드 구조화 호출이 실패해 비운다", exc_info=True)
@@ -92,10 +95,12 @@ def _plan(req: GuideRequest, text: str, structure: StructureGuide) -> GuidePlan:
         logger.warning("가이드 구조화 출력이 없어 비운다")
         return empty
     return GuidePlan(
-        supplies=_kept(out.supplies),
-        steps=_kept(out.steps),
-        checklist=_kept(out.checklist),
-        tasks=[t for t in out.tasks if t.title.strip() and not blocked(t.title)],
+        supplies=_kept(out.supplies, req.language),
+        steps=_kept(out.steps, req.language),
+        checklist=_kept(out.checklist, req.language),
+        tasks=[
+            t for t in out.tasks if t.title.strip() and not blocked(t.title, language=req.language)
+        ],
     )
 
 
@@ -110,7 +115,7 @@ def guide(
     messages: list[MessageParam] = [
         {"role": "user", "content": f"<요청>\n{_request(req)}\n</요청>"}
     ]
-    text = yield from guarded_deltas(stream(_system(req, hits), messages))
+    text = yield from guarded_deltas(stream(_system(req, hits), messages), language=req.language)
     plan = _plan(req, text, structure)
     yield GuideDone(
         supplies=plan.supplies,

@@ -1,6 +1,7 @@
 import pytest
 
-from app.calls.service import split_sentences
+from app.calls.service import intro, split_sentences
+from app.language import Language
 
 
 @pytest.mark.parametrize(
@@ -23,3 +24,54 @@ from app.calls.service import split_sentences
 )
 def test_split_sentences(text: str, done: list[str], rest: str) -> None:
     assert split_sentences(text) == (done, rest)
+
+
+@pytest.mark.parametrize(
+    ("text", "done", "rest"),
+    [
+        ("タオルは煮洗いしてね。そのあと干して", ["タオルは煮洗いしてね。"], "そのあと干して"),
+        # 부호가 더 이어질 수 있으므로 다음 글자가 올 때까지 자르지 않는다
+        ("本当?!うん。", ["本当?!"], "うん。"),
+        (
+            "お母さんは「早く干して。臭うよ。」って。次",
+            ["お母さんは「早く干して。臭うよ。」って。"],
+            "次",
+        ),
+    ],
+)
+def test_split_japanese_sentences_without_spaces(text: str, done: list[str], rest: str) -> None:
+    assert split_sentences(text, "ja") == (done, rest)
+
+
+@pytest.mark.parametrize(
+    ("language", "persona", "expected"),
+    [
+        ("ko", "mom", "AI 통화라는 것만 짧게 알려줄게. 여보세요? 엄마야!"),
+        ("en", "mom", "Quick heads-up, this is an AI call. Hello? It's Mom!"),
+        (
+            "ja",
+            "dad",
+            "AIとの通話だってことだけ、先に伝えておくね。もしもし？お父さんだよ！",
+        ),
+    ],
+)
+def test_intro_is_fixed_per_language(language: Language, persona: str, expected: str) -> None:
+    said = intro(persona=persona, custom_relation=None, custom_voice=False, language=language)
+    assert said == expected
+
+
+@pytest.mark.parametrize(
+    ("language", "word"), [("ko", "합성"), ("en", "synthetic"), ("ja", "合成")]
+)
+def test_intro_always_discloses_ai_and_synthetic_voice(language: Language, word: str) -> None:
+    for relation in (None, "엄마", "할머니"):
+        said = intro(persona=None, custom_relation=relation, custom_voice=True, language=language)
+        assert "AI" in said and word in said
+
+
+def test_intro_translates_contract_label_but_keeps_custom_relation() -> None:
+    def said(relation: str) -> str:
+        return intro(persona=None, custom_relation=relation, custom_voice=False, language="en")
+
+    assert "It's Dad!" in said("아빠")
+    assert "It's Grandma!" in said("Grandma")

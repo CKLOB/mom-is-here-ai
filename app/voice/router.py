@@ -7,6 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from app.auth import require_service_token
 from app.config import SettingsDep
 from app.errors import ProblemError
+from app.language import FORM_PROPERTY
 from app.style import find_forbidden_expressions
 from app.upload import read_body
 from app.voice import service
@@ -29,7 +30,8 @@ _AUDIO_FORM = {
                             "format": "binary",
                             "description": "음성 질문 파일. audio/* 형식, 10MB 이하입니다. "
                             "변환 뒤 버리고 저장하지 않습니다",
-                        }
+                        },
+                        "language": FORM_PROPERTY,
                     },
                 }
             }
@@ -85,14 +87,14 @@ def _client() -> httpx.Client:
 
 @router.post("/transcriptions", summary="음성 질문을 텍스트로 변환", openapi_extra=_AUDIO_FORM)
 async def transcriptions(request: Request, settings: SettingsDep) -> TranscriptionResponse:
-    content_type, audio = service.parse_audio_form(
+    content_type, audio, language = service.parse_audio_form(
         request.headers.get("content-type", ""),
         await read_body(request, label="음성", max_bytes=service.MAX_AUDIO_BYTES),
     )
 
     def call() -> str:
         with _client() as http:
-            return service.transcribe(http, settings, audio, content_type)
+            return service.transcribe(http, settings, audio, content_type, language)
 
     return TranscriptionResponse(text=await run_in_threadpool(call))
 
@@ -107,10 +109,10 @@ async def transcriptions(request: Request, settings: SettingsDep) -> Transcripti
     responses=_MP3,
 )
 def speech(body: SpeechRequest, settings: SettingsDep) -> Response:
-    if find_forbidden_expressions(body.text):
+    if find_forbidden_expressions(body.text, body.language):
         raise ProblemError(422, "CONTENT_BLOCKED", "안전하지 않은 문구는 음성으로 만들지 않습니다.")
     with _client() as http:
-        audio = service.synthesize(http, settings, body.text, body.voice_id)
+        audio = service.synthesize(http, settings, body.text, body.voice_id, body.language)
     headers = {
         "X-Synthetic-Voice": "true",
         "X-Voice-Source": "cloned" if body.voice_id else "default",
@@ -127,7 +129,7 @@ def speech(body: SpeechRequest, settings: SettingsDep) -> Response:
     openapi_extra=_SAMPLE_FORM,
 )
 async def create_clone(request: Request, settings: SettingsDep) -> VoiceCloneResponse:
-    content_type, audio = service.parse_audio_form(
+    content_type, audio, _ = service.parse_audio_form(
         request.headers.get("content-type", ""),
         await read_body(request, label="음성", max_bytes=service.MAX_AUDIO_BYTES),
     )

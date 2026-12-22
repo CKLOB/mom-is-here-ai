@@ -107,3 +107,10 @@ def test_used_tickets_reject_reuse_until_expiry() -> None:
     assert not used.claim("a", exp=NOW + 60, now=NOW + 1)
     # 만료된 jti는 지운다. 만료 티켓은 verify에서 먼저 걸리므로 다시 받아도 안전하다
     assert used.claim("a", exp=NOW + 200, now=NOW + 61)
+
+
+def test_language_claim_defaults_to_korean_and_rejects_unknown() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).language == "ko"
+    assert ticket.verify(make_token({"language": "ja"}), SECRET, NOW).language == "ja"
+    with pytest.raises(ProblemError):
+        ticket.verify(make_token({"language": "fr"}), SECRET, NOW)

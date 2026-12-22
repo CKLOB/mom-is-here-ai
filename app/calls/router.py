@@ -14,6 +14,7 @@ from app.config import SettingsDep
 from app.errors import ProblemError
 from app.knowledge.embedding import get_embedder
 from app.knowledge.schemas import SearchHit
+from app.language import Language
 from app.voice import service as voice
 
 router = APIRouter(tags=["calls"])
@@ -32,8 +33,8 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
 
     async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
 
-        def speak(text: str, voice_id: str | None) -> AsyncIterator[bytes]:
-            return voice.stream_speech(http, settings, text, voice_id)
+        def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
+            return voice.stream_speech(http, settings, text, voice_id, language)
 
         def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             return llm.astream(
@@ -50,7 +51,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             )
 
         yield service.CallDeps(
-            transcribe=lambda audio: voice.transcribe_stream(settings, audio),
+            transcribe=lambda audio, language: voice.transcribe_stream(settings, audio, language),
             speak=speak,
             reply=reply,
             retrieve=retrieve,

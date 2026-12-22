@@ -17,6 +17,7 @@ from app.fridge.service import (
     recognize_ingredients,
     recommend_dishes,
 )
+from app.language import FORM_PROPERTY
 from app.upload import read_body
 
 _auth = [Depends(require_service_token)]
@@ -41,7 +42,8 @@ _IMAGE_FORM = {
                             "format": "binary",
                             "description": "냉장고 사진 (JPEG·PNG·GIF·WebP, 5MB 이하). "
                             "분석 뒤 버리고 저장하지 않는다",
-                        }
+                        },
+                        "language": FORM_PROPERTY,
                     },
                 }
             }
@@ -52,7 +54,7 @@ _IMAGE_FORM = {
 
 @router.post("", summary="냉장고 사진에서 식재료 후보 추정", openapi_extra=_IMAGE_FORM)
 async def recognize(request: Request, settings: SettingsDep) -> FridgeResponse:
-    image = parse_image_form(
+    image, language = parse_image_form(
         request.headers.get("content-type", ""),
         await read_body(request, label="사진", max_bytes=MAX_IMAGE_BYTES),
     )
@@ -68,7 +70,7 @@ async def recognize(request: Request, settings: SettingsDep) -> FridgeResponse:
             timeout=_TIMEOUT_SECONDS,
         )
 
-    return await run_in_threadpool(recognize_ingredients, call)
+    return await run_in_threadpool(recognize_ingredients, call, language)
 
 
 @recipes_router.post("", summary="확인된 재료로 요리·부족 재료·조리 단계 추천")
