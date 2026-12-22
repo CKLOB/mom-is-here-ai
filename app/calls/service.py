@@ -17,7 +17,10 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import takewhile
+from typing import Literal
+from zoneinfo import ZoneInfo
 
 from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
@@ -245,6 +248,43 @@ def _vocative(name: str) -> str:
     return f"{name}야"
 
 
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _now() -> datetime:
+    """현재 한국 시각. 테스트에서 monkeypatch로 고정한다."""
+    return datetime.now(_KST)
+
+
+def _time_slot(hour: int) -> Literal["morning", "day", "evening", "night"]:
+    if 5 <= hour < 11:
+        return "morning"
+    if 11 <= hour < 17:
+        return "day"
+    if 17 <= hour < 22:
+        return "evening"
+    return "night"
+
+
+# 전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 시간대에 맞는 안부로 받는다. 실기기 QA(#110)
+# 피드백: 통화 서버는 사용자 이름을 모르므로(CallContext에 이름 필드가 없다) 호칭 없이 쓴다.
+# 다른 언어는 아직 이 표가 없어 기존 방식(역할 호칭 + "여보세요?")을 그대로 쓴다
+_FIRST_LINE_KO: dict[str, dict[str, str]] = {
+    "mom": {
+        "morning": "여보세요? 어, 잘 잤어?",
+        "day": "여보세요~? 어, 뭐 하고 있었어?",
+        "evening": "여보세요? 저녁은 먹었어?",
+        "night": "여보세요? 아직 안 잤어?",
+    },
+    "dad": {
+        "morning": "어, 일어났냐?",
+        "day": "여보세요. 어, 뭐 하냐?",
+        "evening": "어, 밥은 먹었냐?",
+        "night": "어, 안 자고 있었냐?",
+    },
+}
+
+
 def intro(
     *,
     persona: str | None,
@@ -264,7 +304,11 @@ def intro(
         voice = "声は合成だよ。" if custom_voice else ""
         return f"AIとの通話だってことだけ、先に伝えておくね。{voice}もしもし？{relation}だよ！"
     voice = " 목소리는 합성이야." if custom_voice else ""
-    return f"AI 통화라는 것만 짧게 알려줄게.{voice} 여보세요? {_vocative(relation)}!"
+    notice = f"AI 통화라는 것만 짧게 알려줄게.{voice}"
+    if not custom_relation and persona in _FIRST_LINE_KO:
+        line = _FIRST_LINE_KO[persona][_time_slot(_now().hour)]
+        return f"{notice} {line}"
+    return f"{notice} 여보세요? {_vocative(relation)}!"
 
 
 def _in_quote(text: str) -> bool:

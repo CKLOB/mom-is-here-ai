@@ -64,19 +64,26 @@ def test_split_japanese_sentences_without_spaces(text: str, done: list[str], res
 
 
 @pytest.mark.parametrize(
-    ("language", "persona", "expected"),
+    ("language", "persona", "custom_relation", "expected"),
     [
-        ("ko", "mom", "AI 통화라는 것만 짧게 알려줄게. 여보세요? 엄마야!"),
-        ("en", "mom", "Quick heads-up, this is an AI call. Hello? It's Mom!"),
+        # ko의 mom·dad는 시간대 표를 쓰므로(test_intro_picks_time_of_day_line_for_mom_and_dad
+        # 참고), 여기서는 그 표 대상이 아닌 커스텀 호칭으로 고정 형식을 확인한다
+        ("ko", None, "할머니", "AI 통화라는 것만 짧게 알려줄게. 여보세요? 할머니야!"),
+        ("en", "mom", None, "Quick heads-up, this is an AI call. Hello? It's Mom!"),
         (
             "ja",
             "dad",
+            None,
             "AIとの通話だってことだけ、先に伝えておくね。もしもし？お父さんだよ！",
         ),
     ],
 )
-def test_intro_is_fixed_per_language(language: Language, persona: str, expected: str) -> None:
-    said = intro(persona=persona, custom_relation=None, custom_voice=False, language=language)
+def test_intro_is_fixed_per_language(
+    language: Language, persona: str | None, custom_relation: str | None, expected: str
+) -> None:
+    said = intro(
+        persona=persona, custom_relation=custom_relation, custom_voice=False, language=language
+    )
     assert said == expected
 
 

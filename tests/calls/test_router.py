@@ -6,7 +6,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from anthropic.types import MessageParam
@@ -585,20 +587,44 @@ def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
 @pytest.mark.parametrize(
     ("persona", "custom_relation", "expected_vocative"),
     [
-        ("mom", None, "엄마야"),
-        ("dad", None, "아빠야"),
         (None, "할머니", "할머니야"),
         (None, "삼촌", "삼촌아"),
+        ("mom", "삼촌", "삼촌아"),  # 커스텀 페르소나가 시간대 표보다 우선한다
     ],
-    ids=["mom", "dad", "custom-no-batchim", "custom-batchim"],
+    ids=["custom-no-batchim", "custom-batchim", "custom-overrides-table"],
 )
 def test_intro_is_short_and_greets_by_relation(
     persona: str | None, custom_relation: str | None, expected_vocative: str
 ) -> None:
-    """AI임을 최대한 짧게 알리고, 바로 그 역할 호칭으로 "여보세요? ~야/아!"처럼 받는다."""
+    """엄마·아빠 시간대 표 대상이 아니면 "여보세요? ~야/아!"처럼 짧게 받는다."""
     greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
     assert greeting.endswith(f"여보세요? {expected_vocative}!")
     assert len(greeting) <= 40
+
+
+@pytest.mark.parametrize(
+    ("persona", "hour", "expects"),
+    [
+        ("mom", 7, "잘 잤어?"),
+        ("mom", 13, "뭐 하고 있었어?"),
+        ("mom", 19, "저녁은 먹었어?"),
+        ("mom", 23, "아직 안 잤어?"),
+        ("dad", 7, "일어났냐?"),
+        ("dad", 13, "뭐 하냐?"),
+        ("dad", 19, "밥은 먹었냐?"),
+        ("dad", 23, "안 자고 있었냐?"),
+    ],
+)
+def test_intro_picks_time_of_day_line_for_mom_and_dad(
+    monkeypatch: pytest.MonkeyPatch, persona: str, hour: int, expects: str
+) -> None:
+    """전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 시간대에 맞는 첫마디로 받는다."""
+    monkeypatch.setattr(
+        service, "_now", lambda: datetime(2026, 12, 22, hour, 0, tzinfo=ZoneInfo("Asia/Seoul"))
+    )
+    greeting = service.intro(persona=persona, custom_relation=None, custom_voice=False)
+    assert greeting.endswith(expects)
+    assert "응, 왜" not in greeting
 
 
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
