@@ -1,9 +1,10 @@
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
 
+from app.chat import service
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest, ChatSource, ProfileSource
 from app.chat.service import (
     FAMILY_MIN_SCORE,
@@ -125,6 +126,52 @@ def test_without_hits_prompt_says_knowledge_base_has_no_answer() -> None:
     system, _ = f.stream_calls[0]
     assert "<참고자료>" not in system and "찾지 못했다" in system
     assert isinstance(events[-1], ChatDone) and events[-1].sources == []
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+@pytest.mark.parametrize("hits", [[HIT], []], ids=["hits", "no-hits"])
+def test_empathy_comes_first_and_unsure_phrase_is_only_for_facts(
+    hits: list[SearchHit], language: str
+) -> None:
+    f = Fakes(["ok"], hits=hits)
+
+    run(req(message="오늘 너무 힘들었어", style="practical", language=language), f)
+
+    system, _ = f.stream_calls[0]
+    assert "먼저 그 마음을 받아 공감한다" in system and "다정한 질문 하나만" in system
+    assert "확실하지 않은 사실을 물었을 때만 '정확히는 잘 모르겠는데'" in system
+    assert "위기 신호가 보이면 안전 안내가 먼저다" in system
+    if not hits:
+        assert "전문가나 관련 기관에 확인해 보라고 권한다" in system
+
+
+def test_prompt_does_not_forbid_saying_ai() -> None:
+    f = Fakes(["답"])
+
+    run(req(), f)
+
+    system, _ = f.stream_calls[0]
+    assert "'AI'" not in system and "AI라는 점을 짧게 밝힌다" in system
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_system_prompt_has_current_korean_time(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    # UTC로는 월요일 낮이지만 한국은 화요일 새벽이다
+    now = datetime(2026, 12, 21, 15, 5, tzinfo=UTC).astimezone(service._KST)
+    monkeypatch.setattr(service, "_now", lambda: now)
+    f = Fakes(["ok"])
+
+    run(req(language=language), f)
+
+    system, _ = f.stream_calls[0]
+    assert "한국 시각으로 2026년 12월 22일 화요일 0시 5분" in system
+    assert "묻거나 답에 필요할 때만 날짜나 시각을 말한다" in system
+
+
+def test_now_is_korean_time() -> None:
+    assert str(service._now().tzinfo) == "Asia/Seoul"
 
 
 def test_sends_history_then_message_and_drops_leading_assistant_turns() -> None:

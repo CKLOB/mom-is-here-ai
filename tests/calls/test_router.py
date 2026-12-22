@@ -260,6 +260,7 @@ def test_relays_final_transcript_to_llm_and_speaks_each_sentence(client: TestCli
 
     system, messages = fakes.prompts[0]
     assert service.CALL_RULE in system and "부드러운 안내 스타일" in system
+    assert "먼저 그 마음을 받아 공감한다" in system and "지금은 한국 시각으로" in system
     assert messages == [{"role": "user", "content": "수건 냄새 어떡해?"}]
 
 
@@ -566,7 +567,7 @@ def test_call_rule_tells_model_not_to_repeat_ai_disclosure() -> None:
 
 def test_call_rule_answers_ambiguous_questions_without_asking_back() -> None:
     """질문이 모호해도 되묻지 말고 바로 도움이 되는 답을 먼저 준다."""
-    assert "되묻지 않는다" in service.CALL_RULE
+    assert "생활 질문이 모호하거나 정보가 부족해도 되묻지 않는다" in service.CALL_RULE
 
 
 def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
