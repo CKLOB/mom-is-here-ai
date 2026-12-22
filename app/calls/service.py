@@ -112,6 +112,10 @@ _QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
 # 실기기 QA에서 AI 목소리가 마이크로 되돌아오는 에코·잡음이 한두 글자 부분 전사로 잡혀 매번
 # 끼어들기가 걸린다는 문제가 나왔다. 이 길이 미만인 부분 전사는 끼어들기로 보지 않는다.
 MIN_INTERRUPT_CHARS = 2
+# 에코·잡음은 보통 한 번의 부분 전사로 끝나고 사라진다. 길이 조건을 만족하는 부분 전사가
+# 이만큼 연속으로 이어져야 실제 사용자 발화로 보고 끼어든다. 확정 전사는 길이와 상관없이
+# 바로 끼어든다 (이미 그 턴을 답하기로 확정됐으므로).
+MIN_INTERRUPT_STREAK = 2
 
 
 def intro(*, custom_voice: bool) -> str:
@@ -327,16 +331,23 @@ class Call:
 
     async def _listen(self) -> None:
         assert self.group is not None
+        partial_streak = 0
         async for heard in self.deps.transcribe(self._frames()):
             text = heard.text.strip()
             if not text:
+                partial_streak = 0
                 continue
-            # AI가 말하는 중에 사용자 발화(부분 전사 포함)가 들리면 끼어들기다.
-            # 에코·잡음으로 보이는 아주 짧은 부분 전사는 끼어들기로 보지 않는다
-            if heard.final or len(text) >= MIN_INTERRUPT_CHARS:
-                await self._interrupt()
+            # AI가 말하는 중에 사용자 발화가 들리면 끼어들기다. 확정 전사는 그 턴을 답하기로
+            # 정해졌으니 바로 끼어든다. 부분 전사는 에코·잡음이 한 번 스치는 경우가 많아,
+            # 길이 조건을 만족하는 부분 전사가 연속으로 이어질 때만 끼어든다
             if heard.final:
+                partial_streak = 0
+                await self._interrupt()
                 self.turn = self.group.create_task(self._turn(heard.text, time.perf_counter()))
+                continue
+            partial_streak = partial_streak + 1 if len(text) >= MIN_INTERRUPT_CHARS else 0
+            if partial_streak >= MIN_INTERRUPT_STREAK:
+                await self._interrupt()
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
