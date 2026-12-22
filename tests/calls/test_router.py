@@ -130,9 +130,16 @@ def connect(client: TestClient, token: str | None) -> Any:
     return client.websocket_connect("/v1/calls", headers=headers)
 
 
-def start(ws: WebSocketTestSession, ctx: str = CTX) -> None:
+def start(
+    ws: WebSocketTestSession,
+    ctx: str = CTX,
+    *,
+    persona: str | None = None,
+    custom_relation: str | None = None,
+) -> None:
     ws.send_text(ctx)
-    assert ws.receive_bytes() == f"<{service.intro(custom_voice=False)}>".encode()
+    greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
+    assert ws.receive_bytes() == f"<{greeting}>".encode()
     assert ws.receive_json() == {"type": "listening"}
 
 
@@ -206,19 +213,29 @@ def test_plays_fixed_ai_intro_before_listening(client: TestClient) -> None:
     with connect(client, ticket()) as ws:
         start(ws)
         end(ws)
-    assert "AI" in service.intro(custom_voice=False)
-    assert fakes.spoken[0] == (service.intro(custom_voice=False), None)
+    greeting = service.intro(persona=None, custom_relation=None, custom_voice=False)
+    assert "AI" in greeting
+    assert fakes.spoken[0] == (greeting, None)
     assert fakes.frames == []
+
+
+def test_intro_greets_as_the_ticket_persona(client: TestClient) -> None:
+    """엄마·아빠 페르소나면 AI 안내 뒤 바로 그 호칭으로 받는다."""
+    use(Fakes())
+    with connect(client, ticket(persona="mom")) as ws:
+        start(ws, persona="mom")
+        end(ws)
 
 
 def test_consented_voice_intro_says_synthetic_voice(client: TestClient) -> None:
     fakes = use(Fakes())
     with connect(client, ticket(voiceId="abc123")) as ws:
         ws.send_text(CTX)
-        assert ws.receive_bytes() == f"<{service.intro(custom_voice=True)}>".encode()
+        greeting = service.intro(persona=None, custom_relation=None, custom_voice=True)
+        assert ws.receive_bytes() == f"<{greeting}>".encode()
         assert ws.receive_json() == {"type": "listening"}
         end(ws)
-    assert "합성 음성" in service.intro(custom_voice=True)
+    assert "합성" in greeting
     assert fakes.spoken[0][1] == "abc123"
 
 
@@ -552,6 +569,25 @@ def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
         assert "반말" in service.PERSONA_RULE[label]
 
 
+@pytest.mark.parametrize(
+    ("persona", "custom_relation", "expected_vocative"),
+    [
+        ("mom", None, "엄마야"),
+        ("dad", None, "아빠야"),
+        (None, "할머니", "할머니야"),
+        (None, "삼촌", "삼촌아"),
+    ],
+    ids=["mom", "dad", "custom-no-batchim", "custom-batchim"],
+)
+def test_intro_is_short_and_greets_by_relation(
+    persona: str | None, custom_relation: str | None, expected_vocative: str
+) -> None:
+    """AI임을 최대한 짧게 알리고, 바로 그 역할 호칭으로 "여보세요? ~야/아!"처럼 받는다."""
+    greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
+    assert greeting.endswith(f"여보세요? {expected_vocative}!")
+    assert len(greeting) <= 40
+
+
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
     client: TestClient,
 ) -> None:
@@ -569,7 +605,7 @@ def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ti
     )
     fakes = use(Fakes(["밥은 먹었니?"]))
     with connect(client, ticket(ctx, persona="mom")) as ws:
-        start(ws, ctx)
+        start(ws, ctx, persona="mom", custom_relation="할머니")
         ws.send_bytes("final:배고파".encode())
         assert ws.receive_bytes() == "<밥은 먹었니?>".encode()
         ws.receive_json()  # latency
