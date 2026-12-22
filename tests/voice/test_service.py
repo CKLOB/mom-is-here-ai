@@ -473,3 +473,49 @@ def test_realtime_stt_silence_threshold_is_sent_only_when_set(
         asyncio.run(run())
     assert queries[0]["commit_strategy"] == ["vad"]
     assert queries[0].get("vad_silence_threshold_secs") == (None if secs is None else [str(secs)])
+
+
+def test_realtime_stt_filters_background_audio_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries: list[dict[str, list[str]]] = []
+
+    def connect(url: str, **_: Any) -> Any:
+        queries.append(parse_qs(urlsplit(url).query))
+        raise OSError("연결하지 않는다")
+
+    monkeypatch.setattr("app.voice.service.websockets.connect", connect)
+
+    async def frames() -> AsyncIterator[bytes]:
+        yield b""
+
+    async def run() -> None:
+        async for _ in transcribe_stream(SETTINGS, frames()):
+            pass
+
+    with pytest.raises(ProblemError):
+        asyncio.run(run())
+    assert queries[0]["filter_background_audio"] == ["true"]
+    assert "min_speech_duration_ms" not in queries[0]
+
+
+def test_realtime_stt_min_speech_duration_is_sent_only_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries: list[dict[str, list[str]]] = []
+
+    def connect(url: str, **_: Any) -> Any:
+        queries.append(parse_qs(urlsplit(url).query))
+        raise OSError("연결하지 않는다")
+
+    monkeypatch.setattr("app.voice.service.websockets.connect", connect)
+
+    async def frames() -> AsyncIterator[bytes]:
+        yield b""
+
+    async def run() -> None:
+        settings = SETTINGS.model_copy(update={"call_stt_min_speech_duration_ms": 200})
+        async for _ in transcribe_stream(settings, frames()):
+            pass
+
+    with pytest.raises(ProblemError):
+        asyncio.run(run())
+    assert queries[0]["min_speech_duration_ms"] == ["200"]
