@@ -510,6 +510,13 @@ def test_call_rule_tells_model_not_to_repeat_ai_disclosure() -> None:
     assert "실제 그 사람이라고 단정" in service.CALL_RULE
 
 
+def test_persona_rule_asks_for_warm_tone_not_stiff_report_style() -> None:
+    """실기기 QA의 "너무 딱딱하다" 피드백으로 다정한 말버릇·보고체 금지를 명시했다."""
+    for label in ("mom", "dad"):
+        assert "다정" in service.PERSONA_RULE[label]
+        assert "보고체" in service.PERSONA_RULE[label]
+
+
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
     client: TestClient,
 ) -> None:
