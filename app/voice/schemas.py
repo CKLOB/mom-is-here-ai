@@ -1,5 +1,6 @@
 from pydantic import Field
 
+from app.language import LanguageModel
 from app.schemas import CamelModel
 
 
@@ -13,7 +14,7 @@ class VoiceCloneResponse(CamelModel):
     )
 
 
-class SpeechRequest(CamelModel):
+class SpeechRequest(LanguageModel):
     # eleven_v3 한 요청 글자 수 한도
     text: str = Field(min_length=1, max_length=5000, description="음성으로 읽을 답변 텍스트")
     voice_id: str | None = Field(

@@ -54,7 +54,7 @@ def _seq(*outputs: Any) -> tuple[Callable[[str, str], Any], list[tuple[str, str]
 def test_parse_image_form_returns_sniffed_type_and_bytes() -> None:
     png = tiny_png()
 
-    assert parse_image_form(FORM_TYPE, _form(png)) == ("image/png", png)
+    assert parse_image_form(FORM_TYPE, _form(png)) == (("image/png", png), "ko")
 
 
 @pytest.mark.parametrize(

@@ -6,10 +6,12 @@ FastAPI UploadFile은 1MB를 넘으면 디스크 임시 파일에 쓰므로 본�
 """
 
 from fastapi import Request
+from pydantic import ValidationError
 from python_multipart.exceptions import FormParserError
-from python_multipart.multipart import File, FormParser, parse_options_header
+from python_multipart.multipart import Field, File, FormParser, parse_options_header
 
 from app.errors import ProblemError
+from app.language import Language, LanguageModel
 
 # multipart 헤더·경계 여유분
 _FORM_OVERHEAD = 64 * 1024
@@ -24,6 +26,17 @@ def _too_large(label: str, max_bytes: int) -> ProblemError:
     return _invalid(413, f"{label}은 {max_bytes // (1024 * 1024)}MB 이하여야 합니다.")
 
 
+def _language(fields: list[Field]) -> Language:
+    """텍스트 필드 language. 없으면 ko, 지원하지 않는 값이면 422다."""
+    value = next((f.value for f in fields if f.field_name == b"language"), None)
+    if value is None:
+        return "ko"
+    try:
+        return LanguageModel.model_validate({"language": value.decode(errors="replace")}).language
+    except ValidationError as e:
+        raise _invalid(422, "language는 ko, en, ja 중 하나여야 합니다.") from e
+
+
 async def read_body(request: Request, *, label: str, max_bytes: int) -> bytes:
     """본문을 스트림으로 읽다가 파일 상한과 multipart 여유분을 넘으면 413으로 끊는다."""
     body = bytearray()
@@ -36,8 +49,8 @@ async def read_body(request: Request, *, label: str, max_bytes: int) -> bytes:
 
 def parse_file_field(
     content_type: str, body: bytes, *, field: str, label: str, max_bytes: int
-) -> tuple[str, bytes]:
-    """field 이름의 파일 하나를 꺼내 (파일 파트의 content type, 바이트)로 돌려준다.
+) -> tuple[str, bytes, Language]:
+    """field 이름의 파일 하나와 language를 꺼내 (파일 content type, 바이트, 언어)로 돌려준다.
 
     형식 검사는 호출자가 한다. 파일이 max_bytes를 넘으면 413이다.
     """
@@ -50,10 +63,11 @@ def parse_file_field(
         raise _too_large(label, max_bytes)
 
     files: list[File] = []
+    fields: list[Field] = []
     # 본문 상한보다 크게 잡아 파일이 디스크 임시 파일로 넘어가지 않게 한다
     parser = FormParser(
         "multipart/form-data",
-        None,
+        fields.append,
         files.append,
         boundary=boundary,
         config={"MAX_MEMORY_FILE_SIZE": max_body + 1},
@@ -72,4 +86,4 @@ def parse_file_field(
     data = upload.file_object.read()
     if len(data) > max_bytes:
         raise _too_large(label, max_bytes)
-    return upload.content_type or "", data
+    return upload.content_type or "", data, _language(fields)

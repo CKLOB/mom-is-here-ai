@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from app.language import LanguageModel
 from app.schemas import CamelModel
 from app.shopping.schemas import Amount
 
@@ -31,7 +32,7 @@ class FamilyRecipe(CamelModel):
     )
 
 
-class RecipeRequest(CamelModel):
+class RecipeRequest(LanguageModel):
     ingredients: list[Amount] = Field(
         min_length=1,
         max_length=100,
