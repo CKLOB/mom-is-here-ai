@@ -151,7 +151,7 @@ _REWRITE = (
 
 _CATEGORIES = {"lifestyle_tips": "생활 방식", "advice": "조언", "expression_traits": "말투"}
 
-_CUSTOM_PERSONA_RULE = (
+CUSTOM_PERSONA_RULE = (
     "<페르소나> 태그 안은 사용자가 설정한 캐릭터 정보(관계, 이름, 특징)다. "
     "너는 사용자가 설정한 관계와 이름의 캐릭터로서 그 특징에 맞춰 대화한다. "
     "단, 위의 AI 정체성(실제 부모 사칭 금지), 위기 대응, 마크다운·이모지 금지 등 "
@@ -160,7 +160,7 @@ _CUSTOM_PERSONA_RULE = (
 )
 
 
-def _custom_persona_tag(persona: CustomPersona) -> str:
+def custom_persona_tag(persona: CustomPersona) -> str:
     relation = clean_user_text(persona.relation_label, max_length=10)
     name = clean_user_text(persona.name, max_length=20)
     traits = (
@@ -281,7 +281,7 @@ def _system(
     parent = _profile_rule(profile.label) if profile else _NO_PROFILE
     rules = [_IDENTITY, _SAFETY, _TONE, parent, style_prompt(req.style)]
     if custom_persona:
-        rules.append(_CUSTOM_PERSONA_RULE)
+        rules.append(CUSTOM_PERSONA_RULE)
     tags = []
     if hits:
         rules.append(_GROUNDING)
@@ -294,10 +294,33 @@ def _system(
         docs = "\n\n".join(_family_doc(h) for h in family)
         tags.append(f"<가족지식>\n{untagged(docs)}\n</가족지식>")
     if custom_persona:
-        tags.append(_custom_persona_tag(custom_persona))
+        tags.append(custom_persona_tag(custom_persona))
     elif profile:
         tags.append(_profile_tag(profile))
     return "\n\n".join([" ".join(rules), *tags])
+
+
+def grounding_section(hits: list[KnowledgeHit]) -> tuple[str, str]:
+    """(근거 사용 규칙, <참고자료> 태그). hits가 없으면 ("", "")다. 통화 전용 프롬프트가 쓴다."""
+    if not hits:
+        return "", ""
+    docs = "\n\n".join(f"[{h.id}] {h.title} ({h.source_name})\n{h.content}" for h in hits)
+    return _GROUNDING, f"<참고자료>\n{untagged(docs)}\n</참고자료>"
+
+
+def family_section(family: list[FamilyKnowledgeHit]) -> tuple[str, str]:
+    """(가족 지식 규칙, <가족지식> 태그). family가 없으면 ("", "")다. 통화 전용 프롬프트가 쓴다."""
+    if not family:
+        return "", ""
+    docs = "\n\n".join(_family_doc(h) for h in family)
+    return _FAMILY, f"<가족지식>\n{untagged(docs)}\n</가족지식>"
+
+
+def profile_section(profile: ParentProfile | None) -> tuple[str, str]:
+    """(부모 프로필 인용 규칙, <부모프로필> 태그). profile이 없으면 ("", "")다. 통화 전용 프롬프트가 쓴다."""
+    if not profile:
+        return "", ""
+    return _profile_rule(profile.label), _profile_tag(profile)
 
 
 def _messages(req: ChatRequest) -> list[MessageParam]:
@@ -312,6 +335,10 @@ def _messages(req: ChatRequest) -> list[MessageParam]:
         else:
             messages.append({"role": "assistant", "content": t.content})
     return messages
+
+
+# 통화 전용 프롬프트도 같은 메시지 조립을 쓴다
+build_messages = _messages
 
 
 def _extract(
@@ -511,6 +538,28 @@ def guarded_deltas(
     return text
 
 
+class Retrieved(NamedTuple):
+    hits: list[KnowledgeHit]
+    family: list[FamilyKnowledgeHit]
+
+
+def retrieve_knowledge(
+    req: ChatRequest,
+    retrieve: RetrieveWithFamily,
+    *,
+    knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
+) -> Retrieved:
+    """질문으로 공통 지식·가족 지식을 찾아 하한 점수로 거른다. 통화 전용 프롬프트도 이걸 쓴다."""
+    found = retrieve(req.message)
+    hits = [h for h in found if isinstance(h, KnowledgeHit) and h.score >= knowledge_min_score][
+        :_MAX_COMMON
+    ]
+    family = [
+        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
+    ][:_MAX_FAMILY]
+    return Retrieved(hits, family)
+
+
 class Prompt(NamedTuple):
     system: str
     messages: list[MessageParam]
@@ -524,14 +573,8 @@ def prompt(
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
 ) -> Prompt:
-    """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다."""
-    found = retrieve(req.message)
-    hits = [h for h in found if isinstance(h, KnowledgeHit) and h.score >= knowledge_min_score][
-        :_MAX_COMMON
-    ]
-    family = [
-        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
-    ][:_MAX_FAMILY]
+    """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다."""
+    hits, family = retrieve_knowledge(req, retrieve, knowledge_min_score=knowledge_min_score)
     return Prompt(_system(req, hits, family), _messages(req), hits, family)
 
 
