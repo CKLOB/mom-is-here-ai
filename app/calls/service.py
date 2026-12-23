@@ -1296,6 +1296,9 @@ class Call:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
                 await say(self._fixed(RETRY, "retry"))
             elif not said_any:
+                # 프롬프트 평가기는 TTS 없이 이 경로를 호출하고 생성된 프롬프트만 수집한다.
+                if self.deps.speak is None:
+                    return
                 # 추론이 답을 다 삼키는 등으로 실제 답이 한 글자도 안 나왔다 - 침묵하지 않는다
                 await say(CHECK_IN[self.language] if check_in else self._fixed(RETRY, "retry"))
                 self.reply_failures = 0
