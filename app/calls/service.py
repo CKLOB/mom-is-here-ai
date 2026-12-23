@@ -1047,11 +1047,15 @@ class Call:
         )
         # 아빠 음성이 기본 음성(Austin)일 때만 경상도 말투를 쓴다. 복제 음색·커스텀 페르소나·
         # 대체 음성으로 바뀌면(또는 처음부터 기본 음성이 설정 안 돼 있으면) 표준 말투다
+        # 부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투와 섞지 않는다
+        self._own_speech = bool(
+            ctx.custom_persona or (ctx.parent_profile and ctx.parent_profile.expression_traits)
+        )
         self._dad_tone: Literal["standard", "gyeongsang"] = (
             "gyeongsang"
             if (
                 ticket.persona == "dad"
-                and ctx.custom_persona is None
+                and not self._own_speech
                 and ticket.voice_id is None
                 and ticket.language == "ko"
                 and deps.persona_voices.get("dad")
@@ -1651,7 +1655,7 @@ class Call:
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
                 knowledge_min_score=self.deps.knowledge_min_score,
             )
-            if self.ticket.persona and not self.ctx.custom_persona:
+            if self.ticket.persona and not self._own_speech:
                 if self.ticket.persona == "dad" and self._dad_tone == "gyeongsang":
                     persona = f" {DAD_GYEONGSANG_RULE}"
                 else:
