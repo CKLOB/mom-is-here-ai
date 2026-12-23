@@ -647,12 +647,18 @@ def test_call_rule_answers_ambiguous_questions_without_asking_back() -> None:
     assert "생활 질문이 모호하거나 정보가 부족해도 되묻지 않는다" in service.CALL_RULE
 
 
-def test_persona_rule_asks_for_warm_banmal_not_stiff_report_style() -> None:
-    """실기기 QA 피드백으로 반말·다정한 말버릇·보고체 금지를 명시했다."""
-    for label in ("mom", "dad"):
-        assert "다정" in service.PERSONA_RULE["ko"][label]
-        assert "보고체" in service.PERSONA_RULE["ko"][label]
-        assert "반말" in service.PERSONA_RULE["ko"][label]
+def test_persona_rule_uses_short_role_block_without_dialogue_examples() -> None:
+    """#120: "사용자: … / 너: …" 대사 예시를 넣었더니 모델이 그 형식을 그대로 베끼거나
+    규칙 문장을 그대로 읽어 버리는 유출이 나와 예시를 전부 빼고 규칙만 짧게 남겼다."""
+    for label, self_call in (("mom", "엄마"), ("dad", "아빠")):
+        rule = service.PERSONA_RULE["ko"][label]
+        assert rule.startswith("[역할]")
+        assert f"'{self_call}'" in rule
+        assert "너:" not in rule
+        assert "사용자:" not in rule
+    assert service.DAD_GYEONGSANG_RULE.startswith("[역할]")
+    assert "너:" not in service.DAD_GYEONGSANG_RULE
+    assert "사용자:" not in service.DAD_GYEONGSANG_RULE
 
 
 @pytest.mark.parametrize(
@@ -1168,11 +1174,11 @@ def test_silence_does_not_end_call_after_crisis_signal(
     """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
     monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
     monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
-    fakes = use(Fakes(["괜찮아?"]))
+    fakes = use(Fakes(["109에 전화해 봐."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:나 자살하고 싶어".encode())
-        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()

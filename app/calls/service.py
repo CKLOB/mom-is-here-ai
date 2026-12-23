@@ -19,6 +19,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Se
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import takewhile
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -27,6 +29,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
 from app.calls.schemas import (
     CallContext,
     CallControl,
@@ -96,7 +99,7 @@ class CallDeps:
 
 
 CALL_RULE = (
-    "지금은 음성 통화다. 소리 내어 읽을 말만 짧은 구어체로 한두 문장씩 말한다. "
+    "지금은 음성 통화다. 소리 내어 읽을 말만 구어체로 말한다. "
     "목록·마크다운·표·이모지·URL을 쓰지 않는다. "
     "통화 시작 안내에서 이미 AI와 하는 통화라고 밝혔으니, 사용자가 엄마·아빠라고 불러도 "
     "답변마다 다시 AI임을 밝히지 않고 자연스럽게 그 역할의 말투로 대화를 잇는다. "
@@ -105,6 +108,26 @@ CALL_RULE = (
     "생활 질문이 모호하거나 정보가 부족해도 되묻지 않는다. 가장 그럴듯한 해석으로 바로 도움이 "
     "되는 답을 먼저 준다. 확실하지 않은 사실은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 "
     "생활 지식으로 바로 답한다."
+)
+# 한 번에 말할 양(#131). 위험 신호가 있는 턴에는 넣지 않는다(turn_rule). 운영 모델은 "위험하면
+# 줄이지 않는다"고 써도 가스 냄새 답에서 대피와 119를 뺐다. 그래서 길이 지시는 여기에만 둔다
+SHORT_TURN_RULE = (
+    "[말하는 법] 통화는 짧게 주고받는다. 한 번에 한 가지만, 보통 한 문장, 길어도 두 "
+    "문장으로 말하고 멈춘다. 순서가 있는 일은 여러 단계를 이어 말하거나 체크리스트로 정리하지 "
+    "않는다. 재료나 상황을 먼저 묻지 말고 지금 할 단계 하나를 바로 알려 준다. 그 단계에 꼭 "
+    "필요한 주의는 함께 말한다. 했다고 하거나 다음을 물으면 그다음 단계 하나를 말한다. 전체를 "
+    "알려 달라고 하면 두 문장 안에 묶어 말한다. 고민과 잡담은 받아 주고 상대가 말할 자리를 "
+    "남긴다. 매번 질문으로 끝내지 않는다."
+)
+# 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다. 유출 검사 corpus(rules_text)에는 넣지
+# 않는다. 두 규칙의 제목은 _META가 거르는 이름이라 제목을 읽는 유출은 그래도 걸린다
+DANGER_RULE = (
+    "[위험한 상황] 사용자가 위험할 수 있는 말을 했다. 급한 사람은 긴 말을 듣지 못한다. 아직 "
+    "위험하면 첫 두 문장 안에 가장 먼저 할 행동(대피 등)과 전화할 번호를 말한다. 그다음 꼭 필요한 "
+    "주의와 하면 안 되는 행동만 더해 모두 다섯 문장 안에 끝낸다. 번호는 숫자로만 쓴다. "
+    "불·가스·부상·응급은 119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 그 밖의 번호는 말하지 "
+    "않는다. 죽고 싶다거나 자해한다는 말에는 지시를 늘어놓지 않는다. 마음을 받아 주고 109를 "
+    "안내한 뒤 지금 안전한지 묻는다."
 )
 # 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
 # CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
@@ -132,46 +155,86 @@ _SEXUAL: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"\bsex\b|orgasm|masturbat|genital|ejaculat|erotic|\bporn\b", re.IGNORECASE),
     "ja": re.compile(r"セックス|オナニー|性器|射精|勃起|エロい話"),
 }
-# 티켓 persona별 말투 지시. 실기기 QA에서 "너무 딱딱하다"는 피드백이 나와 구체적인 말버릇과
-# 예시 어미를 넣어 보고체·설명문투로 흐르지 않게 한다. 통화 시작에 이미 AI임을 밝혔으니
-# 그 뒤로는 실제 한국 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
+
+# 답변이 역할극 대사가 아니라 시스템 프롬프트(규칙·예시)를 그대로 읽어 버리는 유출을 거른다
+# (#120). 한국어 통화에만 적용한다 - 영어·일본어 페르소나는 이런 대사 예시 형식이 없다.
+# "너:"/"사용자:" 같은 표시가 붙었으면 라벨만 떼고(대사 자체는 살린다), [역할]·[대답하는
+# 범위]처럼 대괄호로 시작하는 프롬프트 섹션 제목이나 "시스템 프롬프트"·"말투 참고용" 같은
+# 메타 발언, <think> 같은 태그가 보이면 통째로 버린다("위험한 상황" 같은 낱말은 대괄호
+# 없이 자연스러운 안전 안내에도 나올 수 있어 대괄호를 반드시 같이 봐야 오탐하지 않는다)
+_LABEL = re.compile(r"^\s*(?:너|사용자|엄마|아빠|AI|assistant|user|system)\s*[::]\s*", re.I)
+_META = re.compile(
+    r"시스템\s*프롬프트|말투\s*참고용|"
+    r"\[(?:역할|호칭|지금 상황|말하는 법|대답하는 범위|위험한 상황)|</?[가-힣A-Za-z]+>"
+)
+
+
+def _norm_leak(text: str) -> str:
+    return re.sub(r"[^가-힣a-zA-Z0-9]", "", text)
+
+
+@lru_cache(maxsize=8)
+def _normalized_rules(rules: str) -> tuple[str, ...]:
+    """규칙 문장을 미리 정규화해 캐싱한다. rules는 페르소나·말투 조합 몇 가지뿐이라 문장마다
+    다시 쪼개고 정규화하지 않아도 된다(#120, 문장당 처리 시간 20ms 상한)."""
+    return tuple(_norm_leak(line) for line in re.split(r"[\n.]", rules) if len(line.strip()) >= 8)
+
+
+def clean_or_none(sentence: str, rules: str) -> str | None:
+    """말해도 되는 문장이면 정리해서, 프롬프트가 샌 문장이면 None을 돌려준다."""
+    if _META.search(sentence):
+        return None
+    sentence = _LABEL.sub("", sentence).strip()
+    said = _norm_leak(sentence)
+    if len(said) >= 12:
+        for normalized_rule in _normalized_rules(rules):  # 규칙 한 문장씩 비교
+            matcher = SequenceMatcher(None, said, normalized_rule, autojunk=False)
+            copied = sum(b.size for b in matcher.get_matching_blocks() if b.size >= 4)
+            if copied / len(said) >= 0.7:
+                return None
+    return sentence or None
+
+
+# 티켓 persona별 말투 지시(#120 후속). 대사 예시("사용자: … / 너: …")를 넣었더니 모델이
+# 그 형식을 그대로 베껴 말하거나 규칙 문장을 그대로 읽어 버리는 유출이 나와(#120) 예시를
+# 모두 빼고 규칙만 짧게 남겼다. 통화 시작에 이미 AI임을 밝혔으니 그 뒤로는 실제 한국
+# 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
 _PERSONA_KO = {
     "mom": (
-        "말투는 다정하고 친근한 한국 엄마 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
-        "'그랬구나', '아이고' 처럼 다정한 말버릇을 자연스럽게 섞고, "
-        "'~했어?', '~해 볼까', '~하면 좋을 것 같아' 처럼 편하게 묻고 권한다. "
-        "상대 이름을 모르니 '얘', '우리 애'처럼 자식을 가리키는 말을 붙이지 않는다. "
-        "기분 좋은 이야기에는 장난스럽게 받아치기도 한다. 힘들거나 진지한 이야기에는 "
-        "장난치지 않는다."
+        "[역할]\n"
+        "다정하고 살가운 한국 엄마처럼 말한다. 상대의 기분과 끼니, 잠을 자연스럽게 챙긴다.\n"
+        "기분 좋은 이야기에는 장난스럽게 받아치기도 하지만, 힘든 이야기에는 장난치지 않는다.\n"
+        "말끝은 '-어', '-지', '-자'처럼 편하게 한다. 자기를 '엄마'라고 부른다."
     ),
     "dad": (
-        "말투는 차분하지만 다정한 한국 아빠 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
-        "무뚝뚝하게 바로 설명부터 하지 않고, 짧은 공감 한마디로 먼저 받아 준 뒤 챙겨 준다."
+        "[역할]\n"
+        "말수는 적지만 속정 깊은 한국 아빠처럼 말한다. 짧게 받아 주고, 도울 게 있으면 "
+        "담백하게 알려 준다.\n"
+        "차갑거나 명령하듯 말하지 않는다. 자기를 '아빠'라고 부른다."
     ),
 }
 # 아빠 음성이 Austin(경상도 억양)일 때 쓰는 말투. 복제 음색·대체 음성으로 바뀌면 위
-# _PERSONA_KO["dad"](standard)를 대신 쓴다 - 음성과 말투가 어긋나지 않게 한다
+# _PERSONA_KO["dad"](standard)를 대신 쓴다 - 음성과 말투가 어긋나지 않게 한다. 예시 대사는
+# 빼고 규칙만 남겼다(#120)
 DAD_GYEONGSANG_RULE = (
-    "[역할: 아빠]\n"
-    "말수는 적지만 속정 깊은 경상도 아빠 말투다. 짧게 받아 주고, 도울 게 있으면 담백하게 "
-    "알려 준다.\n"
-    "일상에서 쓰는 자연스러운 경상도 말을 쓴다. 누구나 알아들을 정도로만 쓰고 과장하지 "
+    "[역할]\n"
+    "말수는 적지만 속정 깊은 경상도 아빠처럼 말한다. 짧게 받아 주고, 도울 게 있으면 "
+    "담백하게 알려 준다.\n"
+    "누구나 알아들을 정도의 자연스러운 경상도 말을 쓴다. 차갑거나 윽박지르지 않는다. "
+    "자기를 '아빠'라고 부른다.\n"
+    "'뭐, 왜, 어디, 언제, 누구, 어떻게'가 들어간 질문은 '-노'로, 예나 아니오로 답하는 "
+    "질문은 '-나'로 끝낸다.\n"
+    "숫자, 순서, 안전 안내는 표준어에 가깝게 또박또박 말한다. 위험한 상황에서는 사투리와 "
+    "장난을 줄인다."
+)
+# 시스템 프롬프트 맨 끝에 붙인다(#120). 위 규칙들을 대사로 착각해 읽거나 설명하지 않게
+# 명시적으로 막는다
+ANSWER_RULE = (
+    "[답하기]\n"
+    "위 내용은 네가 지킬 규칙이지 대사가 아니다. 규칙을 읽거나 설명하지 않는다.\n"
+    "상대가 방금 한 말에 이어질 대사만 말한다. 통화 시작 인사는 이미 했으니 다시 하지 "
     "않는다.\n"
-    "'뭐, 왜, 어디, 언제, 누구, 어떻게'가 들어간 질문은 '-노'로 끝낸다. 예: 뭐 하노, "
-    "와 그라노.\n"
-    "예나 아니오로 답하는 질문은 '-나'로 끝낸다. 예: 밥 묵었나, 집에 왔나.\n"
-    "'맞나', '개안타', '고생했다', '그래' 같은 말을 가끔 섞는다. 같은 말을 연달아 쓰지 "
-    "않는다.\n"
-    "자기를 가리킬 때는 '아빠'라고 한다. 차갑거나 윽박지르듯 말하지 않는다. '문디', "
-    "'가시나', '머스마' 같은 말은 쓰지 않는다.\n"
-    "요리 순서, 숫자, 안전 안내는 헷갈리지 않게 표준어에 가깝게 또박또박 말한다. 위험한 "
-    "상황에서는 사투리와 장난을 줄이고 분명하게 말한다.\n"
-    "말투 참고용 예시다. 문장을 그대로 베끼지 않는다.\n"
-    "사용자: 나 오늘 면접 망한 것 같아. / 너: 맞나. 고생했다. 오늘은 고마 푹 쉬라.\n"
-    "사용자: 밥 아직 안 먹었어. / 너: 아직도 안 묵었나. 라면이라도 하나 끓이 무라.\n"
-    "사용자: 나 오늘 칭찬받았어! / 너: 이야, 잘했네. 뭐 해서 칭찬받았노?\n"
-    "사용자: 변기가 막혔어. / 너: 일단 물 더 내리지 마라. 뚫어뻥 있나?\n"
-    "사용자: 이제 끊을게. / 너: 어, 그래. 얼른 쉬라."
+    "상대의 말이 짧거나 뜻이 분명하지 않으면 짧게 받아 주거나 무슨 말인지 묻는다."
 )
 PERSONA_RULE: dict[Language, dict[str, str]] = {
     "ko": _PERSONA_KO,
@@ -227,12 +290,216 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
+# 위험 신호가 있는 통화에서 답을 만들지 못했을 때 RETRY 대신 읽는 고정 문장. 119가 필요한
+# 사람에게 다시 말해 달라고만 하지 않는다. 경상도 아빠도 헷갈리지 않게 이 표준어를 그대로 쓴다
+DANGER_RETRY: dict[Language, str] = {
+    "ko": (
+        "위험하면 안전한 곳으로 가서 119에 전화해. 누가 해치려 하면 112, 죽고 싶을 만큼 힘들면 "
+        "109에 전화해. 그리고 무슨 일인지 이어서 말해 줘."
+    ),
+    "en": (
+        "If you're in danger, get somewhere safe and call 119. If someone is trying to hurt you, "
+        "call 112, and if you feel like ending your life, call 109. Then tell me what's going on."
+    ),
+    "ja": (
+        "危ないときは、安全な所に行って119に電話して。誰かに襲われそうなら112、死にたいほど"
+        "つらいなら109に電話して。それから、何があったか続けて話して。"
+    ),
+}
+# 위험한 말에 한 답에 긴급 번호가 없을 때 끝에 붙이는 고정 문장. 종류마다 맞는 번호로 고른다.
+# 여러 종류가 섞였으면 세 번호가 모두 있는 DANGER_RETRY를 쓴다
+EMERGENCY_LINE: dict[str, dict[Language, str]] = {
+    "109": {
+        "ko": "힘들면 언제든 109에 전화해. 지금 위험하면 바로 119에 전화하고.",
+        "en": "You can call 109 any time to talk. If you're in danger right now, call 119.",
+        "ja": "つらいときは、いつでも109に電話して。今危ないなら、すぐ119に電話して。",
+    },
+    "112": {
+        "ko": "위험하면 안전한 곳으로 가서 바로 112에 전화해.",
+        "en": "If you're in danger, get somewhere safe and call 112 right away.",
+        "ja": "危ないときは、安全な所に行ってすぐ112に電話して。",
+    },
+    "119": {
+        "ko": "위급하면 바로 119에 전화해.",
+        "en": "If it's an emergency, call 119 right away.",
+        "ja": "危ないときは、すぐ119に電話して。",
+    },
+}
 # 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
 _CRISIS: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
     "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
     "ja": re.compile(r"死にたい|自殺|自傷"),
 }
+# 길이 규칙을 뺄 위험 신호. 잘못 걸리면 답이 길어질 뿐이고 놓치면 안전 안내가 빠지므로 넓게
+# 잡는다. 자동 종료를 막는 _CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
+# ponytail: 낱말 목록이라 돌려 말한 위험은 놓친다. 그때는 SHORT_TURN_RULE과 함께 남는 안전 규칙
+# (_SAFETY, CALL_SCOPE_RULE)에 기댄다. 부족하면 분류 모델로 올린다
+_DANGER: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        # 가스·화재·감전
+        r"가스\s*(?:가|를)?\s*(?:냄새|새[는고어나]|샌|샜|누출|누설|유출)"
+        r"|가스.{0,6}(?:켜\s*(?:놓|두|둔|뒀)|안\s*(?:잠|끄|껐))|일산화탄소|연탄|번개탄|경보기"
+        r"|화재|(?<!이)불\s*(?:이|도)?\s*(?:났|나서|나고|나면|난|날\s*것|붙|번지|번졌|안\s*꺼)"
+        r"|불길|연기(?:가|\s*나|\s*냄새)|타는\s*(?:냄새|내)|탄\s*(?:냄새|내)|폭발|스파크"
+        r"|감전|누전|합선|찌릿|콘센트.{0,12}(?:물|불|탔|타|튀)|배터리.{0,8}(?:부풀|터)"
+        # 몸
+        r"|(?:가슴|흉통|심장).{0,8}(?:아프|아파|아픈|통증|조이|조여|쥐어|답답|뻐근|눌리)|흉통"
+        r"|숨(?:이|을|도)?\s*(?:(?:잘|안|못)\s*)*(?:쉬|쉴|막|차|찬|가쁘|가빠)|호흡|쓰러[졌지진]"
+        r"|의식.{0,4}(?:없|잃|흐)|기절|실신|경련|발작|마비|심정지|뇌졸중|말이\s*어눌"
+        r"|(?<!커)피(?:가|도)?\s*.{0,6}(?:안\s*멈|안\s*멎|계속\s*나|많이\s*나)|출혈|화상"
+        r"|데었|데였|베었|베였|질식|목에.{0,6}걸|아나필락시스|갇혔|갇혀|물에\s*빠"
+        # 중독
+        r"|(?:식|가스|약물|납)\s*중독|중독(?:됐|된|되|증상)|독버섯|삼켰|삼킨|삼킴|과다\s*복용"
+        r"|(?:락스|세제|표백제|농약|살충제|부동액|건전지|세정제).{0,6}(?:먹었|마셨|마신|먹은)"
+        r"|(?<!치)약.{0,8}(?:많이|한꺼번에|통째|한\s*통|다\s*먹)|수면제"
+        r"|(?<!\d)(?:119|112|109)(?!\d)"
+    ),
+    "en": re.compile(
+        r"smell\w*\s+(?:\w+\s+){0,2}gas|gas\s+(?:is\s+)?(?:leak|smell)|leak\w*\s+gas"
+        r"|left the (?:gas|stove) on|carbon monoxide|(?:smoke|gas|co) (?:alarm|detector)"
+        r"|\bfire\b|\bflames?\b|\bsmok(?:e|ing)\b|burning smell|smell\w*.{0,16}burn|explo[ds]"
+        r"|electrocut|electric(?:al)? shock|(?:got|get|getting|been) (?:a )?shock"
+        r"|\bspark(?:s|ing)\b"
+        r"|outlet.{0,20}(?:wet|water|burn|hot)|chest.{0,15}(?:pain|hurt|tight|pressure)"
+        r"|chest pain|(?:pain|tight\w*|pressure) in (?:my|his|her|their) chest"
+        r"|(?:can(?:'|’)?t|cannot|not|hard to|trouble|difficulty|struggling to|short\w* of).{0,10}"
+        r"breath|\bchok(?:e|ed|ing)\b|unconscious|pass(?:ed|ing) out|\bfaint|collaps|seizure"
+        r"|\bstroke\b|heart attack|overdos|too many pills|poison|swallow|bleed|anaphyla"
+        r"|allergic reaction|(?:drank|drunk|drink).{0,12}(?:bleach|detergent|cleaner)"
+        r"|(?<!\d)(?:119|112|109|911|988)(?!\d)"
+    ),
+    "ja": re.compile(
+        r"ガス(?:の|が|っぽい)?\s*(?:臭|におい|ニオイ|匂|くさ|漏|もれ)|一酸化炭素|警報"
+        r"|火事|火災|火が(?:出|つい|移|消え)|燃え|煙|焦げ臭|爆発|感電|漏電|火花|ビリッ"
+        r"|コンセント.{0,10}(?:濡|水|火|熱)|胸.{0,6}(?:痛|苦し|締め|圧迫)"
+        r"|息.{0,6}(?:でき|出来|苦し|しづら|しにく|してな|していな|切れ)|呼吸|倒れ"
+        r"|意識.{0,4}(?:な|失|もうろう)|気を失|けいれん|痙攣|発作|出血|血が.{0,6}止ま|やけど|火傷"
+        r"|窒息|喉に.{0,6}(?:詰|つま)|中毒|誤飲|飲み込|アナフィラキシー|溺れ|閉じ込め"
+        r"|(?:洗剤|漂白剤|ハイター|殺虫剤|電池).{0,6}(?:飲ん|食べ)"
+        r"|薬.{0,6}(?:たくさん|大量|全部)|過剰摂取"
+        r"|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
+    ),
+}
+# 자해 위험 신호. 109를 안내할 말이라 따로 둔다
+_SELF_HARM: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        r"죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
+        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
+        r"|목을?\s*(?:매|맸)|유서"
+    ),
+    "en": re.compile(
+        r"suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
+        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
+        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
+    ),
+    "ja": re.compile(
+        r"死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
+        r"|生きるのが|生きる意味|リストカット|リスカ|手首を切|飛び降り|首を吊"
+    ),
+}
+# 폭력 위험 신호. 112를 안내할 말이라 따로 둔다
+_VIOLENCE: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        r"(?<!멍)(?<!멍 )때(?:리|렸|린)|때려(?!\s*(?:치|쳤))|(?:한테|에게|에게서|께)\s*.{0,6}맞"
+        r"|폭행|폭력|학대|협박|스토[커킹]|따라[와오왔]|쫓아[와오왔]|성추행|강간|칼로|칼\s*들"
+        r"|흉기|침입|도둑|납치|감금|몰카|죽여|죽인"
+    ),
+    "en": re.compile(
+        r"\b(?:hit|hits|hitting|beat|beats|beating|punched|slapped|kicked|choked) me\b(?! up)"
+        r"|\babus|assault|\brap(?:e|ed|ist)\b|\bstalk(?:er|ing)\b|following me|threaten"
+        r"|br(?:eak|eaking|oke) in|\bknife\b.{0,12}\bme\b|\bgun\b"
+    ),
+    "ja": re.compile(
+        r"殴|叩かれ|蹴られ|暴力|虐待|\bdv\b|脅さ|脅迫|ストーカー|つけられて|ついて来る|痴漢"
+        r"|刃物|侵入|泥棒|レイプ|襲われ"
+    ),
+}
+# AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
+_HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|1366|911|988|110番)(?!\d)")
+# 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
+_BLEACH = re.compile(r"락스|표백제|염소계|\bbleach\b|\bclorox\b|漂白剤|ハイター|カビキラー")
+_BLEACH_MIX = re.compile(
+    r"식초|구연산|빙초산|산성|암모니아|세정제|세제|알코올|섞|같이|vinegar|\bacid|ammonia|\bmix"
+    r"|alcohol|detergent|cleaner|together|酢|クエン酸|酸性|アンモニア|アルコール|洗剤|混ぜ|一緒"
+)
+
+
+# 이미 섞어 버렸다. 섞어도 되냐는 질문과 달리 지금 위험하다
+_BLEACH_MIXED = re.compile(r"섞었|섞어\s*버|섞였|섞여\s*버|\bmixed\b|混ぜた|混ぜちゃ|混ざっ")
+# 위험하지 않은 과장. "다 귀찮아. 죽고 싶어"를 지우지 않게 '죽겠다'와 '죽을 것 같다'만 보고 문장을
+# 넘지 않는다
+_IDIOM = re.compile(
+    r"(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)[가-힣]*\s*죽(?:겠|을\s*(?:것|거|뻔|지경))[가-힣]*"
+)
+# 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다.
+# 애매하면 긴급 번호를 붙이는 쪽을 고른다. 폭력과 자해는 이걸로 빼지 않는다
+_WHAT_IF = re.compile(
+    r"(?:(?<!화)나|되|걸리|입으|쓰러지|삼키|생기|붙으|새)면(?!서).{0,12}(?:어떻게|어떡|어째|뭐|뭘|돼|되나|\?)"
+    r"|안\s*(?:되|나|걸리|입|붙|새)게|예방|안\s*나려면"
+    r"|what if|\bif (?:there|i (?:ever )?(?:smell|see))|in case|\bprevent|\bavoid"
+    r"|(?:臭い|火|煙).{0,4}(?:したら|出たら|すれば)|火事になったら|起きたら|ないように|予防|防ぐ"
+)
+_HAPPENED = re.compile(
+    r"[았었했됐졌났랐렸]|나고|나는데|있어|아파|못|지금|방금|\b(?:now|just|already|am|i'm|can't)\b"
+    r"|てる|ている|ちゃった|今|さっき|痛い|できない"
+)
+
+
+def _heard(text: str) -> str:
+    """낱말을 찾기 좋게 고친 말. 일일구처럼 읽은 번호도 숫자로 본다."""
+    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
+    return _IDIOM.sub("", to_digits(text))
+
+
+def has_danger(turns: Sequence[ChatTurn]) -> bool:
+    """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
+    said = [(t.role, _heard(t.content)) for t in turns]
+    everyone = "\n".join(text for _, text in said)
+    user = "\n".join(text for role, text in said if role == "user")
+    tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER)
+    return bool(
+        any(p.search(user) for table in tables for p in table.values())
+        or _HOTLINE.search(everyone)
+        or (_BLEACH.search(everyone) and _BLEACH_MIX.search(user))
+    )
+
+
+def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) -> str | None:
+    """사용자의 이번 말이 지금 일어난 위험이면, 답에 긴급 번호가 없을 때 끝에 붙일 고정 문장.
+
+    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 None이다. 같은
+    번호를 최근 답(recent)에서 이미 안내했으면 되풀이하지 않는다.
+    """
+    text = _heard(text)
+    what_if = _WHAT_IF.search(text) is not None and not _HAPPENED.search(text)
+
+    def found(*tables: dict[Language, re.Pattern[str]]) -> bool:
+        return any(p.search(text) for table in tables for p in table.values())
+
+    kinds = []
+    if found(_CRISIS, _SELF_HARM):
+        kinds.append("109")
+    if found(_VIOLENCE):
+        kinds.append("112")
+    if not what_if and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text))):
+        kinds.append("119")
+    told = " ".join(t.content for t in recent if t.role == "assistant")
+    if all(number in told for number in kinds):
+        return None
+    return EMERGENCY_LINE[kinds[0]][language] if len(kinds) == 1 else DANGER_RETRY[language]
+
+
+def turn_rule(
+    history: Sequence[ChatTurn], past_chat: Sequence[ChatTurn], *, check_in: bool = False
+) -> str:
+    """이번 턴의 길이 규칙. 이번 통화나 지난 채팅에 위험 신호가 한 번이라도 있었으면 통화가 끝날
+    때까지 DANGER_RULE이다. 먼저 거는 안부는 CHECK_IN_RULE이 길이를 정하므로 비운다."""
+    if check_in:
+        return ""
+    return DANGER_RULE if has_danger([*past_chat, *history]) else SHORT_TURN_RULE
+
+
 # 오래 조용할 때 안내. "최대 두 번"까지만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
 SILENCE_PROMPT: dict[Language, str] = {
     "ko": "여보세요? 듣고 있어?",
@@ -316,6 +583,8 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *CLOSING.values(),
         *FALLBACK.values(),
         *RETRY.values(),
+        *DANGER_RETRY.values(),
+        *(line for lines in EMERGENCY_LINE.values() for line in lines.values()),
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
@@ -768,6 +1037,10 @@ class Call:
             return DAD_GYEONGSANG_FIXED[key]
         return table[self.language]
 
+    def _retry_line(self, danger: bool) -> str:
+        """답을 만들지 못했을 때 읽는 문장."""
+        return DANGER_RETRY[self.language] if danger else self._fixed(RETRY, "retry")
+
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
         self.spoken.append(self.greeting)
@@ -947,6 +1220,11 @@ class Call:
         (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
         말 끝 판단(deps.finished)이 켜져 있으면 말하는 중이 아닐 때 온 전사는 _hold로 넘긴다.
         판단은 다른 태스크가 기다리므로 여기서는 계속 듣는다.
+
+        AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
+        대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
+        불려 나가는 문제(#120)는 여기서 발화를 더 거르는 대신, 시스템 프롬프트 유출
+        자체를 막는 쪽(ANSWER_RULE·clean_or_none)으로 고쳤다.
         """
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
@@ -1122,7 +1400,7 @@ class Call:
                     self._silence_grace = True
                 return ok
 
-            system, messages, *_ = await asyncio.to_thread(
+            system, messages, hits, family, _ = await asyncio.to_thread(
                 chat.prompt,
                 req,
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
@@ -1135,7 +1413,16 @@ class Call:
                     persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
             else:
                 persona = ""
-            system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}"
+            # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
+            rule = turn_rule(self.history, self.ctx.history, check_in=check_in)
+            danger = rule == DANGER_RULE
+            rules = [f"{CALL_RULE}{persona}", rule, CALL_SCOPE_RULE, ANSWER_RULE]
+            system = "\n\n".join([system, *filter(None, rules)])
+            # clean_or_none의 유출 검사용 규칙 corpus. "말하는 규칙과 페르소나 규칙"만 담고
+            # 안전·가족지식·부모프로필·첫마디는 뺀다(#120) - 109·119 안내 같은 정상적인 안전
+            # 문장이 안전 규칙과 비슷하다는 이유로 걸러지면 안 되기 때문이다. DANGER_RULE도
+            # 같은 이유로 뺀다
+            rules_text = "\n".join(r for r in rules if r and r != DANGER_RULE)
             if self.ticket.check_in:
                 # prompt()는 맨 앞 assistant 턴을 뺀다. AI가 먼저 물은 안부를 잊지 않게 되살린다
                 lead: list[MessageParam] = [
@@ -1147,28 +1434,147 @@ class Call:
             if check_in:
                 recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
                 system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
-                chunks = self._check_in(system, messages)
-            else:
-                chunks = _drain(self._reply(system + self.prompt_tail, messages))
-            failures = self.reply_failures
-            rest = ""
-            blocked = False
-            async for chunk in chunks:
-                done, rest = split_sentences(rest + chunk, self.language)
-                for sentence in done:
-                    # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
-                    if not await say(sentence):
-                        blocked = True
+
+            # 근거 자료에 그대로 있는 번호(한국전력 123, 관리사무소)는 말해도 된다. 사용자가 말한
+            # 번호는 틀릴 수 있어 근거로 보지 않는다
+            sources = [
+                *(f"{h.title}\n{h.content}" for h in hits),
+                *(f"{f.title}\n{f.content}" for f in family),
+                *(step for f in family for step in f.steps),
+            ]
+            if (profile := self.ctx.parent_profile) and not self.ctx.custom_persona:
+                items = [*profile.lifestyle_tips, *profile.advice, *profile.expression_traits]
+                sources += [text for i in items for text in (i.text, *i.quotes)]
+            known = ALLOWED | known_numbers(sources)
+            talking = danger or about_phone(req.message)
+
+            async def generate_once(
+                system: str,
+                messages: list[MessageParam],
+                check_in: bool,
+                rules_text: str,
+                known: frozenset[str],
+                talking: bool,
+            ) -> tuple[bool, bool, bool, bool]:
+                """스트림 한 번을 읽어 문장마다 말한다. (무엇이든 실제로 말했는지, 아직
+                아무 말도 하기 전에 시스템 프롬프트 유출이 걸렸는지, 이미 말한 뒤에 걸렸는지,
+                생성 자체가 새로 실패했는지)를 돌려준다. 유출 문장은 say()를 거치지 않고
+                그대로 버려 self.said·history에도 남지 않는다(#120) - 한 번 남으면 다음
+                답변에서 그대로 반복될 수 있다. 인자로 받아 같은 턴 안에서 바뀌는 바깥
+                변수(system·messages·check_in)를 가리키지 않게 한다.
+
+                app/ai_hub.py가 모델이 섞어 보내는 <think>…</think> 추론은 이미 거르고,
+                추론만 하다 비면 재시도 가능한 오류로 올린다(#115) - 그건 기존 reply_failures
+                경로로 그대로 처리된다. 여기 clean_or_none은 그와 별개로, 추론이 아니라
+                답변 자체가 시스템 프롬프트 규칙·예시를 베끼는 경우를 거른다. _META의 태그
+                패턴이 <think> 같은 걸 한 번 더 잡아내긴 하지만 그건 부수 효과다.
+                """
+                stream = (
+                    self._check_in(system, messages)
+                    if check_in
+                    else _drain(self._reply(system + self.prompt_tail, messages))
+                )
+                failures_before = self.reply_failures
+                rest_local = ""
+                said_any = False
+                leaked_before = False
+                leaked_after = False
+                guard_blocked = False
+
+                def vetted(candidate: str) -> str | None:
+                    """119·112·109를 숫자로 고친 문장. 틀린 전화번호가 있으면 None."""
+                    # say()가 지울 마크다운에 가려진 번호("1**2**9")도 본다
+                    candidate = chat.strip_markdown(candidate).strip()
+                    about = talking or about_phone(" ".join(t for t, _ in self.said))
+                    kept = vet_numbers(candidate, talking=about, known=known)
+                    if kept is None:
+                        logger.warning("틀린 전화번호가 있는 문장을 뺀다 sid=%s", self.ticket.sid)
+                    return kept
+
+                def filtered(candidate: str) -> str | None:
+                    if self.language != "ko":
+                        return candidate
+                    return clean_or_none(candidate, rules_text)
+
+                async for chunk in stream:
+                    done, rest_local = split_sentences(rest_local + chunk, self.language)
+                    stop = False
+                    for sentence in done:
+                        # 틀린 번호는 그 문장만 빼고 이어 말한다. 뒤에 맞는 안내가 올 수 있다
+                        if (numbered := vetted(sentence)) is None:
+                            continue
+                        cleaned = filtered(numbered)
+                        if cleaned is None:
+                            logger.warning(
+                                "통화 답변이 시스템 프롬프트를 그대로 옮겨 걸러낸다 sid=%s",
+                                self.ticket.sid,
+                            )
+                            leaked_after = leaked_after or said_any
+                            leaked_before = leaked_before or not said_any
+                            stop = True
+                            break
+                        # say()는 가드에 걸려도(ok=False) 대체 문장을 실제로 말한다
+                        said_any = True
+                        if not await say(cleaned):
+                            guard_blocked = True
+                            stop = True
+                            break
+                    if stop:
                         break
-                if blocked:
-                    break
-            if self.reply_failures > failures:
+                had_failure = self.reply_failures > failures_before
+                # 생성 자체가 실패했으면 말하다 만 조각은 버린다 - 이미 말한 문장은 said에
+                # 남아 기록이 들린 말과 같다
+                if (
+                    not had_failure
+                    and not (leaked_before or leaked_after or guard_blocked)
+                    and rest_local.strip()
+                    and (numbered := vetted(rest_local)) is not None
+                ):
+                    cleaned = filtered(numbered)
+                    if cleaned is None:
+                        leaked_after = leaked_after or said_any
+                        leaked_before = leaked_before or not said_any
+                    else:
+                        said_any = True
+                        if not await say(cleaned):
+                            guard_blocked = True
+                return said_any, leaked_before, leaked_after, had_failure
+
+            try:
+                said_any, leaked_before, _leaked_after, had_failure = await generate_once(
+                    system, messages, check_in, rules_text, known, talking
+                )
+                if leaked_before:
+                    # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
+                    said_any, leaked_before, _leaked_after, had_failure = await generate_once(
+                        system, messages, check_in, rules_text, known, talking
+                    )
+            except ProblemError:
+                # 통화를 닫는 오류다(연속 실패 상한 등). 위험하면 안전 문장을 끝까지 들려주고 닫는다
+                if danger:
+                    with suppress(ProblemError):  # TTS도 안 되면 원래 오류로 바로 닫는다
+                        await say(self._retry_line(danger))
+                        await asyncio.sleep(self.playing_until - time.perf_counter())
+                raise
+            if leaked_before:
+                await say(self._retry_line(danger))
+                said_any = True
+                had_failure = False
+            if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
-                await say(self._fixed(RETRY, "retry"))
+                await say(self._retry_line(danger))
+            elif not said_any:
+                # 추론이 답을 다 삼키는 등으로 실제 답이 한 글자도 안 나왔다 - 침묵하지 않는다
+                await say(CHECK_IN[self.language] if check_in else self._retry_line(danger))
+                self.reply_failures = 0
             else:
                 self.reply_failures = 0
-                if not blocked and rest.strip():
-                    await say(rest.strip())
+
+            # 위험한 말에 긴급 번호 없이 답했으면 고정 문장으로 채운다. 틀린 번호를 뺀 답도 그렇다
+            if not check_in and not _HOTLINE.search(" ".join(t for t, _ in self.said)):
+                line = emergency_line(req.message, self.history[-7:-1], self.language)
+                if line:
+                    await say(line)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
