@@ -1081,6 +1081,7 @@ def test_echo_of_intro_and_retry_sentence_is_dropped(
         assert ws.receive_bytes() == f"<{service.RETRY[language]}>".encode()
         ws.receive_json()  # latency
         ws.send_bytes(f"final:{service.RETRY[language]}".encode())
+        time.sleep(0.05)
         ws.send_bytes(b"final:q2")
         assert ws.receive_bytes() == b"<OK.>"
         end(ws)
