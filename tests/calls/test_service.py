@@ -461,7 +461,9 @@ def test_turn_latency_log_splits_stages_without_words(caplog: pytest.LogCaptureF
         asyncio.run(call._turn("김치 국물이 묻었어", time.perf_counter()))
     (line,) = [r.getMessage() for r in caplog.records if "통화 턴 지연" in r.getMessage()]
     found = re.fullmatch(
-        r"통화 턴 지연 sid=s (\d+)ms 검색=(\d+) 첫글자=(\d+) 첫문장=(\d+) 합성시작=(\d+)", line
+        r"통화 턴 지연 sid=s (\d+)ms 검색=(\d+) 첫글자=(\d+) 첫문장=(\d+) 합성시작=(\d+)"
+        r" 대기=0 버림=0",
+        line,
     )
     assert found, line
     total, searched, first_chunk, first_sentence, synthesis = map(int, found.groups())

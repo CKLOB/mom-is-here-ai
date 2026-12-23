@@ -147,6 +147,10 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             family_min_score=settings.family_min_score,
             finished=finished,
             barge_in=settings.call_barge_in,
+            # AI Hub의 동시 실행 자리(기본 1개)는 모든 사용자가 나눠 쓴다. 버릴 수 있는 답으로 막지
+            # 않는다
+            early=settings.call_early_answer
+            and (settings.llm_provider != "ai_hub" or bool(settings.reply_model)),
         )
 
 
