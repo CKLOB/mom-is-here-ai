@@ -2,6 +2,7 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -13,6 +14,7 @@ from app.calls.service import (
     CHECK_IN,
     FALLBACK,
     RETRY,
+    SAFETY_LINES,
     Call,
     CallDeps,
     intro,
@@ -20,6 +22,7 @@ from app.calls.service import (
     listening_verdict,
     split_sentences,
 )
+from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.chat.schemas import ChatTurn, CustomPersona, ParentProfile
 from app.chat.service import blocked
@@ -673,6 +676,204 @@ def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
     with pytest.raises(ProblemError) as exc_info:
         asyncio.run(run())
     assert exc_info.value.code == "VOICE_NOT_FOUND"
+
+
+def test_fallback_voice_is_kept_for_the_rest_of_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """한 번 대체 음성으로 바뀌면, 기본 음성이 다시 등록돼도 통화 끝까지 그 음성을 쓴다."""
+    monkeypatch.setattr(asyncio, "sleep", cast(Any, lambda *_: _noop()))
+    call, spoken = make_persona_call(
+        persona="dad",
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+        fail_voice_ids=frozenset({AUSTIN_ID}),
+    )
+
+    async def run() -> None:
+        async for _ in call._speak_safely("첫 문장."):
+            pass
+        async for _ in call._speak_safely("둘째 문장."):
+            pass
+
+    asyncio.run(run())
+    assert [voice for _, voice in spoken] == [FALLBACK_ID, FALLBACK_ID]
+    assert call.voice_id == FALLBACK_ID
+
+
+async def _noop() -> None:
+    return None
+
+
+def test_synthesis_failure_retries_with_the_same_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """음성이 아니라 합성 자체가 실패하면(네트워크 오류 등) 음성을 바꾸지 않고 다시 시도한다."""
+    monkeypatch.setattr(asyncio, "sleep", cast(Any, lambda *_: _noop()))
+    tries = 0
+    spoken: list[tuple[str, str | None]] = []
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+        spoken.append((text, voice_id))
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=cast(Any, None),
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+        persona_voices={"dad": AUSTIN_ID},
+    )
+    ticket = CallTicket(
+        sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
+    )
+    call = Call(cast(Any, FakeSocket()), CallContext(style="gentle"), ticket, deps, 60)
+
+    async def run() -> None:
+        async for _ in call._speak_safely("다시 해 보자."):
+            pass
+
+    asyncio.run(run())
+    assert tries == 2
+    assert spoken == [("다시 해 보자.", AUSTIN_ID)]
+    assert call.voice_id == AUSTIN_ID  # 음성은 바뀌지 않았다
+
+
+@pytest.mark.parametrize(
+    ("voice_source", "missing", "expected"),
+    [
+        # 고른 음성이 없어 페르소나 음성으로 바꾼 뒤의 합성 실패는 바꾼 음성으로 다시 시도한다
+        ("default", {PICKED_ID}, [PICKED_ID, AUSTIN_ID, AUSTIN_ID]),
+        # 대체가 남아 있어도 합성 실패로는 음성을 바꾸지 않는다
+        ("default", set[str](), [PICKED_ID, PICKED_ID]),
+        ("cloned", set[str](), [PICKED_ID, PICKED_ID]),
+    ],
+)
+def test_only_a_missing_voice_moves_to_the_next_fallback(
+    monkeypatch: pytest.MonkeyPatch, voice_source: Any, missing: set[str], expected: list[str]
+) -> None:
+    """음성이 없으면 대체 목록의 다음 음성으로, 합성이 실패하면 같은 음성으로 다시 시도한다."""
+    monkeypatch.setattr(asyncio, "sleep", cast(Any, lambda *_: _noop()))
+    call, _ = make_persona_call(
+        persona="dad",
+        voice_id=PICKED_ID,
+        voice_source=voice_source,
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+    )
+    tried: list[str | None] = []
+    failed = False
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        nonlocal failed
+        tried.append(voice_id)
+        if voice_id in missing:
+            raise ProblemError(404, "VOICE_NOT_FOUND", "x")
+        if not failed:
+            failed = True
+            raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+        yield b"\x00\x00"
+
+    call.deps = replace(call.deps, speak=speak)
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("안녕")]
+
+    assert asyncio.run(run()) == [b"\x00\x00"]
+    assert tried == expected
+    assert call.voice_id == expected[-1]
+
+
+def test_partial_failure_is_not_retried_to_avoid_duplicate_audio() -> None:
+    """이미 일부 조각을 들려준 뒤 실패하면 다시 부르지 않는다 - 다시 부르면 들은 부분이
+    겹쳐 나간다."""
+    tries = 0
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        nonlocal tries
+        tries += 1
+        yield b"\x00\x00"
+        raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=cast(Any, None),
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+        persona_voices={"dad": AUSTIN_ID},
+    )
+    ticket = CallTicket(
+        sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
+    )
+    call = Call(cast(Any, FakeSocket()), CallContext(style="gentle"), ticket, deps, 60)
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("다 못 들려줬어.")]
+
+    with pytest.raises(ProblemError):
+        asyncio.run(run())
+    assert tries == 1  # 다시 시도하지 않았다
+
+
+def test_safety_line_outlasts_a_normal_sentences_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """고정 안전 문장(119·112·109 안내)은 일반 문장보다 더 끈질기게 다시 시도해 음성 실패로
+    빠지지 않는다."""
+    monkeypatch.setattr(asyncio, "sleep", cast(Any, lambda *_: _noop()))
+    safety_line = next(iter(line for line in SAFETY_LINES if line.startswith("힘들면")))
+    fails_left = service._TTS_RETRIES + 1  # 보통 문장이면 재시도를 다 써도 실패할 횟수
+
+    def make(fails: int) -> tuple[Call, list[str]]:
+        tries = 0
+        spoken: list[str] = []
+
+        async def speak(
+            text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+        ) -> AsyncIterator[bytes]:
+            nonlocal tries
+            tries += 1
+            if tries <= fails:
+                raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+            spoken.append(text)
+            yield b"\x00\x00"
+
+        deps = CallDeps(
+            transcribe=cast(Any, None),
+            speak=speak,
+            reply=cast(Any, None),
+            retrieve=lambda query, family_id: [],
+            summarize=lambda system, prompt: None,
+            persona_voices={"dad": AUSTIN_ID},
+        )
+        ticket = CallTicket(
+            sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
+        )
+        return Call(cast(Any, FakeSocket()), CallContext(style="gentle"), ticket, deps, 60), spoken
+
+    normal, _ = make(fails_left)
+
+    async def run_normal() -> None:
+        async for _ in normal._speak_safely(safety_line):
+            pass
+
+    with pytest.raises(ProblemError):
+        asyncio.run(run_normal())  # 보통 재시도 횟수로는 못 버틴다
+
+    guarded, read = make(fails_left)
+
+    async def run_guarded() -> None:
+        async for _ in guarded._utter(safety_line):
+            pass
+
+    asyncio.run(run_guarded())  # _utter를 거치면 안전 문장이라 더 재시도해 결국 성공한다
+    assert read == [to_speech(safety_line)]
 
 
 def test_turn_keeps_scope_and_call_rules_for_dad_persona() -> None:

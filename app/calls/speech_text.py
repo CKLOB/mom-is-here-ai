@@ -13,6 +13,8 @@ import re
 # 한자어(사이노) 한 자리 읽기. 전화번호식 읽기(_phone_digits)는 0을 "공"으로 읽어 따로 둔다
 _SINO_DIGIT = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
 _PHONE_DIGIT = ["공", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
+# 소수점 뒤는 자리값이 아니라 한 자리씩 읽는다("3.14" → "삼 점 일사"). 0은 "영"이다
+_DECIMAL_DIGIT = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
 _SINO_PLACE = ["", "십", "백", "천"]
 
 # 고유어(순우리말) 10의 자리
@@ -30,8 +32,8 @@ _SINO_COUNTER = (
     # "킬로"·"센티"만 쓰면 킬로그램·센티미터로 읽으므로, 뒤에 단위가 붙은 말을 먼저 잡는다
     r"킬로미터|킬로칼로리|킬로그람|킬로리터|킬로와트|킬로바이트|킬로비트|킬로헤르츠|킬로볼트"
     r"|킬로파스칼|센티리터|센티그램"
-    r"|층|원|%|퍼센트|프로|밀리리터|밀리|리터|㎖|ml|킬로그램|그램|킬로|그람|kg|g|미터|센티미터"
-    r"|센티|cm|mg|km|mm|m|초|년|월|일|도|℃|퍼센트포인트"
+    r"|층|원|%|퍼센트|프로|밀리리터|밀리|리터|L|㎖|ml|킬로그램|그램|킬로|그람|kg|g|미터|센티미터"
+    r"|센티|cm|mg|km|mm|m|초|년|월|일|도|℃|퍼센트포인트|인분"
 )
 # 고유어로 읽는 단위(99까지). "분"은 사람·시간 양쪽이라 따로 다룬다
 _NATIVE_COUNTER = r"개|명|번(?!째)|살|시(?!간|각)|그릇|마리|켤레|채|사람|송이|권|장|병|대|달|주"
@@ -42,11 +44,13 @@ _COUNTER = re.compile(rf"({_SINO_COUNTER}|{_NATIVE_COUNTER})")
 _NUMBER_WITH_COUNTER = re.compile(
     r"(?<![\d.,~∼\-–—/:])(\d+(?:[\s.,~∼\-–—/:]+\d+)*)"
     rf"\s*({_SINO_COUNTER}|{_NATIVE_COUNTER}|분)"
-    # 로마자 단위 뒤에 글자·숫자·"/"가 이어지면 모르는 단위다(mAh, mg/kg, m²)
-    r"(?!(?<=[a-z])(?:[A-Za-z\d²³]|\s*/))"
+    # 로마자 단위 뒤에 글자·숫자·"/"가 이어지면 모르는 단위다(mAh, mg/kg, m², 3LED)
+    r"(?!(?<=[A-Za-z])(?:[A-Za-z\d²³]|\s*/))"
 )
 # 그대로 읽을 수 있는 수. 돈 액수 등은 천 단위 쉼표로 쓸 수 있다(5,000원). 010 같은 번호는 뺀다
 _PLAIN_NUMBER = re.compile(r"0?\d|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+")
+# 소수("1.5", "0.5"). 범위·여러 토막으로 이어 쓴 수와 구분하려고 점이 하나뿐인 모양만 받는다
+_DECIMAL = re.compile(r"\d+\.\d+")
 # 범위("2~3분"): 이어지는 한 자리 숫자 둘은 붙여 읽는다("이삼")
 _RANGE = re.compile(r"([1-9])\s*[~∼-]\s*([1-9])")
 _MONTH = {6: "유월", 10: "시월"}
@@ -109,6 +113,7 @@ def _phone_digits(digits: str) -> str:
 
 _UNIT_SPOKEN = {
     "%": "퍼센트",
+    "L": "리터",
     "㎖": "밀리리터",
     "ml": "밀리리터",
     "킬로": "킬로그램",
@@ -140,6 +145,12 @@ def _read_number(n: int, counter: str) -> str:
     return _native_small(n) or _sino(n)
 
 
+def _read_decimal(number: str) -> str:
+    """소수는 자리값이 아니라 소수점 뒤를 한 자리씩 읽는다("1.5" → "일 점 오")."""
+    whole, frac = number.split(".")
+    return f"{_sino(int(whole))} 점 {''.join(_DECIMAL_DIGIT[int(d)] for d in frac)}"
+
+
 def _replace_numbered(m: re.Match[str]) -> str:
     number, counter = m.groups()
     if pair := _RANGE.fullmatch(number):
@@ -147,6 +158,8 @@ def _replace_numbered(m: re.Match[str]) -> str:
         if b != a + 1 or not (counter == "분" or _is_sino_counter(counter)):
             return m.group()
         return f"{_SINO_DIGIT[a]}{_SINO_DIGIT[b]} {_spoken_counter(counter)}"
+    if _DECIMAL.fullmatch(number) and _is_sino_counter(counter) and len(number) <= 10:
+        return f"{_read_decimal(number)} {_spoken_counter(counter)}"
     digits = number.replace(",", "")
     if not _PLAIN_NUMBER.fullmatch(number) or len(digits) > 8:
         return m.group()  # 소수·번호·1억 이상은 원문 그대로 둔다

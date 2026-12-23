@@ -76,8 +76,11 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
         with psycopg.connect(settings.database_url.get_secret_value()) as conn:
             return get_family_retriever(conn, embed, settings)(query, family_id)
 
+    # 답변 재생과 사용자 발화 사이에도 TTS 연결이 남게 httpx 기본값 5초보다 길게 둔다. 서버가 먼저
+    # 닫은 연결은 httpcore가 꺼내기 전에 걸러 낸다
+    limits = httpx.Limits(keepalive_expiry=60)
     async with (
-        httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http,
+        httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS, limits=limits) as http,
         turn_end.open_judge(settings) as finished,
     ):
         stt_settings = settings
