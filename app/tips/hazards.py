@@ -61,18 +61,12 @@ _PULLED = (
     r"(?:뽑고|뽑은|뽑아\s?(?:두|놓|서)|빼고|뺀|빼서|끄고|끈\s)"
     r"|(?:から)?(?:プラグ)?を?(?:先に|必ず)?(?:抜いて(?!い?な)|抜いた))"
 )
-# "차단기를 내리고 분해"처럼 다른 대상 없이 바로 고치면 차단기를 고치는 것이라 예외가 아니다
-_SWITCHED_OFF = (
-    r"(?!(?:\s?전원)?[를을]?\s?(?:먼저\s?|꼭\s?)?"
-    r"(?:내리고|내린|내려\s?(?:두|놓|서)|끄고|끈\s)(?!\s?(?:나서\s?|직접\s?)?(?:분해|뜯|고치|고쳐|수리))"
-    r"|(?:の電源)?を?(?:先に|必ず)?(?:(?:切って|落として)(?!い?な)|切った|落とした)"
-    r"(?!(?:から)?、?(?:自分で)?(?:分解|修理|直)))"
-)
 _WIRE = r"(?:전선|배선|電線|配線)"
 _ELECTRIC = _any(
     _WIRE,
+    # 차단기를 내리라는 글도 전기 작업이라 예외 없이 사람이 본다
+    r"차단기|두꺼비집|분전반|ブレーカー|分電盤",
     r"(?:콘센트|멀티탭|コンセント|電源タップ|延長コード|電源コード)" + _PULLED,
-    r"(?:차단기|두꺼비집|분전반|ブレーカー|分電盤)" + _SWITCHED_OFF,
 )
 # 가스 기기는 끄고 고쳐도 위험해 예외가 없다
 _GAS = _any(
@@ -114,13 +108,11 @@ _EN_THEN_REPAIR = _any(r"\b(?:apart|yourself|on your own)\b", rf"{_EN_REPAIR} (?
 _EN_CUT_OFF = _compile(
     r"\bunplug\w*(?:\s+(?!(?:and|then|to|before|while|or)\b)\w+){0,4}\s+from\s+(?:the\s+|your\s+|an?\s+)?"
     r"(?:wall\s+|power\s+|electrical\s+)?(?:outlet|socket|power\s+strip)s?\b"
-    r"|\b(?:turn|shut|switch)\w*\s+off\s+(?:the\s+|your\s+)?(?:main\s+|circuit\s+|power\s+)?"
-    r"(?:breaker|outlet|power\s+strip)s?\b"
-    # 뒤에서 it으로 받으면 차단기를 고치는 것일 수 있다
-    r"(?![\s\S]{0,60}\b(?:it|them|apart)\b)"
 )
 # 끊으라고 분명히 시키는 자리에서만 예외로 본다. 나머지는 잡는 쪽으로 둔다
-_EN_IMPERATIVE = _compile(r"(?:^|[.!?;,:\n]|\b(?:and|then|first|always|please|you))\s*$")
+_EN_IMPERATIVE = _compile(
+    r"(?:^|[.!?;,:]|(?<!\bto)(?<!\bof)(?<!\bor)\n|\b(?:and|then|first|always|please|you))\s*$"
+)
 _EN_NEGATION = _compile(
     r"\b(?:without|not|never|no|cannot|instead|avoid|skip|unnecessary|needless|rather|(?:do|wo|ca|need)nt)\b"
     r"|n['’]t\b"
@@ -128,7 +120,7 @@ _EN_NEGATION = _compile(
 
 
 def _without_cut_off(text: str) -> str:
-    """전원을 끊으라는 문구를 뺀다. 같은 문장 앞쪽에 부정하는 말이 있으면 남긴다."""
+    """플러그를 뽑으라는 문구를 뺀다. 같은 문장 앞쪽에 부정하는 말이 있으면 남긴다."""
 
     def drop(m: re.Match[str]) -> str:
         before = text[: m.start()]
@@ -233,7 +225,7 @@ def _en_repair(target: str) -> re.Pattern[str]:
     return _compile(f"{_EN_REPAIR}{_CLOSE}{target}|{target}{_CLOSE}{_EN_THEN_REPAIR}")
 
 
-# 전원을 끊으라는 문구를 뺀 글에서 본다
+# 플러그를 뽑으라는 문구를 뺀 글에서 본다
 _EN_ELECTRIC_REPAIR = _en_repair(_EN_ELECTRIC)
 _RULES.append(("gas_repair", (_en_repair(_EN_GAS),)))
 
