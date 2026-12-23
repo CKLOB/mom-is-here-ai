@@ -249,11 +249,44 @@ def test_one_flickering_partial_does_not_stop(monkeypatch: pytest.MonkeyPatch) -
     assert cut(monkeypatch, script).interrupted == []
 
 
-def test_turned_off_waits_for_ai_to_finish(monkeypatch: pytest.MonkeyPatch) -> None:
-    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?")]
+def test_turned_off_drops_speech_heard_while_answering_and_answers_what_comes_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """끼어들기가 꺼져 있으면 AI가 답하는 중에 들린 말은 버린다(모아 두지 않는다). 재생이 끝난
+    뒤에 온 새 질문에는 그대로 답한다."""
+    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?"), (15.0, "그래서 어떻게 됐어?")]
     r = cut(monkeypatch, script, barge_in=False)
     assert r.interrupted == []
-    assert r.answered == [(1.0, ASK["ko"]), (13.0, f"{NEW['ko']} 아 진짜?")]
+    assert r.answered == [(1.0, ASK["ko"]), (15.0, "그래서 어떻게 됐어?")]
+
+
+def test_speech_that_overlapped_playback_is_dropped_even_if_final_arrives_late(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """끼어들기가 꺼져 있을 때, 재생 중에 시작한 말은 확정 전사가 재생이 다 끝난 뒤에 와도
+    똑같이 버린다 - 기준은 마지막 부분 전사 시각이지 확정이 도착한 시각이 아니다."""
+    script = [(12.3, "…아 진짜"), (12.5, "…아 진짜 그랬어"), (16.0, "아 진짜 그랬어")]
+    r = cut(monkeypatch, script, barge_in=False)
+    assert r.interrupted == []
+    assert r.answered == [(1.0, ASK["ko"])]
+
+
+def test_urgent_speech_during_playback_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """"살려줘"처럼 반드시 들어야 하는 위급한 말은 AI가 답하는 중에 들려도 버리지 않는다."""
+    script = [(3.0, "…살려줘"), (3.3, "…살려줘"), (4.5, "살려줘")]
+    r = cut(monkeypatch, script, barge_in=False)
+    assert r.interrupted == [3.3]
+    assert r.answered[1] == (4.5, "살려줘")
+
+
+def test_speech_while_still_generating_is_kept_not_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """아직 소리가 하나도 안 나간(생각 중인) 동안 들어온 말은 끼어들기가 꺼져 있어도 버리지
+    않고 모아 뒀다가 답한다."""
+    r = cut(monkeypatch, [(2.0, "이불도 같이 빨아도 돼?")], barge_in=False, reply_seconds=3.0)
+    assert r.interrupted == []
+    assert [text for _, text in r.answered] == [ASK["ko"], "이불도 같이 빨아도 돼?"]
 
 
 def test_barge_in_is_off_by_default() -> None:

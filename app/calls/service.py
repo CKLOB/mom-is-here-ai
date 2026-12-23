@@ -1098,6 +1098,10 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
+        # 지금 듣는 말이 AI가 답하는 소리 위에서 시작됐는지와 마지막 부분 전사 시각.
+        # 확정은 말이 끝나고 늦게 오므로 첫 부분 전사 때 정한다
+        self._voice_over: bool | None = None
+        self._voice_to = 0.0
         # 지금 답하는 말과, 그 답이 한 조각이라도 소리로 나갔는지
         self._question = ""
         self._audible = False
@@ -1414,9 +1418,13 @@ class Call:
             text = heard.text.strip()
             if not heard.final:
                 if text:
+                    self._voice_to = time.perf_counter()
+                    if self._voice_over is None:
+                        self._voice_over = self._answering_aloud()
                     await self._hear_partial(text)
                 continue
             self._partial = ""
+            over = self._talked_over()
             if not text:
                 self._keep_deadline()
                 continue
@@ -1428,6 +1436,9 @@ class Call:
                 self._keep_deadline()
                 continue
             verdict = listening_verdict(text, self.language)
+            if over and verdict != "stop" and not self._must_hear(text):
+                logger.info("AI가 말하는 중에 시작된 말을 버린다 sid=%s", self.ticket.sid)
+                continue
             if self._speaking():
                 if self.deps.barge_in and _REACTION[self.language].fullmatch(_letters(text)):
                     verdict = "drop"
@@ -1457,6 +1468,28 @@ class Call:
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
+        )
+
+    def _answering_aloud(self) -> bool:
+        """답변 소리가 나가는 중인지. 시작 안내 중이거나 답을 만드는 중이면 아니다."""
+        return self._audible and self._speaking()
+
+    def _talked_over(self) -> bool:
+        """끼어들기가 꺼져 있을 때, 방금 확정된 말이 AI가 답하는 중에 시작됐는지. 답이 끝난 뒤로도
+        1초 넘게 이어졌으면 질문으로 본다."""
+        over, self._voice_over = self._voice_over, None
+        if self.deps.barge_in or self._cut_in:
+            return False
+        if over is None:
+            return self._answering_aloud()
+        return over and self._voice_to <= self.playing_until + 1.0
+
+    def _must_hear(self, text: str) -> bool:
+        return (
+            CRISIS[self.language].search(text) is not None
+            or SELF_HARM[self.language].search(text) is not None
+            or has_danger([ChatTurn(role="user", content=text[:2000])])
+            or is_urgent_speech(text, "", self.language)
         )
 
     async def _hear_partial(self, text: str) -> None:
