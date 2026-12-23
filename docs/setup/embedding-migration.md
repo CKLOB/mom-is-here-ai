@@ -217,7 +217,7 @@ DC exec -e EMBEDDING_PROVIDER=ai_hub \
 
 순서는 **설정 → ai 멈춤 → 행 수 확인 → SQL → 이전 이미지 실행**이다.
 
-1. 설정을 되돌린다. `AI_EMBEDDING_NEXT_MODEL`을 켠 적이 없으면 건너뛴다. 새 모델로 전환했으면 위의 "되돌리기"를 먼저 끝내 `AI_EMBEDDING_MODEL`을 `embeddinggemma-2`로 돌린다. 그다음 `.env`에서 `AI_EMBEDDING_NEXT_MODEL`을 비운다. 이 값은 5번에서 컨테이너를 다시 만들 때 적용된다.
+1. 설정을 되돌린다. `AI_EMBEDDING_NEXT_MODEL`을 켠 적이 없으면 건너뛴다. 새 모델로 전환했으면 위의 "되돌리기"를 먼저 끝내 `AI_EMBEDDING_MODEL`을 `embeddinggemma-2`로 돌린다. 그다음 `.env`에서 `AI_EMBEDDING_NEXT_MODEL`을 비운다. 이 값은 컨테이너를 다시 만들 때 적용된다.
 2. ai를 멈춘다. 멈추지 않으면 SQL을 돌린 뒤 새 이미지가 다시 뜨면서 키를 또 바꿀 수 있다.
 
    ```sh
@@ -244,7 +244,21 @@ DC exec -e EMBEDDING_PROVIDER=ai_hub \
    ```
 
    - 다음 모델을 켠 적이 없으면 `rows_to_delete`와 `items_without_current_model`이 모두 0이다.
-   - `items_without_current_model`이 0이 아니면 멈춘다. 그 항목은 현재 모델의 벡터가 없어 이전 이미지에서 검색되지 않는다. ai를 다시 띄우고 위의 "되돌리기" 1번으로 채운 뒤 돌아온다. 급하면 그대로 진행한다. 4번은 이런 항목의 행을 지우지 않으므로 글은 남고, server가 다시 저장하면 검색된다.
+   - `items_without_current_model`이 0이 아니면 멈춘다. 그 항목은 현재 모델의 벡터가 없어 이전 이미지에서 검색되지 않는다. 아래처럼 ai를 다시 띄우고 옛 벡터를 채운 뒤 2번부터 다시 한다. 급하면 그대로 진행한다. 4번은 이런 항목의 행을 지우지 않으므로 글은 남고, server가 다시 저장하면 검색된다.
+
+   설정은 이미 `embeddinggemma-2`로 돌아가 있다. 그래서 전환했을 때의 값을 채우는 명령에만 준다. `.env`는 고치지 않는다. 이 명령은 AI Hub를 부르므로 AI Hub 한도가 남아 있어야 한다.
+
+   ```sh
+   # step: fill-before-old-image
+   DC up -d ai
+   DC exec -e EMBEDDING_PROVIDER=opengateway \
+     -e EMBEDDING_MODEL=sionic-ai/comsat-embed-ko-8b-preview \
+     -e EMBEDDING_DIMENSIONS=2048 \
+     -e EMBEDDING_NEXT_PROVIDER=ai_hub \
+     -e EMBEDDING_NEXT_MODEL=embeddinggemma-2 \
+     -e EMBEDDING_NEXT_DIMENSIONS=768 \
+     ai python -m scripts.backfill_family_embeddings
+   ```
 
 4. 키를 되돌린다. 한 트랜잭션이라 중간에 실패하면 아무것도 바뀌지 않는다. 현재 모델의 행이 있는 항목에서만 다른 모델의 행을 지운다. 두 행의 글은 같으므로 글은 사라지지 않는다.
 
