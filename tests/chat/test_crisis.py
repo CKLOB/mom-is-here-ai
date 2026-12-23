@@ -143,3 +143,12 @@ def test_line_is_added_only_when_needed_number_was_not_sent(
     assert got[-1][0] == "done"
     assert text.startswith(sent.rstrip())
     assert (DANGER_RETRY["ko"] in text) is added
+
+
+def test_failure_log_has_no_conversation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ask(client, monkeypatch, [ValueError("죽고 싶어")], message="죽고 싶어")
+
+    assert "reason=ValueError" in caplog.text
+    assert "죽고 싶어" not in caplog.text

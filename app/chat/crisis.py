@@ -14,6 +14,7 @@ from app.calls.service import (
     has_danger,
 )
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest, ChatTurn
+from app.errors import ProblemError
 from app.safety import heard_words
 
 logger = logging.getLogger(__name__)
@@ -34,14 +35,16 @@ def with_crisis_line(
             if isinstance(event, ChatDelta):
                 sent += event.text
             yield event
-    except Exception:  # 무엇이 실패하든 위급한 사람에게 오류만 보내지 않는다
+    except Exception as e:  # 무엇이 실패하든 위급한 사람에게 오류만 보내지 않는다
         turns = [
             ChatTurn(role=t.role, content=expose_danger(t.content))
             for t in [*req.history, ChatTurn(role="user", content=req.message)]
         ]
         if not has_danger(turns):
             raise
-        logger.exception("위험 신호가 있는 대화의 답변이 실패해 고정 안내로 끝낸다")
+        # 예외 본문과 traceback에는 대화가 섞일 수 있어 코드나 예외 종류만 남긴다
+        reason = e.code if isinstance(e, ProblemError) else type(e).__name__
+        logger.error("답변이 실패해 고정 안내로 끝낸다 reason=%s", reason)
         needed = {n for t in turns if t.role == "user" for n in emergency_numbers(t.content)}
         told = set(_HOTLINE.findall(heard_words(sent)))
         if not told or needed - told:
