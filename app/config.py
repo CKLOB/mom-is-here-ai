@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     # 통화·채팅·가이드의 스트리밍 답변만 OpenGateway의 이 모델로 만든다 (#140). 비우면 꺼진다.
     # 대화가 OpenGateway와 모델 제공자로 나간다. 켜기 전에 docs/policy/reply-model-data.md
     reply_model: str = ""
+    # reply_model과 call_turn_end가 함께 쓴다
     opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
@@ -62,7 +63,6 @@ class Settings(BaseSettings):
     # 전사가 OpenGateway로 나가므로 개인정보 안내가 먼저다. 키가 없으면 꺼진 것과 같다.
     # 켜면 call_stt_silence_secs 대신 0.4초를 쓴다. docs/bench/turn-end-detection.md
     call_turn_end: bool = False
-    opengateway_api_key: SecretStr | None = None
     # 끝났다고 볼 최소 확률. 올리면 말을 덜 끊고 더 기다린다 (#108)
     call_turn_end_threshold: Annotated[float, Field(ge=0, le=1)] = 0.9
     # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
