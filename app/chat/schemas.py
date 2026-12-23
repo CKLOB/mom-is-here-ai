@@ -94,10 +94,11 @@ class ChatRequest(LanguageModel):
     )
     action_results: list[ActionResult] | None = Field(
         default=None,
-        max_length=5,
+        max_length=50,
         description=(
             "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. "
-            "plan이 실패했으면 FAILED 결과를 넣는다. 없거나 비면 지금과 같다"
+            "plan이 실패했으면 FAILED 결과를 넣는다. "
+            "되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
         ),
     )
 

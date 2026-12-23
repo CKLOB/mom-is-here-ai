@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.actions.when import Unclear, clock, day, later, span
+from app.actions.when import Unclear, clock, day, every, later, span
 
 # 수요일
 NOW = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("Asia/Seoul"))
@@ -206,3 +206,28 @@ def test_span() -> None:
     assert span("for 2 hours") == 120
     assert span("30分") == 30
     assert span("5시까지") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [
+        ("매일", 1), ("매주", 7), ("매주 월요일", 7), ("월요일마다", 7), ("격주", 14),
+        ("3일마다", 3),
+        ("사흘에 한 번", 3), ("이틀마다", 2), ("2주마다", 14), ("두 주에 한 번", 14),
+        ("일주일마다", 7),
+        ("every day", 1), ("every Monday", 7), ("every other week", 14), ("every 3 days", 3),
+        ("every two weeks", 14), ("weekly", 7), ("毎日", 1), ("毎週", 7), ("3日ごと", 3),
+        ("2週間ごと", 14), ("隔週", 14),
+        ("매달", None), ("매월 5일", None), ("주말마다", None), ("평일마다", None), ("3일", None),
+        ("월요일", None), ("every month", None), ("0일마다", None),
+    ],
+)  # fmt: skip
+def test_repeat_days(text: str, days: int | None) -> None:
+    assert every(text) == days
+
+
+def test_repeat_count_is_not_a_date() -> None:
+    for text in ("3일마다", "3日ごと", "하루 걸러", "every 3 days"):
+        with pytest.raises(Unclear):
+            day(text, date(2026, 12, 23), "add")
+    assert day("내일부터 3일마다", date(2026, 12, 23), "add") == date(2026, 12, 24)

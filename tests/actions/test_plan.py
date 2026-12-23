@@ -58,6 +58,7 @@ def test_command_dates_come_from_code_not_from_the_model() -> None:
         "newDate": None,
         "newTime": None,
         "quantity": None,
+        "repeatDays": None,
         "all": False,
     }
 
@@ -176,8 +177,26 @@ def test_all_needs_a_word_that_means_all() -> None:
         ("다음 주 일정 다 지워줘", {"dateText": "다음 주", "date": "2026-12-28"}),
         ("일정 다 지워줘", {"dateText": "내일"}),
         ("일정 다 지워줘", {"title": "치과"}),
+        ("밤 12시 일정 다 지워줘", {"timeText": "밤 12시", "time": "00:00"}),
+        ("저녁 일정 다 지워줘", {"timeText": "저녁"}),
+        ("저녁 일정 다 지워줘", {}),
+        ("일정 다 지워줘", {"date": "2026-12-24"}),
+        ("내일 일정 다 지워줘", {}),
+        ("Delete everything on my calendar tomorrow", {}),
+        ("일정 다 지워줘", {"time": "15:00"}),
     ],
-    ids=["unclear-date", "made-up-date", "made-up-title"],
+    ids=[
+        "unclear-date",
+        "made-up-date",
+        "made-up-title",
+        "unclear-time",
+        "part-of-day",
+        "part-of-day-the-model-missed",
+        "date-without-words",
+        "date-the-model-missed",
+        "date-the-model-missed-en",
+        "time-without-words",
+    ],
 )
 def test_dropping_a_condition_never_widens_to_everything(
     message: str, draft: dict[str, Any]
@@ -185,6 +204,44 @@ def test_dropping_a_condition_never_widens_to_everything(
     command = only(message, {"kind": "DELETE_EVENT", "all": True} | draft)
 
     assert not command.all and command.title is None and command.date is None
+
+
+def test_time_condition_is_not_lost_with_a_date_or_an_unsupported_kind() -> None:
+    evening = {"kind": "DELETE_EVENT", "dateText": "내일 저녁", "all": True}
+    assert not only("내일 저녁 일정 다 지워줘", evening).all
+
+    tasks = {"kind": "DELETE_TASK", "timeText": "8시", "all": True}
+    assert not only("8시 할 일 다 지워줘", tasks).all
+
+    exact = {"kind": "DELETE_EVENT", "dateText": "내일", "timeText": "3시", "all": True}
+    assert only("내일 3시 일정 다 지워줘", exact).all
+    named = {"kind": "DELETE_EVENT", "title": "저녁 약속", "all": True}
+    assert only("저녁 약속 다 지워줘", named).all
+
+
+def test_new_end_time_of_an_event() -> None:
+    draft = {"kind": "UPDATE_EVENT", "title": "회의", "endTimeText": "5시"}
+
+    moved = only("회의 4시부터 5시로 바꿔줘", draft | {"newTimeText": "4시"})
+    assert (moved.time, moved.new_time, moved.end_time) == (None, "16:00", "17:00")
+    found = only("3시 회의 5시에 끝나는 걸로 바꿔줘", draft | {"timeText": "3시"})
+    assert (found.time, found.new_time, found.end_time) == ("15:00", None, "17:00")
+    assert only("회의 5시에 끝나는 걸로 바꿔줘", draft).end_time == "17:00"
+
+
+def test_repeat_is_filled_only_when_it_was_said() -> None:
+    draft = {"kind": "ADD_TASK", "title": "분리수거", "repeatText": "매주"}
+
+    weekly = only("매주 월요일 분리수거 할 일로 넣어줘", draft | {"dateText": "매주 월요일"})
+    assert (weekly.title, weekly.repeat_days, str(weekly.date)) == ("분리수거", 7, "2026-12-28")
+    assert only("3일마다 분리수거 넣어줘", draft | {"repeatText": "3일마다"}).repeat_days == 3
+    assert only("분리수거 할 일로 넣어줘", draft).repeat_days is None
+    # "3일마다"의 3일은 날짜가 아니다
+    every_3 = draft | {"repeatText": "3일마다", "dateText": "3일마다"}
+    assert only("3일마다 분리수거 넣어줘", every_3).date is None
+    # 날 수로 셀 수 없는 반복은 한 번짜리로 조용히 바꾸지 않고 이름에 남긴다
+    monthly = only("매달 분리수거 넣어줘", draft | {"repeatText": "매달"})
+    assert (monthly.title, monthly.repeat_days) == ("매달 분리수거", None)
 
 
 def test_new_time_of_an_event_on_an_unknown_day_is_not_shifted() -> None:

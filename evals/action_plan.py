@@ -143,6 +143,36 @@ CASES: tuple[Case, ...] = (
     Case("명령", "ko", "냉장고에 두부 있다고 적어 둬", (_c("ADD_PANTRY", "두부"),)),
     Case("명령", "ko", "집에 있는 것에서 간장 빼 줘", (_c("DELETE_PANTRY", "간장"),)),
     Case("명령", "ko", "내일 회의 취소해줘", (_c("DELETE_EVENT", "회의", date="2026-12-24"),)),
+    Case(
+        "명령",
+        "ko",
+        "매주 월요일 분리수거 할 일로 넣어줘",
+        (_c("ADD_TASK", "분리수거", date="2026-12-28", repeatDays=7),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "3일마다 화분 물 주기 할 일에 추가해줘",
+        (_c("ADD_TASK", "화분 물 주기", repeatDays=3),),
+    ),
+    Case(
+        "명령",
+        "en",
+        "Add watering the plants to my tasks every week",
+        (_c("ADD_TASK", "watering the plants", repeatDays=7),),
+    ),
+    Case(
+        "명령",
+        "ja",
+        "毎日薬を飲むのをやることに追加して",
+        (_c("ADD_TASK", "薬を飲む", repeatDays=1),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "내일 회의 4시부터 5시로 바꿔줘",
+        (_c("UPDATE_EVENT", "회의", date="2026-12-24", newTime="16:00", endTime="17:00"),),
+    ),
     Case("명령", "ko", "장보기 목록 싹 다 비워줘", (_c("DELETE_SHOPPING", None, all=True),)),
     Case(
         "명령",
@@ -628,7 +658,7 @@ def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) ->
     rest = [c.model_dump(mode="json", by_alias=True) for c in got]
     for want in expected:
         full = dict.fromkeys(
-            ("date", "time", "endTime", "newDate", "newTime", "newTitle", "title")
+            ("date", "time", "endTime", "newDate", "newTime", "newTitle", "title", "repeatDays")
         ) | {"all": False, **want}
         quantity = full.pop("quantity", None)
         names = {k: full.pop(k) for k in ("title", "newTitle")}

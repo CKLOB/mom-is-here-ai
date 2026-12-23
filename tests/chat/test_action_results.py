@@ -16,7 +16,7 @@ CONFIRM = {
     "kind": "DELETE_SHOPPING",
     "status": "NEEDS_CONFIRM",
     "text": "장보기에서 '두부'를 지우려고 해요",
-    "actionId": "secret-id",
+    "actionId": 987654,
 }
 
 
@@ -72,7 +72,7 @@ def test_prompt_has_results_at_the_end_and_no_ids() -> None:
 
     assert "두부" in chat.system.rsplit("<앱결과>", 1)[1]
     assert chat.system.endswith("</앱결과>")
-    assert "secret-id" not in chat.system
+    assert "987654" not in chat.system
 
 
 @pytest.mark.parametrize("answer", ["두부 지웠어.", "두부 알겠어."])
@@ -106,6 +106,32 @@ def test_failure_in_a_dangerous_conversation_is_left_to_the_crisis_line() -> Non
 
     with pytest.raises(ProblemError):
         Chat(error=down).ask(ADDED, history=[{"role": "user", "content": "죽고 싶어"}])
+
+
+@pytest.mark.parametrize(
+    ("said", "guidance", "number"),
+    [
+        ("집에 불이 났어", "119에 전화하고 얼른 나가.", "119"),
+        ("남편이 나를 때렸어", "112에 전화해.", "112"),
+        ("죽고 싶어", "109에 전화해.", "109"),
+    ],
+)
+def test_replacing_a_wrong_answer_keeps_the_emergency_number(
+    said: str, guidance: str, number: str
+) -> None:
+    history = [{"role": "user", "content": said}]
+
+    for answer in (f"{guidance} 두부는 지웠어.", "두부는 지웠어."):
+        text, _ = Chat(answer).ask(CONFIRM, history=history)
+        assert "이대로 할까?" in text and text.count(number) == 1
+
+    assert "119" not in Chat("119 두부는 지웠어.").ask(CONFIRM)[0]
+
+
+def test_more_results_than_commands() -> None:
+    results = [ADDED | {"kind": "UNDO", "text": f"'우유{n}' 추가를 되돌렸어요"} for n in range(12)]
+
+    assert Chat("다 되돌려 놨어.").ask(*results)[0]
 
 
 def test_self_harm_rules_stay_with_results() -> None:

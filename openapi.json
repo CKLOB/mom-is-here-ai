@@ -1315,7 +1315,7 @@
               }
             ],
             "title": "Time",
-            "description": "HH:mm. date와 쓰임이 같다"
+            "description": "HH:mm. date와 쓰임이 같다. UPDATE_EVENT에서는 지금 시작 시각이다"
           },
           "endTime": {
             "anyOf": [
@@ -1327,7 +1327,7 @@
               }
             ],
             "title": "Endtime",
-            "description": "HH:mm. ADD_EVENT에만 있다"
+            "description": "HH:mm. ADD_EVENT의 끝 시각, UPDATE_EVENT의 새 끝 시각"
           },
           "newTitle": {
             "anyOf": [
@@ -1378,6 +1378,18 @@
             "title": "Quantity",
             "description": "말한 수량 그대로 (예: 2개, 한 판)"
           },
+          "repeatDays": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeatdays",
+            "description": "며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7)"
+          },
           "all": {
             "type": "boolean",
             "title": "All",
@@ -1410,14 +1422,13 @@
             "type": "string",
             "maxLength": 2000,
             "title": "Text",
-            "description": "사실만 적은 짧은 글. 이름은 따옴표로 감싼다 (예: '우유'를 추가했어요)",
+            "description": "사실만 적은 짧은 한국어 글. 이름은 따옴표로 감싼다 (예: '우유'를 추가했어요)",
             "default": ""
           },
           "actionId": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 200
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -2246,14 +2257,14 @@
                   "$ref": "#/components/schemas/ActionResult"
                 },
                 "type": "array",
-                "maxItems": 5
+                "maxItems": 50
               },
               {
                 "type": "null"
               }
             ],
             "title": "Actionresults",
-            "description": "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. plan이 실패했으면 FAILED 결과를 넣는다. 없거나 비면 지금과 같다"
+            "description": "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. plan이 실패했으면 FAILED 결과를 넣는다. 되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
           }
         },
         "type": "object",

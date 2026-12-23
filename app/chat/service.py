@@ -1075,7 +1075,7 @@ def _result_answer(
     오류로 끝내지 않는다. 위급한 대화의 실패는 고정 안내(app.chat.crisis)에 맡긴다.
     """
     # app.chat.crisis가 이 모듈을 쓰는 app.calls.service를 부르므로 여기서 부른다
-    from app.chat.crisis import in_danger
+    from app.chat.crisis import in_danger, lost_line
 
     def guarded(source: Iterator[str]) -> str:
         try:
@@ -1091,7 +1091,9 @@ def _result_answer(
     text = guarded(chunks)
     if not agrees(text, results, _now().date()):
         logger.warning("답이 앱의 결과와 달라 고정 문장으로 바꾼다")
-        text = guarded(iter([fixed_answer(results, req.language)])) or CHECK_APP_LINE[req.language]
+        fixed = guarded(iter([fixed_answer(results, req.language)])) or CHECK_APP_LINE[req.language]
+        # 버리는 답에 있던 긴급 안내는 남긴다
+        text = "\n".join(filter(None, [fixed, lost_line(req, text, fixed)]))
     yield ChatDelta(text=text)
     return text
 

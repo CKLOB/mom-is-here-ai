@@ -213,6 +213,11 @@ _SAID_PAST = re.compile(r"지난|저번|last|先[週月]|\d{4}")
 def day(text: str, today: dt.date, use: Use) -> dt.date | None:
     """말한 날짜. 아는 말이 없으면 None이고, 하루로 정할 수 없으면 Unclear를 던진다."""
     rest = _plain(text)
+    repeats = 0
+    for pattern in _COUNTED:
+        # "3일마다"의 3일은 날짜가 아니다
+        rest, count = pattern.subn(" ", rest)
+        repeats += count
     found: set[dt.date] = set()
     past_ok = use == "find" or _SAID_PAST.search(rest) is not None
     for delta, words in _RELATIVE:
@@ -226,9 +231,9 @@ def day(text: str, today: dt.date, use: Use) -> dt.date | None:
             rest = pattern.sub(" ", rest)
     except (ValueError, OverflowError) as e:  # 2월 30일
         raise Unclear from e
-    if not found:
+    if not found and not repeats:
         return None
-    if len(found) > 1 or not past_ok and min(found) < today:
+    if len(found) != 1 or not past_ok and min(found) < today:
         raise Unclear
     return found.pop()
 
@@ -335,3 +340,43 @@ def later(text: str, now: dt.datetime) -> dt.datetime | None:
     if minutes is None:
         return None
     return (now + dt.timedelta(minutes=minutes)).replace(second=0, microsecond=0)
+
+
+_NAMED_DAY = r"(?:월|화|수|목|금|토|일)요일|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_EVERY = (
+    (1, re.compile(rf"(?P<n>\d{{1,3}}|{_SINO})\s*일\s*(?:마다|에\s*한\s*번)")),
+    (7, re.compile(rf"(?P<n>\d{{1,2}}|{_KO_NATIVE}|{_SINO})\s*주일?\s*(?:마다|에\s*한\s*번)")),
+    (1, re.compile(rf"\bevery\s+(?P<n>\d{{1,3}}|{_EN_NUMBER})\s+days\b")),
+    (7, re.compile(rf"\bevery\s+(?P<n>\d{{1,2}}|{_EN_NUMBER})\s+weeks\b")),
+    (1, re.compile(rf"(?P<n>\d{{1,3}}|{_KANJI})日(?:ごと|おき|に(?:一|1)回)")),
+    (7, re.compile(rf"(?P<n>\d{{1,2}}|{_KANJI})週間?(?:ごと|おき|に(?:一|1)回)")),
+)
+_KO_EVERY = re.compile(rf"({'|'.join(_KO_DAYS)})\s*(?:마다|에\s*한\s*번)|하루\s*걸러")
+_COUNTED = (_KO_EVERY, *(p for _, p in _EVERY))
+_EVERY_NAMED = (
+    (2, re.compile(r"격일|\bevery other day\b|隔日")),
+    (14, re.compile(r"격주|\bevery other week\b|隔週")),
+    (1, re.compile(r"매일|날마다|\bevery ?day\b|\bdaily\b|毎日")),
+    (
+        7,
+        re.compile(
+            rf"매\s*주(?!말)|(?:{_NAMED_DAY})\s*마다|\bweekly\b|毎週"
+            rf"|\bevery (?:week\b|{_NAMED_DAY})"
+        ),
+    ),
+)
+
+
+def every(text: str) -> int | None:
+    """ "매주", "3일마다"처럼 말한 반복이 며칠마다인지. 날 수로 셀 수 없으면 None."""
+    text = _plain(text)
+    if m := _KO_EVERY.search(text):
+        return _KO_DAYS[m[1]] if m[1] else 2
+    try:
+        for unit, p in _EVERY:
+            if m := p.search(text):
+                days = _number(m["n"]) * unit
+                return days if 0 < days <= 365 else None
+    except Unclear:
+        return None
+    return next((days for days, p in _EVERY_NAMED if p.search(text)), None)

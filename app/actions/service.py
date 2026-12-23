@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from app.actions.orders import hesitates, may_be_order, says_no, says_yes, undo_words
 from app.actions.results import ActionKind, mentions, squeezed
 from app.actions.schemas import ActionCommand, PlanRequest
-from app.actions.when import Unclear, Use, clock, day, later, span
+from app.actions.when import Unclear, Use, clock, day, every, later, span
 from app.chat.schemas import ChatTurn
 from app.errors import ProblemError
 from app.prompt import clean_user_text, untagged
@@ -43,6 +43,7 @@ class CommandDraft(CamelModel):
     new_time: str | None = None
     new_time_text: str | None = None
     quantity: str | None = None
+    repeat_text: str | None = None
     all: bool = False
 
 
@@ -79,13 +80,16 @@ _SYSTEM = (
     "- UNDO: 방금 앱이 한 일을 되돌리라고 함\n"
     "칸:\n"
     "- title: 일이나 물건 이름만 사용자가 쓴 글자로 짧게. '일정', '할 일', '장보기' 같은 목록 "
-    "이름과 날짜, 시각, 수량은 빼고 옮기거나 번역하지 않는다. 매일·매주 같은 반복은 이름에 남긴다. "
-    "물건이 여럿이면 명령을 하나씩 나눈다\n"
+    "이름과 날짜, 시각, 수량은 빼고 옮기거나 번역하지 않는다. 반복도 할 일 추가면 빼고, 그 "
+    "밖에는 이름에 남긴다. 물건이 여럿이면 명령을 하나씩 나눈다\n"
     "- dateText, timeText, endTimeText, newDateText, newTimeText: 날짜나 시각을 말한 글자를 그대로 "
     "옮긴다(다음 주 화요일, 저녁 7시, 두 시간 뒤). '오전'이나 '저녁'이 붙었으면 함께 옮긴다. "
     "말하지 않았으면 null이다. 짐작해서 채우지 않는다\n"
     "- date, newDate: 그 날짜를 YYYY-MM-DD로 계산한 값. time, newTime: 그 시각을 24시간제 "
     "HH:mm으로 쓴 값. 오전·오후를 말하지 않았으면 문맥으로 고른다\n"
+    "- endTimeText: 일정을 추가할 때는 끝나는 시각, 고칠 때는 새로 끝나는 시각\n"
+    "- repeatText: 할 일을 추가하며 반복을 말한 글자 그대로 (매일, 매주, 3일마다). 말하지 않았으면 "
+    "null이다\n"
     "- quantity: 말한 수량 그대로 (2개, 한 판)\n"
     "- all: '다', '전부', '모두'처럼 여러 개를 한 번에 뜻할 때만 true. 이름 없이 목록 전체면 "
     "title은 null이다\n"
@@ -95,9 +99,9 @@ _SYSTEM = (
 _FIND = ("title", "date", "time", "all")
 _FIELDS: dict[ActionKind, tuple[str, ...]] = {
     "ADD_EVENT": ("title", "date", "time", "end_time"),
-    "UPDATE_EVENT": (*_FIND, "new_title", "new_date", "new_time"),
+    "UPDATE_EVENT": (*_FIND, "end_time", "new_title", "new_date", "new_time"),
     "DELETE_EVENT": _FIND,
-    "ADD_TASK": ("title", "date", "time"),
+    "ADD_TASK": ("title", "date", "time", "repeat_days"),
     "COMPLETE_TASK": ("title", "date", "all"),
     "POSTPONE_TASK": ("title", "date", "new_date", "new_time", "all"),
     "DELETE_TASK": ("title", "date", "all"),
@@ -113,6 +117,12 @@ _FIELDS: dict[ActionKind, tuple[str, ...]] = {
 _ALL = re.compile(
     r"(?<![가-힣])(?:싹\s*)?다(?![가-힣])|전부|모두|모든|몽땅|전체|싹|통째|[가-힣](?:들|것들)(?![가-힣]{2})"
     r"|\b(?:all|every|everything|both|entire|whole)\b|全部|ぜんぶ|すべて|全て|みんな"
+)
+# 하루 가운데 언제인지 말한 낱말
+_PART_OF_DAY = re.compile(
+    r"아침|오전|점심|정오|낮|오후|저녁|(?<![가-힣])밤|새벽|자정|[\d한두세네섯곱덟홉열]\s*시(?!간)"
+    r"|\b(?:morning|noon|afternoon|evening|night|midnight|o'clock|\d{1,2}\s*[ap]\.?m)\b"
+    r"|朝|午前|昼|正午|午後|夕方|夜|深夜|\d\s*時(?!間)"
 )
 
 
@@ -170,9 +180,10 @@ class _Reader:
 
     def end(self, text: str | None, start: dt.time | None) -> dt.time | None:
         text = self._said(text)
-        if start is None or not text:
-            return None
         end = clock(text, hint=self._draft.title or "")
+        if start is None:
+            # 원래 시작 시각을 말하지 않은 고치기. 앞뒤는 server가 안다
+            return end
         if end is None and (minutes := span(text)):
             began = dt.datetime.combine(self._now.date(), start)
             finish = began + dt.timedelta(minutes=minutes)
@@ -182,9 +193,27 @@ class _Reader:
         # 계약에 끝나는 날이 없어 다음 날로 넘어가면 비운다
         return end if end and end > start else None
 
+    def _narrowed(self, title: str | None, on: dt.date | None, at: dt.time | None) -> bool:
+        """말한 이름, 날짜, 시각이 명령에 모두 남았는지. 하나라도 버렸으면 "다음 주 일정 다"가 모든
+        일정이 되므로 여러 개로 보지 않는다. 모델이 빠뜨린 날짜와 시각도 이번 말에서 찾는다."""
+        draft = self._draft
+        rest = self._message.replace(title, " ") if title else self._message
+        try:
+            dated = day(rest, self._now.date(), "find") is not None
+        except Unclear:
+            dated = True
+        dated = dated or bool(draft.date_text or draft.date)
+        timed = bool(draft.time_text or draft.time or _PART_OF_DAY.search(rest.casefold()))
+        return (bool(draft.title), dated, timed) == (bool(title), bool(on), bool(at))
+
     def command(self) -> ActionCommand:
         draft, fields = self._draft, _FIELDS[self._draft.kind]
         title = self.name(draft.title)
+        repeat = self._said(draft.repeat_text) if "repeat_days" in fields else ""
+        repeat_days = every(repeat)
+        if repeat and not repeat_days and title and squeezed(repeat) not in squeezed(title):
+            # "매달"은 날 수로 셀 수 없다. 한 번짜리로 조용히 바꾸지 않게 이름에 남긴다
+            title = f"{repeat} {title}"
         on = self.date(draft.date_text, draft.date, "add" if self._adds else "find")
         # 날짜 없이 시각만 말한 새 일은 오늘 일이다. 그 시각이 지났으면 날짜를 비운다
         today = self._now.date() if self._adds and not draft.date_text else None
@@ -201,17 +230,16 @@ class _Reader:
             "title": title,
             "date": on,
             "time": at and f"{at:%H:%M}",
-            "end_time": (end := self.end(draft.end_time_text, at)) and f"{end:%H:%M}",
+            "end_time": (end := self.end(draft.end_time_text, new_at or at)) and f"{end:%H:%M}",
             "new_title": self.name(draft.new_title),
             "new_date": new_on,
             "new_time": new_at and f"{new_at:%H:%M}",
             "quantity": clean_user_text(self._said(draft.quantity), max_length=50) or None,
-            # 이름이나 날짜를 버렸으면 "다음 주 일정 다"가 모든 일정이 된다. 그때는 여러 개로 보지
-            # 않는다. "다"도 지난 대화가 아니라 이번 말에서만 찾는다
+            "repeat_days": repeat_days,
+            # "다"는 지난 대화가 아니라 이번 말에서만 찾는다
             "all": draft.all
             and _ALL.search(self._message) is not None
-            and bool(draft.title) == bool(title)
-            and bool(draft.date_text) == bool(on),
+            and self._narrowed(title, on, at if "time" in fields else None),
         }
         return ActionCommand.model_validate(
             {"kind": draft.kind, **{k: v for k, v in values.items() if k in fields}}

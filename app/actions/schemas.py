@@ -18,12 +18,20 @@ class ActionCommand(CamelModel):
     date: dt.date | None = Field(
         default=None, description="추가할 날. 고치거나 지울 때는 대상을 찾는 날"
     )
-    time: str | None = Field(default=None, description="HH:mm. date와 쓰임이 같다")
-    end_time: str | None = Field(default=None, description="HH:mm. ADD_EVENT에만 있다")
+    time: str | None = Field(
+        default=None, description="HH:mm. date와 쓰임이 같다. UPDATE_EVENT에서는 지금 시작 시각이다"
+    )
+    end_time: str | None = Field(
+        default=None, description="HH:mm. ADD_EVENT의 끝 시각, UPDATE_EVENT의 새 끝 시각"
+    )
     new_title: str | None = Field(default=None, description="고칠 이름")
     new_date: dt.date | None = Field(default=None, description="옮기거나 미룰 날")
     new_time: str | None = Field(default=None, description="옮기거나 미룰 시각. HH:mm")
     quantity: str | None = Field(default=None, description="말한 수량 그대로 (예: 2개, 한 판)")
+    repeat_days: int | None = Field(
+        default=None,
+        description="며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7)",
+    )
     all: bool = Field(default=False, description="여러 개를 한 번에 뜻하는지")
 
 

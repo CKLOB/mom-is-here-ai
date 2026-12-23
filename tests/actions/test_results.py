@@ -127,16 +127,74 @@ def test_unknown_kind_or_status_is_not_done(unknown: ActionResult) -> None:
     assert not agrees("다 해 뒀어, 추가했어.", [unknown], TODAY)
 
 
-@pytest.mark.parametrize("language", ["ko", "en", "ja"])
 @pytest.mark.parametrize("results", [[ADDED], [CONFIRM], [PICK], [MISSING], [FAILED]])
-def test_fixed_answer_states_the_result(results: list[ActionResult], language: Any) -> None:
-    answer = fixed_answer(results, language)
+def test_fixed_answer_states_the_result(results: list[ActionResult]) -> None:
+    answer = fixed_answer(results, "ko")
 
     assert results[0].text in answer
     assert all(name in answer for name in results[0].candidates)
-    assert ("?" in answer or "？" in answer) == (
-        results[0].status in ("NEEDS_CONFIRM", "AMBIGUOUS")
-    )
+    assert ("?" in answer) == (results[0].status in ("NEEDS_CONFIRM", "AMBIGUOUS"))
+
+
+@pytest.mark.parametrize(
+    ("results", "en", "ja"),
+    [
+        ([ADDED], "Added event: 치과.", "予定「치과」を追加したよ。"),
+        (
+            [CONFIRM],
+            "Not done yet. Should I delete shopping item: 두부?",
+            "まだしていないよ。買い物「두부」を削除していい？",
+        ),
+        (
+            [PICK],
+            "Not done yet. Which one do you mean: 주간 회의, 디자인 회의?",
+            "まだしていないよ。どれのこと？ 주간 회의, 디자인 회의",
+        ),
+        (
+            [MISSING],
+            "I couldn't find 세탁, so nothing changed.",
+            "「세탁」は見つからなくて、できなかったよ。",
+        ),
+        ([FAILED], "I couldn't do this: 세탁.", "「세탁」はできなかったよ。"),
+        (
+            [result("DONE", "'우유' 추가를 되돌렸어요", kind="UNDO")],
+            "Undone: 우유.",
+            "「우유」を元に戻したよ。",
+        ),
+        (
+            [result("DONE", "'우유'를 지우지 않았어요", kind="CANCEL")],
+            "OK, I won't go ahead: 우유.",
+            "「우유」はやめておくね。",
+        ),
+    ],
+)
+def test_fixed_answer_is_in_the_answer_language(
+    results: list[ActionResult], en: str, ja: str
+) -> None:
+    # server의 글은 한국어다. 이름만 그대로 쓴다
+    assert fixed_answer(results, "en") == en
+    assert fixed_answer(results, "ja") == ja
+    assert agrees(en, results, TODAY) and agrees(ja, results, TODAY)
+
+
+def test_canceled_work_is_not_told_as_done() -> None:
+    kept = result("DONE", "'두부'를 지우지 않았어요", kind="CANCEL")
+
+    assert agrees("알겠어, 두부는 취소했어.", [kept], TODAY)
+    assert agrees("그래, 두부는 그대로 둘게.", [kept], TODAY)
+    assert not agrees("두부 지웠어.", [kept], TODAY)
+    assert not agrees("우유 넣고 두부 지웠어.", [MILK, kept], TODAY)
+
+
+def test_server_examples() -> None:
+    added = result("DONE", "'치과'(12월 24일 15:00~16:00) 일정을 추가했어요.", actionId=101)
+    ask = result("NEEDS_CONFIRM", "'우유' 장보기 항목을 지울까요?", kind="DELETE_SHOPPING")
+
+    assert agrees("내일 3시부터 4시까지 치과 넣어 뒀어.", [added], TODAY)
+    assert not agrees("내일 5시에 치과 넣어 뒀어.", [added], TODAY)
+    assert agrees("I've added the dentist (치과) for tomorrow at 3 PM.", [added], TODAY)
+    assert fixed_answer([ask], "ko") == "'우유' 장보기 항목을 지울까요?"
+    assert added.action_id == 101
 
 
 def test_fixed_answer_agrees_with_its_own_results() -> None:
