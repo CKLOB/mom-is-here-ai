@@ -625,6 +625,11 @@ _HOLD_SILENCE_SECONDS = 1.5
 # 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
 _RESUME_SECONDS = 3.0
 _NOT_WORD = re.compile(r"[^\w\s]")
+# 위험 낱말 표(_DANGER 등)에 없는 구조 요청. 말 끝 판단을 건너뛸 때만 본다
+_HELP = re.compile(
+    r"살려\s*(?:줘|주세요|달라)|사람\s*살려|save me|助けて"
+    r"|^\s*(?:please |somebody |someone )?help(?: me)?(?: please)?\s*$"
+)
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -1264,13 +1269,30 @@ class Call:
 
     def _hold(self, text: str) -> None:
         """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
-        _HOLD_SILENCE_SECONDS가 될 때 답한다."""
+        _HOLD_SILENCE_SECONDS가 될 때 답한다. 위급한 말이면 묻지도 기다리지도 않고 바로 답한다."""
+        assert self.group is not None
         gap = "" if self.language == "ja" else " "
         self._held = f"{self._held}{gap}{text}" if self._held else text
         self._held_at = self._last_activity
-        # 짧은 침묵에 위기 표현이 두 전사로 갈릴 수 있다. STT가 찍은 문장부호를 빼고 이어서 본다
-        if _CRISIS[self.language].search(_NOT_WORD.sub("", self._held)):
+        # 짧은 침묵에 위험한 말이 갈리고 그 사이에 문장부호가 찍힐 수 있다("가스... 냄새가")
+        bare = _NOT_WORD.sub("", self._held)
+        plain = _heard(bare)
+        # "죽고"에서 바로 답하면 뒤의 "싶어"와 합쳐 볼 수 없어 자해 신호만으로도 위기로 본다
+        if any(table[self.language].search(plain) for table in (_CRISIS, _SELF_HARM)):
             self._crisis = True
+
+        def danger(said: str) -> bool:
+            return bool(said) and has_danger([ChatTurn(role="user", content=said[-2000:])])
+
+        if not danger(self._held) and danger(bare):
+            self._held = bare  # _turn도 같은 위험을 보고 긴급 번호를 안내하게 한다
+        if danger(self._held) or _HELP.search(plain):
+            if self._holding:
+                self._holding.cancel()
+                self._holding = None
+            text, self._held = self._held[-2000:], ""
+            self.turn = self.group.create_task(self._turn(text, self._held_at))
+            return
         self._answer_later(self._hold_deadline(), self.deps.finished)
 
     def _hold_deadline(self) -> float:

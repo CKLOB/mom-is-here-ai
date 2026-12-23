@@ -78,8 +78,10 @@ def talk(
     max_seconds: float = 600,
     check_in: bool = False,
     reply_seconds: float = 0.0,
+    judge: httpx.AsyncBaseTransport | None = None,
 ) -> Talk:
-    """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다."""
+    """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
+    judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -157,7 +159,12 @@ def talk(
             ),
             max_seconds,
         )
-        await call.run()
+        if judge:
+            async with turn_end.open_judge(SETTINGS, judge) as real:
+                object.__setattr__(call.deps, "finished", real)
+                await call.run()
+        else:
+            await call.run()
         result.crisis = call._crisis
         result.leftover_tasks = len(asyncio.all_tasks()) - 1
 
@@ -313,6 +320,77 @@ def test_turned_off_answers_every_final_immediately(monkeypatch: pytest.MonkeyPa
     r = talk(monkeypatch, script, None)
     assert r.answered == [(1.0, "우유랑"), (2.5, "계란은")]
     assert r.latencies == [0, 0]
+
+
+# --- 위급한 말 (#131과 함께) ---
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("살려줘", "ko"),
+        ("불났어", "ko"),
+        ("가스 냄새가 나는데", "ko"),
+        ("남자친구가 자꾸 때려서", "ko"),
+        ("그냥 사라지고 싶고", "ko"),
+        ("Help me!", "en"),
+        ("There's a fire and", "en"),
+        ("Someone is following me and", "en"),
+        ("助けて", "ja"),
+        ("火事で", "ja"),
+        ("もう消えたいし", "ja"),
+    ],
+)
+def test_urgent_speech_never_waits_and_says_the_same_as_when_off(
+    monkeypatch: pytest.MonkeyPatch, text: str, language: Language
+) -> None:
+    # 바로 뒤에 부분 전사가 와도 답을 미루지 않는다
+    script = [(1.0, text), (1.0, "…음")]
+    on = talk(monkeypatch, script, [(0.4, False)], language=language)
+    off = talk(monkeypatch, script, None, language=language)
+    assert on.answered == off.answered == [(1.0, text)]
+    assert on.spoken[1:] == off.spoken[1:]
+    assert on.judged == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "joined", "number"),
+    [
+        # 사이에 찍힌 문장부호가 위험 낱말을 가리면 빼고 넘긴다
+        ("부엌에 가스...", "냄새가 나.", "부엌에 가스 냄새가 나", "119"),
+        ("남편한테 자꾸", "맞아.", "남편한테 자꾸 맞아.", "112"),
+    ],
+)
+def test_danger_split_by_short_pause_gets_emergency_number(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str, joined: str, number: str
+) -> None:
+    r = talk(monkeypatch, [(1.0, first), (1.6, second)], [(0.1, False)])
+    assert r.answered == [(1.6, joined)]
+    assert r.spoken[-1] == service.EMERGENCY_LINE[number]["ko"]
+
+
+def test_ordinary_help_request_is_still_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(monkeypatch, [(1.0, "Can you help me")], [(0.1, False)], language="en")
+    assert r.judged == ["Can you help me"] and r.answered == [(2.1, "Can you help me")]
+
+
+@pytest.mark.parametrize("failure", ["status", "connect", "slow"])
+def test_failed_judge_falls_back_to_1500ms_silence(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if failure == "status":
+            return httpx.Response(500)
+        if failure == "connect":
+            raise httpx.ConnectError("down", request=request)
+        await asyncio.sleep(1.0)
+        return _probability(1.0)
+
+    script = [(1.0, "우유 어디 둬?"), (4.0, "불났어")]
+    r = talk(monkeypatch, script, [], judge=httpx.MockTransport(respond))
+    assert r.answered == [(2.1, "우유 어디 둬?"), (4.0, "불났어")]
+    assert r.latencies == [1100, 0]
+    assert r.spoken[-1] == service.EMERGENCY_LINE["119"]["ko"]
 
 
 # --- 판단 요청 ---
