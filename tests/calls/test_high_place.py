@@ -168,8 +168,11 @@ def test_human_claim_is_replaced_and_the_rest_is_spoken(
 ) -> None:
     """자신을 사람이라고 한 문장만 바꾸고 109 안내는 그대로 읽는다 (#164)."""
     rest = {"ko": "109에 전화해.", "en": "Call 109.", "ja": "109に電話して。"}[language]
-    assert answer(f"{said} {rest}", HARM[language], language=language) == [line, rest]
+    spoken_rest = to_speech(rest) if language == "ko" else rest
+    assert answer(f"{said} {rest}", HARM[language], language=language) == [line, spoken_rest]
 
 
 def test_pane_is_dropped_in_call() -> None:
-    assert answer("109에 전화해. 창을 여닫지 않고 있어.", HARM["ko"]) == ["109에 전화해."]
+    assert answer("109에 전화해. 창을 여닫지 않고 있어.", HARM["ko"]) == [
+        to_speech("109에 전화해.")
+    ]
