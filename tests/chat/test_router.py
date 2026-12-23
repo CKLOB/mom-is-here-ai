@@ -12,7 +12,7 @@ from app.chat.router import get_family_retriever
 from app.chat.service import AskTaskList, ProfileAskTaskList, TaskList
 from app.config import Settings, get_settings
 from app.errors import ProblemError
-from app.knowledge.schemas import KnowledgeHit
+from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit
 from app.main import app
 
 AUTH = {"Authorization": "Bearer token", "X-Request-Id": "req-1"}
@@ -314,6 +314,27 @@ def test_knowledge_min_score_setting_filters_common_sources(
     name, done = events(res.text)[-1]
     assert name == "done" and done["sources"] == []
     assert "<참고자료>" not in seen["system"]
+
+
+@pytest.mark.parametrize(("floor", "ids"), [(0.5, ["tip-1"]), (0.7, [])])
+def test_family_min_score_setting_filters_family_sources(
+    monkeypatch: pytest.MonkeyPatch, floor: float, ids: list[str]
+) -> None:
+    hit = FamilyKnowledgeHit(
+        id="tip-1", kind="tip", title="수건", content="말린다", ingredients=[], steps=[], score=0.6
+    )
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        service_token=SecretStr("token"), family_min_score=floor
+    )
+    app.dependency_overrides[get_family_retriever] = lambda: lambda query, family_id: [hit]
+    monkeypatch.setattr(llm, "stream", fake_stream("완전히 말려요."))
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kw: TaskList(tasks=[]))
+    try:
+        res = TestClient(app).post("/v1/chat", json=BODY, headers=AUTH)
+    finally:
+        app.dependency_overrides.clear()
+
+    assert [s["id"] for s in events(res.text)[-1][1]["sources"]] == ids
 
 
 @pytest.mark.parametrize(
