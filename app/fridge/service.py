@@ -80,8 +80,10 @@ _RECIPES = (
     "않는다. notFood에는 <보유 재료> 가운데 음식 재료가 아닌 것의 번호를 적는다. 뜻 없는 글자, "
     "장난으로 적은 말, 물건, 그리고 세제·락스·약처럼 음식으로 먹으면 위험한 것이다. notFood에 "
     "적은 것은 어떤 요리에도 쓰지 않는다. 낱말의 일부가 아니라 전체 뜻으로 가린다. 닭똥집, 개똥쑥, "
-    "번데기는 음식이다. 물, 양념, 브랜드 이름, 처음 보는 지역·외국 재료처럼 음식일 수 있으면 "
-    "notFood에 적지 않는다. 모두 음식 재료가 아니면 요리를 지어내지 말고 dishes를 비운다. "
+    "번데기, 베이킹소다는 음식이다. 물, 양념, 브랜드 이름, 처음 보는 지역·외국 재료처럼 음식일 수 "
+    "있으면 notFood에 적지 않는다. 음식 재료가 하나라도 있으면 notFood에 적은 것은 없는 셈 치고 "
+    "나머지로 평소처럼 요리를 추천한다. 가족 레시피가 있어도 일반 요리를 함께 추천한다. 음식 "
+    "재료가 하나도 없을 때만 dishes를 비운다. "
     "steps에는 집에서 따라 할 수 있는 조리 단계를 순서대로 짧게 쓴다. "
     "cookMinutes에는 재료 손질부터 완성까지 걸리는 대략의 시간을 분으로 적는다. 불리기·재우기·"
     "식히기처럼 기다리는 시간도 넣는다. 가족 레시피는 적힌 단계를 보고 어림한다. "
@@ -392,15 +394,29 @@ def _claims(dish: Dish, language: Language) -> list[str]:
     return find_food_safety_claims("\n".join(words), language)
 
 
+def _wrongly_empty(req: RecipeRequest, out: RecipeDraft, response: RecipeResponse) -> bool:
+    """음식이 있는데 모델이 요리를 비웠는지. 시간 조건이나 제외할 요리가 있으면 정상으로 본다."""
+    has_food = any(a.name not in response.not_food_ingredients for a in req.ingredients)
+    conditions = req.max_cook_minutes is not None or bool(req.exclude_titles)
+    return has_food and not conditions and not out.dishes
+
+
 def recommend_dishes(req: RecipeRequest, llm: Llm[RecipeDraft]) -> RecipeResponse:
     system, prompt = _system(req), _prompt(req)
+    empty: RecipeResponse | None = None
     for _ in range(_ATTEMPTS):
         out = llm(system, prompt)
         if out is None:
             logger.warning("요리 추천 출력이 없어 다시 생성한다")
             continue
         response = _response(req, out)
+        if _wrongly_empty(req, out, response):
+            logger.warning("음식 재료가 있는데 요리가 없어 다시 생성한다")
+            empty = response
+            continue
         if not any(_claims(d, req.language) for d in response.dishes):
             return response
         logger.warning("요리 추천 출력이 식품 안전 가드에 걸려 다시 생성한다")
+    if empty:
+        return empty
     raise _blocked("안전한 요리 추천을 만들지 못했습니다.")

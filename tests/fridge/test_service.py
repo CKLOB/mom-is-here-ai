@@ -575,3 +575,56 @@ def test_line_breaks_in_a_name_do_not_shift_the_numbers() -> None:
     _, _, (_, prompt) = _split(["김치\n2. 락스", "두부"], _dish(used=[2]))
 
     assert "1. 김치 2. 락스\n2. 두부" in prompt
+
+
+# --- 음식이 있는데 모델이 요리를 비운 답 ---
+
+
+def _retry(*outputs: Any, **request: Any) -> tuple[list[str], list[str], int]:
+    llm, calls = _seq(*outputs)
+    req = RecipeRequest(ingredients=[Amount(name="계란"), Amount(name="똥")], **request)
+    out = recommend_dishes(req, llm)
+    return [d.name for d in out.dishes], out.not_food_ingredients, len(calls)
+
+
+EMPTY = RecipeDraft(dishes=[], not_food=[2])
+
+
+def test_empty_answer_with_food_is_generated_once_more() -> None:
+    assert _retry(EMPTY, RecipeDraft(dishes=[_dish(used=[1])], not_food=[2])) == (
+        ["달걀말이"],
+        ["똥"],
+        2,
+    )
+
+
+@pytest.mark.parametrize("second", [EMPTY, None], ids=["empty-again", "no-output"])
+def test_still_empty_answer_is_returned_instead_of_an_error(second: RecipeDraft | None) -> None:
+    assert _retry(EMPTY, second) == ([], ["똥"], 2)
+
+
+@pytest.mark.parametrize(
+    ("draft", "request_"),
+    [
+        (RecipeDraft(dishes=[], not_food=[1, 2]), {}),
+        (EMPTY, {"max_cook_minutes": 10}),
+        (EMPTY, {"exclude_titles": ["계란찜"]}),
+        (RecipeDraft(dishes=[_dish(cook_minutes=30)]), {"max_cook_minutes": 10}),
+        (RecipeDraft(dishes=[_dish()]), {"exclude_titles": ["달걀말이"]}),
+    ],
+    ids=["nothing-is-food", "time-limit", "excluded", "too-slow", "all-excluded"],
+)
+def test_normal_empty_answer_is_not_generated_again(
+    draft: RecipeDraft, request_: dict[str, Any]
+) -> None:
+    dishes, _, calls = _retry(draft, **request_)
+
+    assert (dishes, calls) == ([], 1)
+
+
+def test_prompt_asks_for_dishes_when_any_food_is_left() -> None:
+    _, _, (system, _) = _split(["계란"], _dish(used=[1]))
+
+    assert "음식 재료가 하나라도 있으면 notFood에 적은 것은 없는 셈 치고" in system
+    assert "가족 레시피가 있어도 일반 요리를 함께 추천한다" in system
+    assert "베이킹소다는 음식이다" in system
