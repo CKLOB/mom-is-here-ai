@@ -34,6 +34,7 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
+from app.life import life_rule, life_tag
 from app.prompt import clean_user_text, untagged
 from app.safety import (
     SELF_HARM_LINE,
@@ -464,7 +465,8 @@ def _system(
     parent = _profile_rule(PARENT_LABEL[language][profile.label]) if profile else _NO_PROFILE
     tone = _TONE.format(foreign=_FOREIGN[language])
     rules = [_IDENTITY, _SAFETY, _NUMBERS, tone, parent, style_prompt(req.style), _EMPATHY]
-    rules.append(_time_rule(_now()))
+    now = _now()
+    rules.append(_time_rule(now))
     if custom_persona:
         rules.append(_CUSTOM_PERSONA_RULE)
     tags = []
@@ -478,6 +480,9 @@ def _system(
         rules.append(_FAMILY)
         docs = "\n\n".join(_family_doc(h) for h in family)
         tags.append(f"<가족지식>\n{untagged(docs)}\n</가족지식>")
+    if req.life_context:
+        rules.append(life_rule(req.life_context))
+        tags.append(life_tag(req.life_context, now.date()))
     if custom_persona:
         tags.append(_custom_persona_tag(custom_persona))
     elif profile:
