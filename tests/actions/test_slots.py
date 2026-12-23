@@ -482,3 +482,115 @@ def test_two_pills_at_the_same_hour_keep_their_part_of_day() -> None:
     pills = plan(req("매일 아침 8시랑 저녁 8시에 약 먹기 넣어줘"), model).commands
 
     assert [c.time for c in pills] == ["08:00", "20:00"]
+
+
+EGGS = {"kind": "ADD_SHOPPING", "title": "계란"}
+CLEANED = {"kind": "COMPLETE_TASK", "title": "청소"}
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("언니가 계란 좀 사 오라 그래써", EGGS),
+        ("언니가 계란 좀 사 오라 그랬어", EGGS),
+        ("계란 좀 사오라 했어", EGGS),
+        ("엄마가 계란 좀 사오라 해써", EGGS),
+        ("동생이 계란 좀 사다 달래써", EGGS),
+        ("동생이 계란 좀 사다 달래", EGGS),
+        ("할머니가 계란 가져가라 하셔써", EGGS),
+        ("할머니가 계란 가져가라고 하셨어", EGGS),
+        ("남편이 계란 좀 사 오라던데", EGGS),
+        ("엄마가 계란 사 오랬어", EGGS),
+        ("동생이 '장보기에 계란 넣어줘'라고 하더라", EGGS),
+        ("친구가 토요일에 보자 그래써", {"kind": "ADD_EVENT", "title": "친구"}),
+        ("아빠가 내일 병원 예약하라 그러네", {"kind": "ADD_TASK", "title": "병원 예약"}),
+        ("팀장님이 회의 세 시로 옮기라 그랬어", UPDATE | {"newTimeText": "세 시"}),
+        ("친구가 약속 취소하래", {"kind": "DELETE_EVENT", "title": "약속"}),
+        ("룸메가 청소 다 했대", CLEANED),
+        ("동생이 청소 끝냈다고 했어", CLEANED),
+        ("엄마가 계란 샀대", {"kind": "CHECK_SHOPPING", "title": "계란"}),
+        ("my sister told me to get eggs", EGGS | {"title": "eggs"}),
+        ("mom says buy more rice", EGGS | {"title": "rice"}),
+        ("My sister said, add eggs to the list", EGGS | {"title": "eggs"}),
+        ("My sister told me to cancel the trip", {"kind": "DELETE_EVENT", "title": "trip"}),
+        ("My roommate said she cleaned the kitchen", CLEANED | {"title": "kitchen"}),
+        ("姉に卵買ってきてって言われた", EGGS | {"title": "卵"}),
+        ("母が牛乳買ってこいって", EGGS | {"title": "牛乳"}),
+        ("弟が部屋を掃除したって言ってた", CLEANED | {"title": "掃除"}),
+    ],
+)
+def test_words_of_someone_else_are_not_an_order(message: str, draft: dict[str, Any]) -> None:
+    assert commands(message, draft) == []
+    # 확인을 기다릴 때는 규칙이 거르지 않아 모델까지 간다
+    assert plan(req(message, pending="'우유' 지우기"), Model(draft)).commands == []
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("엄마가 우유 사 오래 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("장보기에 우유 넣어줘 엄마가 사 오래", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("엄마 줄 우유 장보기에 넣어줘 언니가 사 오래", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("엄마가 우유 사 오라고 했어 장보기에 추가해줘", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("엄마 줄 우유 장보기에 넣어줘 오래 둘 거야", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("장보기에 우유 넣어줘 사 오라고 했어", {"kind": "ADD_SHOPPING", "title": "우유"}),
+        ("언니가 못 온대 저녁 약속 취소해줘", {"kind": "DELETE_EVENT", "title": "저녁 약속"}),
+        ("엄마가 청소하래서 청소 다 했어", CLEANED),
+        ("언니가 계란 사 오라 그래서 계란 샀어", {"kind": "CHECK_SHOPPING", "title": "계란"}),
+        ("내가 계란 넣으라고 했잖아", EGGS),
+        ("계란 넣으라고 했잖아", EGGS),
+        ("I said add eggs to the list", EGGS | {"title": "eggs"}),
+        ("엄마 이불 빨래 다 했어", {"kind": "COMPLETE_TASK", "title": "이불 빨래"}),
+        ("형광등 청소 다 했대", CLEANED),
+        ("내일 9시에 약 먹으라고 말해 줘", {"kind": "ADD_TASK", "title": "약"}),
+        ("Mom said we need milk, add it to my list", {"kind": "ADD_SHOPPING", "title": "milk"}),
+        ("mom said we need milk add milk to my list", {"kind": "ADD_SHOPPING", "title": "milk"}),
+        ("my sister told me to get eggs so put them on the list", EGGS | {"title": "eggs"}),
+        ("母が牛乳買ってきてって リストに入れて", {"kind": "ADD_SHOPPING", "title": "牛乳"}),
+        ("友達に薬飲んでって言って", {"kind": "ADD_TASK", "title": "薬"}),
+        ("姉に言われた卵をリストに追加して", EGGS | {"title": "卵"}),
+    ],
+)
+def test_own_words_beside_someone_elses_are_kept(message: str, draft: dict[str, Any]) -> None:
+    assert only(message, draft).kind == draft["kind"]
+
+
+@pytest.mark.parametrize(
+    ("message", "date"),
+    [
+        ("주말에 청소하고 왔어", "주말에"),
+        # 모델이 날짜를 빠뜨려도 이번 말에서 찾는다
+        ("주말에 청소하고 왔어", ""),
+        ("월요일에 청소했어", "월요일"),
+        ("어제 청소했어", "어제"),
+        ("지난주에 청소했어", "지난주에"),
+        ("지난주에 청소했어", ""),
+        ("I did the 청소 on Monday", "Monday"),
+        ("Did the 청소 over the weekend", "the weekend"),
+        ("週末に청소したよ", "週末"),
+        # 뒤의 시킨 말은 다른 일이다
+        ("어제 청소했어 우유 추가해줘", "어제"),
+    ],
+)
+def test_done_on_a_past_day_is_not_done_today(message: str, date: str) -> None:
+    assert commands(message, CLEANED | {"dateText": date}) == []
+
+
+def test_past_day_is_found_without_a_title() -> None:
+    assert commands("어제 할 일 다 했어", {"kind": "COMPLETE_TASK", "all": True}) == []
+
+
+@pytest.mark.parametrize(
+    ("message", "date"),
+    [
+        ("청소 다 했어", ""),
+        ("오늘 청소했어", "오늘"),
+        ("어제 못 한 청소 다 했어", "어제"),
+        ("내일 모임 청소 다 했어", "내일"),
+        ("금요일 모임 청소 다 했어", "금요일"),
+        ("이번 달 청소 다 했어", "이번 달"),
+        ("어제 청소한 거 완료 처리해줘", "어제"),
+    ],
+)
+def test_done_now_is_kept(message: str, date: str) -> None:
+    assert only(message, CLEANED | {"dateText": date}).kind == "COMPLETE_TASK"

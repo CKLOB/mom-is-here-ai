@@ -7,6 +7,7 @@ from app.actions.orders import (
     is_clear_order,
     only_changed,
     only_duty,
+    only_reported,
     plain_change,
     says_no,
     yes_then,
@@ -71,13 +72,15 @@ def test_repeated_small_talk_is_checked_quickly(word: str) -> None:
 @pytest.mark.parametrize(
     "word",
     ["음", "음, ", "응 ", "그냥 ", "그대로 놔 ", "바뀌", "아직 ", "not ", "i ", "十", "3시 ", "열 ",
-     "아침 ", "at 7 in the ", "from 2 to ", "change my ", "a should be on ", "에", " ", "까지 "],
+     "아침 ", "at 7 in the ", "from 2 to ", "change my ", "a should be on ", "에", " ", "까지 ",
+     "엄마 ", "엄마가 ", "언니가 사 오라 ", "사 오라고 ", "라 그래써", "라", "온대 ", "my ",
+     "said ", "mom said ", "told me to ", "and add ", "母が", "てって", "って"],
 )  # fmt: skip
 def test_long_repeated_words_are_checked_quickly(word: str) -> None:
     text = (word * 2000)[:1980] + " 우유 3시"
     started = time.process_time()
 
-    for check in (only_changed, only_duty, plain_change, says_no, yes_then, heard):
+    for check in (only_changed, only_duty, only_reported, plain_change, says_no, yes_then, heard):
         check(text)
     beside("3시", text)
 
