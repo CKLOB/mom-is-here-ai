@@ -658,6 +658,9 @@ _NOT_WORD = re.compile(r"[^\w\s]")
 # 문장 가드는 문장마다 거치지만 TTS는 묶어서 부른다. 공백·부호를 뺀 글자가 이보다 적으면 다음
 # 문장과 더 묶는다
 _TTS_BATCH_MIN_LETTERS = 20
+# 답변에서 처음 소리 내는 묶음은 이만큼만 모이면 보낸다. "응."(약 0.3초)처럼 짧으면 다음 묶음의
+# 음성이 오기 전에 소리가 비므로, 약 1초가 되는 길이로 둔다 (#201)
+_TTS_FIRST_BATCH_MIN_LETTERS = 6
 # 다음 조각이 이 시간 안에 안 오면(생성이 느리거나 멎어도) 모인 만큼 먼저 들려준다
 _TTS_BATCH_GAP_SECONDS = 0.3
 # 첫 메시지(통화 맥락)를 기다리는 시간
@@ -1033,17 +1036,21 @@ class Call:
         self.ctx = ctx
         self.ticket = ticket
         self.language = ticket.language
-        # 복제 음색이 persona 기본 음성보다 우선한다
-        self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
-        # 기본 음성이 실패하면(VOICE_NOT_FOUND) 이걸로 이어간다. 복제 음색이면 대체가 없다 -
-        # 그 오류는 기존 경로대로 그대로 올라간다
-        self._voice_fallback = (
-            None if ticket.voice_id else deps.persona_voice_fallbacks.get(ticket.persona or "")
-        )
+        # 티켓의 음성(복제 음색이나 고른 기본 음성)이 persona 기본 음성보다 우선한다
+        persona_voice = deps.persona_voices.get(ticket.persona or "")
+        self.voice_id = ticket.voice_id or persona_voice
+        # 기본 음성이 실패하면(VOICE_NOT_FOUND) 차례로 이걸로 이어간다. None은 TTS_VOICE_ID다.
+        # 복제 음색이면 대체가 없다 - 그 오류는 기존 경로대로 그대로 올라간다
+        self._voice_fallbacks: list[str | None] = []
+        if not ticket.cloned_voice:
+            if ticket.voice_id:
+                self._voice_fallbacks.append(persona_voice)
+            if fallback := deps.persona_voice_fallbacks.get(ticket.persona or ""):
+                self._voice_fallbacks.append(fallback)
         # 복제 음색·커스텀 페르소나에는 적용하지 않는다
         self.voice_settings: Mapping[str, float] | None = (
             None
-            if ticket.voice_id or ctx.custom_persona
+            if ticket.cloned_voice or ctx.custom_persona
             else VOICE_SETTINGS.get(ticket.persona or "")
         )
         # 부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투와 섞지 않는다
@@ -1064,7 +1071,7 @@ class Call:
         self.greeting = intro(
             persona=ticket.persona,
             custom_relation=custom_relation,
-            custom_voice=bool(ticket.voice_id),
+            custom_voice=ticket.cloned_voice,
             language=self.language,
         )
         # 시스템 프롬프트의 맨 끝. 한국어 통화는 지난 채팅으로 끝난다
@@ -1119,33 +1126,29 @@ class Call:
         self._silence_prompts = 0
 
     async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
-        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
-        답부터는 쭉 대체 음성을 쓴다. 복제 음색·커스텀 페르소나에는 대체가 없다
-        (self._voice_fallback이 그때는 None이라 바로 올라간다).
+        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 다시 시도하고, 이어지는 답부터는
+        쭉 대체 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다.
 
         말하기 바로 직전에 숫자를 자연스러운 한국어로 읽는다(to_speech). history·self.said·
         self.spoken에는 원문을 그대로 남긴다 - 숫자 읽기는 음성 합성에만 쓴다.
         """
         spoken = to_speech(text) if self.language == "ko" else text
-        try:
-            async for pcm in self.deps.speak(
-                spoken, self.voice_id, self.language, self.voice_settings
-            ):
-                yield pcm
-        except ProblemError as e:
-            if e.code != "VOICE_NOT_FOUND" or not self._voice_fallback:
-                raise
-            logger.warning(
-                "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
-                self.ticket.sid,
-                exc_info=True,
-            )
-            self.voice_id = self._voice_fallback
-            self._voice_fallback = None
-            async for pcm in self.deps.speak(
-                spoken, self.voice_id, self.language, self.voice_settings
-            ):
-                yield pcm
+        while True:
+            try:
+                async for pcm in self.deps.speak(
+                    spoken, self.voice_id, self.language, self.voice_settings
+                ):
+                    yield pcm
+                return
+            except ProblemError as e:
+                if e.code != "VOICE_NOT_FOUND" or not self._voice_fallbacks:
+                    raise
+                logger.warning(
+                    "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
+                    self.ticket.sid,
+                    exc_info=True,
+                )
+                self.voice_id = self._voice_fallbacks.pop(0)
 
     def _retry_line(self, danger: bool) -> str:
         """답을 만들지 못했을 때 읽는 문장."""
@@ -1718,21 +1721,31 @@ class Call:
             # batch를 이루는 원래 문장들. 끼어들기로 중간에 잘려도 실제로 들은 문장만
             # self.said에 남게, 묶음의 재생 시간을 문장 글자 수 비례로 나눠 되돌린다
             pieces: list[str] = []
+            # 처음 소리 내는 묶음만 빨리 보낸다. 안부는 다 받은 뒤 내보내 나눠도 빨라지지 않는다
+            least = _TTS_BATCH_MIN_LETTERS if check_in else _TTS_FIRST_BATCH_MIN_LETTERS
+            # 지연을 단계별로 나눠 볼 시각(heard_at부터 잰 ms). 말한 내용은 남기지 않는다
+            stages: dict[str, int] = {}
+
+            def mark(stage: str, since: float = heard_at, stages: dict[str, int] = stages) -> None:
+                stages.setdefault(stage, round((time.perf_counter() - since) * 1000))
 
             async def flush(*, force: bool) -> None:
                 """배치된 문장을 묶어 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
-                공백·부호를 뺀 글자가 _TTS_BATCH_MIN_LETTERS보다 적으면(force가 아니면) 다음
-                문장과 더 묶는다."""
-                nonlocal heard_at, batch, pieces
-                if not batch or (not force and _speakable_length(batch) < _TTS_BATCH_MIN_LETTERS):
+                공백·부호를 뺀 글자가 least보다 적으면(force가 아니면) 다음 문장과 더 묶는다."""
+                nonlocal heard_at, batch, pieces, least, stages
+                if not batch or (not force and _speakable_length(batch) < least):
                     return
+                mark("합성시작")
+                least = _TTS_BATCH_MIN_LETTERS
                 sentence, said_pieces, batch, pieces = batch, pieces, "", []
                 before = self.playing_until
                 async for _ in self._utter(sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
-                        logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
+                        parts = " ".join(f"{stage}={at}" for stage, at in stages.items())
+                        stages = {}
+                        logger.info("통화 턴 지연 sid=%s %dms %s", self.ticket.sid, ms, parts)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
                 last_said = (sentence, self.playing_until)
                 if len(said_pieces) > 1 and self.said and self.said[-1] == last_said:
@@ -1747,7 +1760,7 @@ class Call:
 
             async def say(sentence: str) -> bool:
                 """마크다운 제거 뒤 가드를 거친다. 통과하면 다음 문장과 묶일 수 있게 배치에
-                더한다(_TTS_BATCH_MIN_LETTERS 이상 모이거나, 스트림 조각이 늦게 오거나, 답이
+                더한다(flush의 최소 글자 수 이상 모이거나, 스트림 조각이 늦게 오거나, 답이
                 끝나면 flush가 합성한다). 걸리면 쌓여 있던 배치는 그대로 들려주고, 대체 문장은
                 뒷 문장과 묶이지 않게 따로 바로 합성한다. 고정 안전 문장(SAFETY_LINES)도
                 끼어들기 가드가 정확한 문자열로만 맞춰보게 묶지 않고 따로 바로 합성한다."""
@@ -1755,6 +1768,7 @@ class Call:
                 sentence = chat.strip_markdown(sentence).strip()
                 if not sentence:
                     return True
+                mark("첫문장")
                 sentence = chat.as_ai(sentence, self.language)
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장·아직 안 보낸
                 # 배치와 이어서 검사한다
@@ -1791,6 +1805,7 @@ class Call:
                 knowledge_min_score=self.deps.knowledge_min_score,
                 family_min_score=self.deps.family_min_score,
             )
+            mark("검색")
             if self.ticket.persona and not self._own_speech:
                 persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
             else:
@@ -1916,6 +1931,7 @@ class Call:
                             chunk = waited.pop().result()
                         except StopAsyncIteration:
                             break
+                        mark("첫글자")
                         done, rest_local = split_sentences(rest_local + chunk, self.language)
                         stop = False
                         for sentence in done:

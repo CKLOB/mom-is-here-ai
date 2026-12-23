@@ -10,7 +10,7 @@ printf 'AI_HUB_API_KEY=%s\n' "$AI_HUB_API_KEY" > .ai-hub.env
 unset AI_HUB_API_KEY
 ```
 
-키가 설정된 뒤 `LLM_PROVIDER=ai_hub`, `EMBEDDING_PROVIDER=ai_hub`, `MAIN_MODEL=flash-next`, `LIGHT_MODEL=flash-next`, `EMBEDDING_MODEL=embeddinggemma-2`, `EMBEDDING_DIMENSIONS=768`을 설정한다. `AI_BASE_URL`은 `http://ai:8000`을 유지한다. 키 만료 전에 갱신한다.
+키가 설정된 뒤 `LLM_PROVIDER=ai_hub`, `EMBEDDING_PROVIDER=ai_hub`, `MAIN_MODEL=flash-next`, `LIGHT_MODEL=flash-next`, `EMBEDDING_MODEL=embeddinggemma-2`, `EMBEDDING_DIMENSIONS=768`을 설정한다. 운영의 임베딩 값은 `.ai-hub.env`가 아니라 `.env`의 `AI_EMBEDDING_*`로 바꾼다 ([절차](embedding-migration.md)). `AI_BASE_URL`은 `http://ai:8000`을 유지한다. 키 만료 전에 갱신한다.
 
 통화의 말 끝 판단 시간을 바꿀 때만 `.ai-hub.env`에 `CALL_STT_SILENCE_SECS=<초>`를 추가하고 ai 컨테이너를 다시 만든다. 범위는 0.192~3.0이고, 벗어나면 앱이 시작하지 않는다. 비우거나 없으면 ElevenLabs 기본값(1.5초)을 쓴다. 되돌리려면 그 줄을 지운다. 값은 [측정 절차](../bench/voice-listening-and-latency.md#3-3-말-끝-판단-시간-고르기-call_stt_silence_secs)로 고른다.
 

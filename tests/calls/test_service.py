@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any, cast
@@ -305,13 +306,14 @@ class FakeSocket:
 
 def batched(sentences: list[str]) -> list[str]:
     """say()/flush()가 문장을 묶는 방식 그대로 묶는다: 쌓인 글자(공백·부호 제외)가
-    _TTS_BATCH_MIN_LETTERS 이상이면 그 묶음을 내보내고, 마지막 남은 묶음은 길이와
-    상관없이 내보낸다."""
+    _TTS_BATCH_MIN_LETTERS(첫 묶음은 _TTS_FIRST_BATCH_MIN_LETTERS) 이상이면 그 묶음을 내보내고,
+    마지막 남은 묶음은 길이와 상관없이 내보낸다."""
     groups: list[str] = []
     batch = ""
     for sentence in sentences:
         batch = f"{batch} {sentence}" if batch else sentence
-        if service._speakable_length(batch) >= service._TTS_BATCH_MIN_LETTERS:
+        least = service._TTS_BATCH_MIN_LETTERS if groups else service._TTS_FIRST_BATCH_MIN_LETTERS
+        if service._speakable_length(batch) >= least:
             groups.append(batch)
             batch = ""
     if batch:
@@ -392,9 +394,8 @@ def test_check_in_keeps_word_the_user_wrote_in_chat() -> None:
 def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
     call, read = make_call(["속fully 답답했", "겠네. 저녁=time쯤 USB로 충전해."])
     asyncio.run(call._turn("힘들어", 0.0))
-    assert read == ["속 답답했겠네. 저녁쯤 USB로 충전해."]
+    assert read == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
     assert list(call.spoken) == read
-    # 합성은 묶여 나가도, 기록은 실제로 들은 문장 단위로 남는다
     assert [text for text, _ in call.said] == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
 
 
@@ -419,6 +420,52 @@ def test_reply_does_not_read_separate_foreign_word(
     assert len(spoken) == len(batched(read))
 
 
+@pytest.mark.parametrize(
+    ("chunks", "read"),
+    [
+        # 첫 문장은 기다리지 않고, 그 뒤 짧은 문장은 묶는다
+        (
+            ["찬물에 먼저 담가 둬. ", "소금을 조금 넣어. ", "이따 헹궈."],
+            ["찬물에 먼저 담가 둬.", "소금을 조금 넣어. 이따 헹궈."],
+        ),
+        # 혼자 읽으면 뒷말 전에 소리가 비는 짧은 첫 문장은 다음 문장과 묶는다
+        (
+            ["응. ", "찬물에 담가 둬. ", "소금을 조금 넣어. ", "이따 헹궈."],
+            ["응. 찬물에 담가 둬.", "소금을 조금 넣어. 이따 헹궈."],
+        ),
+        # 뒷 문장이 가드에 걸려도 말하는 내용과 순서는 같다
+        (["찬물에 먼저 담가 둬. ", "네 탓이잖아. "], ["찬물에 먼저 담가 둬.", FALLBACK["ko"]]),
+    ],
+)
+def test_only_first_batch_of_each_answer_is_spoken_early(
+    chunks: list[str | float], read: list[str]
+) -> None:
+    call, spoken = make_call(chunks, chunks)
+    asyncio.run(call._turn("김치 국물이 묻었어", 0.0))
+    assert spoken == read
+    # 끼어들기 때 들은 말만 남기는 기록은 문장마다 재생이 끝나는 순서대로다
+    ends = [end for _, end in call.said]
+    assert " ".join(text for text, _ in call.said) == " ".join(read)
+    assert ends == sorted(ends)
+    # 다음 답변도 첫 묶음부터 다시 센다
+    asyncio.run(call._turn("또 묻었어", 0.0))
+    assert spoken == read * 2
+
+
+def test_turn_latency_log_splits_stages_without_words(caplog: pytest.LogCaptureFixture) -> None:
+    call, _ = make_call([0.05, "찬물에 ", 0.05, "먼저 담가 둬. ", "이따 헹궈."])
+    with caplog.at_level("INFO", logger=service.__name__):
+        asyncio.run(call._turn("김치 국물이 묻었어", time.perf_counter()))
+    (line,) = [r.getMessage() for r in caplog.records if "통화 턴 지연" in r.getMessage()]
+    found = re.fullmatch(
+        r"통화 턴 지연 sid=s (\d+)ms 검색=(\d+) 첫글자=(\d+) 첫문장=(\d+) 합성시작=(\d+)", line
+    )
+    assert found, line
+    total, searched, first_chunk, first_sentence, synthesis = map(int, found.groups())
+    assert searched + 40 <= first_chunk
+    assert first_chunk + 40 <= first_sentence <= synthesis <= total
+
+
 def test_guard_checks_sentence_after_fragment_is_removed() -> None:
     call, read = make_call(["그것-have도 못 하니?"])
     asyncio.run(call._turn("힘들어", 0.0))
@@ -428,8 +475,8 @@ def test_guard_checks_sentence_after_fragment_is_removed() -> None:
 @pytest.mark.parametrize(
     ("language", "chunks", "said"),
     [
-        ("ko", ["네 탓", "이 아니", "야. 좀 쉬자."], ["네 탓이 아니야. 좀 쉬자."]),
-        ("ko", ["네 탓이 아니야. ", "밥은 먹었어?"], ["네 탓이 아니야. 밥은 먹었어?"]),
+        ("ko", ["네 탓", "이 아니", "야. 좀 쉬자."], ["네 탓이 아니야.", "좀 쉬자."]),
+        ("ko", ["네 탓이 아니야. ", "밥은 먹었어?"], ["네 탓이 아니야.", "밥은 먹었어?"]),
         ("ko", ["네 탓", "이 아니야?"], [FALLBACK["ko"]]),
         ("ko", ["네 탓이 아니면 ", "누구 탓이야."], [FALLBACK["ko"]]),
         ("ko", ["네 탓", "이잖아."], [FALLBACK["ko"]]),
@@ -463,12 +510,14 @@ def test_other_languages_keep_fragment_like_text(language: Language) -> None:
 AUSTIN_ID = "AustinVoiceId"
 CLONE_ID = "ClonedVoiceId"
 FALLBACK_ID = "FallbackVoiceId"
+PICKED_ID = "PickedVoiceId"
 
 
 def make_persona_call(
     *,
     persona: Any = None,
     voice_id: str | None = None,
+    voice_source: Any = None,
     persona_voices: dict[str, str | None] | None = None,
     persona_voice_fallbacks: dict[str, str | None] | None = None,
     custom_persona: CustomPersona | None = None,
@@ -508,6 +557,7 @@ def make_persona_call(
         language="ko",
         persona=persona,
         voice_id=voice_id,
+        voice_source=voice_source,
     )
     return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), spoken
 
@@ -572,10 +622,48 @@ def test_voice_fallback_keeps_call_alive() -> None:
     assert call.voice_id == FALLBACK_ID
 
 
+@pytest.mark.parametrize(
+    ("persona_voices", "fallbacks", "failing", "expected"),
+    [
+        ({"dad": AUSTIN_ID}, {"dad": FALLBACK_ID}, {PICKED_ID}, AUSTIN_ID),
+        ({"dad": AUSTIN_ID}, {"dad": FALLBACK_ID}, {PICKED_ID, AUSTIN_ID}, FALLBACK_ID),
+        # 페르소나 음성을 정하지 않았으면 TTS_VOICE_ID(None)로 말한다
+        ({}, {}, {PICKED_ID}, None),
+    ],
+)
+def test_missing_picked_voice_falls_back_to_persona_voice(
+    persona_voices: dict[str, str | None],
+    fallbacks: dict[str, str | None],
+    failing: set[str],
+    expected: str | None,
+) -> None:
+    """고른 기본 음성이 제공자에서 사라져도 고르기 전 음성으로 통화를 이어간다."""
+    call, spoken = make_persona_call(
+        persona="dad",
+        voice_id=PICKED_ID,
+        voice_source="default",
+        persona_voices=persona_voices,
+        persona_voice_fallbacks=fallbacks,
+        fail_voice_ids=frozenset(failing),
+    )
+    assert call.voice_id == PICKED_ID
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("안녕")]
+
+    assert asyncio.run(run()) == [b"\x00\x00"]
+    assert spoken == [("안녕", expected)]
+    assert call.voice_id == expected
+
+
 def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
     """복제 음색처럼 대체가 없는 경우에는 VOICE_NOT_FOUND가 그대로 올라간다."""
     call, _ = make_persona_call(
-        persona="dad", voice_id=CLONE_ID, fail_voice_ids=frozenset({CLONE_ID})
+        persona="dad",
+        voice_id=CLONE_ID,
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+        fail_voice_ids=frozenset({CLONE_ID}),
     )
 
     async def run() -> None:
