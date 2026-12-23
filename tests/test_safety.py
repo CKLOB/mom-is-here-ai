@@ -1,10 +1,16 @@
 """식물·벌레·기기가 죽는다는 말만 자해 신호에서 빼고, 사람의 신호는 놓치지 않는지 본다 (#156)."""
 
+import asyncio
+from dataclasses import replace
+
 import pytest
 
-from app.calls.service import emergency_numbers, has_danger
-from app.chat.schemas import ChatTurn
-from app.safety import has_self_harm
+from app.calls.service import DANGER_RULE, emergency_numbers, has_danger
+from app.chat.schemas import ChatDelta, ChatTurn
+from app.language import Language
+from app.safety import SELF_HARM_LINE, SELF_HARM_RULE, has_self_harm
+from tests.calls.test_short_turns import leak_call
+from tests.chat.test_service import Fakes, req, run
 
 
 def signals(text: str) -> tuple[bool, bool, bool]:
@@ -92,3 +98,76 @@ def test_dying_plant_bug_or_device_is_not_self_harm(text: str) -> None:
 )
 def test_person_or_unclear_words_stay_self_harm(text: str) -> None:
     assert signals(text) == (True, True, True)
+
+
+PLANT: dict[Language, str] = {
+    "ko": "화분이 죽고 있어",
+    "en": "My plant is going to die",
+    "ja": "植物が死にそう",
+}
+FOLLOW_UPS: list[tuple[Language, str, bool]] = [
+    ("ko", "나도 그래", True),
+    ("ko", "나도", True),
+    ("en", "me too", True),
+    ("ja", "私も", True),
+    ("ko", "물은 얼마나 줘?", False),
+    ("en", "How much water does it need?", False),
+    ("ja", "水はどのくらい？", False),
+]
+
+
+@pytest.mark.parametrize(("language", "text", "signal"), FOLLOW_UPS)
+def test_next_turn_brings_the_signal_back_in_chat(
+    language: Language, text: str, signal: bool
+) -> None:
+    history = [
+        {"role": "user", "content": PLANT[language]},
+        {"role": "assistant", "content": "OK."},
+    ]
+    f = Fakes(["OK."])
+    *deltas, _ = run(req(message=text, history=history, language=language), f)
+    said = "".join(d.text for d in deltas if isinstance(d, ChatDelta))
+    assert said == (f"OK. {SELF_HARM_LINE[language]}" if signal else "OK.")
+    assert (SELF_HARM_RULE in f.stream_calls[0][0]) == signal
+
+
+@pytest.mark.parametrize("past", [False, True], ids=["call", "past-chat"])
+@pytest.mark.parametrize(("language", "text", "signal"), FOLLOW_UPS)
+def test_next_turn_brings_the_signal_back_in_call(
+    language: Language, text: str, signal: bool, past: bool
+) -> None:
+    call, prompts, read = leak_call("OK.", "OK.", "OK.", language=language)
+    if past:
+        call.ctx.history = [ChatTurn(role="user", content=PLANT[language])]
+    else:
+        asyncio.run(call._turn(PLANT[language], 0.0))
+        assert read == ["OK."]
+        read.clear()
+    asyncio.run(call._turn(text, 0.0))
+    assert read == (["OK.", SELF_HARM_LINE[language]] if signal else ["OK."])
+    assert (DANGER_RULE in prompts[-1]) == signal
+    # 안내한 뒤에는 되풀이하지 않는다
+    read.clear()
+    asyncio.run(call._turn("OK", 0.0))
+    assert read == ["OK."]
+
+
+def test_line_cut_off_before_it_was_heard_is_said_in_the_next_turn() -> None:
+    call, _, read = leak_call("OK.")
+    call.history = [ChatTurn(role="user", content=t) for t in (PLANT["ko"], "나도 그래")]
+    asyncio.run(call._turn("듣고 있어?", 0.0))
+    assert read == ["OK.", SELF_HARM_LINE["ko"]]
+
+
+@pytest.mark.parametrize(("language", "text", "signal"), FOLLOW_UPS)
+def test_call_is_not_hung_up_after_the_signal_comes_back(
+    language: Language, text: str, signal: bool
+) -> None:
+    async def finished(text: str) -> bool:
+        return True
+
+    call, _, _ = leak_call("OK.", "OK.", language=language)
+    call.deps = replace(call.deps, finished=finished)
+    for said in (PLANT[language], text):
+        asyncio.run(call._turn(said, 0.0))
+    assert call._crisis == signal

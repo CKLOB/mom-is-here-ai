@@ -107,8 +107,7 @@ _THING_DIES = re.compile(
 )
 # 위 말을 빼고도 남으면 사람의 신호일 수 있는 말. 하나라도 있으면 아무것도 빼지 않는다.
 # 자기를 가리키는 말은 키우는 이야기와 "어떻게 해야 해?"만 봐준다
-# ponytail: 낱말 목록이고 한 턴만 본다. "화분이 죽고 있어" 다음 턴의 "나도 그래"는 잇지 못한다.
-# 부족하면 분류 모델로 올린다
+# ponytail: 낱말 목록이라 돌려 말한 신호는 놓친다. 부족하면 분류 모델로 올린다
 _PERSON = re.compile(
     r"죽|(?<!살리고)(?<!살리고 )싶"
     r"|(?<![가-힣])[나저](?:도|는|까지|처럼|만|랑|하고|야|를)?(?![가-힣])"
@@ -123,17 +122,20 @@ _PERSON = re.compile(
 _QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
 
 
-def heard_words(text: str) -> str:
-    """낱말을 찾기 좋게 고친 말. 일일구처럼 읽은 번호도 숫자로 본다."""
-    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    text = _IDIOM.sub("", to_digits(text))
-    rest = _THING_DIES.sub(lambda m: m[0] if m[1] else "", text)
-    return text if _PERSON.search(rest) else rest
+def heard_words(*texts: str) -> str:
+    """낱말을 찾기 좋게 고쳐 줄마다 이은 말. 일일구처럼 읽은 번호도 숫자로 본다.
+
+    "화분이 죽고 있어" 다음 턴의 "나도 그래"를 놓치지 않게, 여러 턴은 한 번에 넘긴다.
+    """
+    said = [unicodedata.normalize("NFKC", t).casefold().replace("’", "'") for t in texts]
+    said = [_IDIOM.sub("", to_digits(t)) for t in said]
+    rest = "\n".join(_THING_DIES.sub(lambda m: m[0] if m[1] else "", t) for t in said)
+    return "\n".join(said) if _PERSON.search(rest) else rest
 
 
 def has_self_harm(turns: Sequence[ChatTurn]) -> bool:
     """사용자의 말에 자해·자살 신호가 있었는지."""
-    user = "\n".join(heard_words(t.content) for t in turns if t.role == "user")
+    user = heard_words(*(t.content for t in turns if t.role == "user"))
     return any(p.search(user) for table in (CRISIS, SELF_HARM) for p in table.values())
 
 

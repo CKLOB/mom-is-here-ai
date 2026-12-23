@@ -448,9 +448,8 @@ _HAPPENED = re.compile(
 
 def has_danger(turns: Sequence[ChatTurn]) -> bool:
     """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
-    said = [(t.role, heard_words(t.content)) for t in turns]
-    everyone = "\n".join(text for _, text in said)
-    user = "\n".join(text for role, text in said if role == "user")
+    everyone = heard_words(*(t.content for t in turns))
+    user = heard_words(*(t.content for t in turns if t.role == "user"))
     tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP)
     return bool(
         any(p.search(user) for table in tables for p in table.values())
@@ -1696,6 +1695,11 @@ class Call:
             talking = danger or about_phone(req.message)
             # 자해 신호가 있는 통화면 이번에 한 말. 높은 곳을 말하는 문장을 거를 때 본다
             harmed = req.message if has_self_harm([*self.ctx.history, *self.history]) else None
+            # 이번 통화에서 드러난 신호. "화분이 죽고 있어" 다음의 "나도 그래"처럼 이번 말만으로는
+            # 모를 수 있다 (#156)
+            surfaced = harmed is not None and not has_self_harm(self.ctx.history)
+            if surfaced and self.deps.finished:
+                self._crisis = True
             lost_109 = False  # 높은 곳을 말해 뺀 문장에 109 안내가 있었는지
 
             async def generate_once(
@@ -1836,6 +1840,12 @@ class Call:
                 before = " ".join(t.content for t in self.history[-7:-1] if t.role == "assistant")
                 missing = emergency_numbers(req.message) | self._owed
                 missing.difference_update(_HOTLINE.findall(before))
+                if surfaced and not any(
+                    "109" in _HOTLINE.findall(t.content)
+                    for t in self.history
+                    if t.role == "assistant"
+                ):
+                    missing.add("109")
             if lost_109:
                 missing.add("109")
             missing.difference_update(_HOTLINE.findall(" ".join(t for t, _ in self.said)))
