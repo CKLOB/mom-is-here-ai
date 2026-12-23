@@ -1,6 +1,6 @@
 # OpenGateway 모델로 보내는 내용 (#140, #168, #169)
 
-`REPLY_MODEL`, `TASK_MODEL`, `CLONE_MODEL`, `VISION_MODEL`을 켜면 대화와 사진이 어디로 무엇이 나가는지 적는다. 개인정보 안내 문구의 근거다. 기본은 꺼짐이고, 모두 꺼져 있으면 답변이나 문구를 만들려고 OpenGateway로 보내는 것은 없다. 말 끝 판단(`CALL_TURN_END`)이 보내는 전사는 별개다: [말 끝 판단](../bench/turn-end-detection.md).
+`REPLY_MODEL`, `TASK_MODEL`, `CLONE_MODEL`, `VISION_MODEL`을 켜면 대화와 사진이 어디로 무엇이 나가는지 적는다. 개인정보 안내 문구의 근거다. 기본은 꺼짐이고, 모두 꺼져 있으면 답변이나 문구를 만들려고 OpenGateway로 보내는 것은 없다. 말 끝 판단(`CALL_TURN_END`)과 끼어들기 판단(`CALL_BARGE_IN`과 함께 켰을 때)이 보내는 전사는 별개다: [말 끝 판단](../bench/turn-end-detection.md), [끼어들기](../bench/barge-in.md#판단-모델-219).
 
 ## 받는 곳
 

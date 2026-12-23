@@ -14,6 +14,7 @@
 - 임베딩 이전 비교: `uv run python -m evals.embedding_migration [--dry-run]` — 지금 모델(AI Hub)과 OpenGateway 모델의 hit@5·MRR·지연을 DB 없이 잰다 (ADR 0009). 키가 없으면 건너뛰고 55초에 멈춘다. AI Hub는 운영과 하루 한도를 나눠 쓴다.
 - 가족 지식의 다음 모델 벡터 채우기: `uv run python -m scripts.backfill_family_embeddings` — 원문이 외부로 나간다. 먼저 `docs/setup/embedding-migration.md`를 읽는다.
 - 통화 답변 길이·안전 안내 평가: `uv run python - < evals/call_turns.py` — 지어낸 통화 말을 실제 통화 경로로 답해 길이와 119·대피 안내 누락을 잰다. LLM 키가 필요하고 60초에 멈춘다. `--only avoided`는 못 먹는다고 기억한 음식을 권하는지 잰다.
+- 끼어들기 판단 평가: `uv run python -m evals.barge_in` — 지어낸 말로 `jev-omni`의 문턱값별 잘못 멈춤·놓침과 응답 시간을 잰다. `OPENGATEWAY_API_KEY`가 필요하고 60초에 멈춘다. 읽는 법은 `docs/bench/barge-in.md`.
 - 채팅 답변 길이·외국어 평가: `uv run python - < evals/chat_length.py` — 지어낸 질문 10개를 실제 채팅 경로로 답해 글자 수·문장 수와 섞인 외국어 비율을 잰다. 지식 검색은 하지 않는다. LLM 키가 필요하고 질문마다 모델을 한 번 부르며 120초에 멈춘다. `--avoided --repeat 3`은 못 먹는다고 기억한 음식을 권하는지 잰다.
 - 공유 팁 판정 평가: `uv run python - < evals/tip_moderation.py` — 지어낸 팁을 실제 판정 경로로 재서 위험·욕설·개인정보·지시 주입이 APPROVE된 수와 정상 팁이 막힌 비율을 보여 준다. LLM 키가 필요하고 60초에 멈춘다. `--only block|normal`로 나눠 잰다.
 - 구조화 출력·짧은 문구 모델 비교: `uv run python -m evals.task_models [--dry-run] [--baseline]` — 브리핑·잔소리·요리·클론·팁 등을 지어낸 입력으로 앱과 같은 경로에 넣어 성공률·시간·비용을 잰다. `OPENGATEWAY_API_KEY`가 필요하다. 읽는 법은 `docs/bench/task-models.md`.
