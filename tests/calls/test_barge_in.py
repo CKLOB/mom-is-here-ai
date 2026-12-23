@@ -74,8 +74,8 @@ def test_user_speech_alone_or_after_echo_is_new(language: Language) -> None:
         # 짧은 잡음과 되물음으로는 멈추지 않는다
         ("ko", "음", True, False),
         ("ko", "싫어", True, False),
-        ("ko", "나 추워", True, True),
-        ("ko", "나 추워", False, False),
+        ("ko", "니트는?", True, True),
+        ("ko", "니트는?", False, False),
         ("en", "no", True, False),
         ("ja", "あの", True, False),
         # 맞장구로 시작한 말은 뒤에 붙은 말로 본다
@@ -112,9 +112,26 @@ def test_urgent_speech_is_told_from_echo_of_safety_guide(
     assert is_urgent_speech(text, spoken, "ko") is expected
 
 
-def test_long_partial_does_not_block_the_event_loop() -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "하" * 2000,
+        *(word * 40 + "파" for word in ("아", "와", "그래", "진짜")),
+        *(word * 40 + "x" for word in ("m", "h", "uhhuh", "mmhuh", "ohhuh", "ahh")),
+        *(word * 40 + "x" for word in ("あー", "そう", "へー")),
+        "불났어 " * 500,
+        "help " * 400 + "x",
+        "\n" * 20000 + "x",
+        " " * 20000 + "x",
+        "mom, " * 4000 + "x",
+    ],
+)
+def test_long_speech_does_not_block_the_event_loop(text: str) -> None:
     began = time.perf_counter()
-    is_new_speech("하" * 2000, "호" * 20000, "ko", final=False)
+    for language in LANGUAGES:
+        is_new_speech(text, "호" * 20000, language, final=False)
+        service.listening_verdict(text, language)
+    is_urgent_speech(text, "호" * 20000, "ko")
     assert time.perf_counter() - began < 1
 
 

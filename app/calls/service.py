@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 from functools import lru_cache
-from itertools import dropwhile, takewhile
+from itertools import dropwhile, islice, takewhile
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -433,7 +433,7 @@ _VIOLENCE: dict[Language, re.Pattern[str]] = {
 _HELP: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"살려\s*(?:줘|주세요|달라)|사람\s*살려"),
     "en": re.compile(
-        r"(?:^|[.!?\n])\s*(?:(?:oh|god|no|mom|mommy|dad|daddy|please|somebody|someone)[,\s]+)*"
+        r"(?:^|[.!?\n])[^\S\n]*(?:(?:oh|god|no|mom|mommy|dad|daddy|please|somebody|someone)[,\s]+)*"
         r"(?:help|save me)(?:[,!\s]+(?:help|me|please|now))*\s*(?=$|[.!?\n])"
     ),
     "ja": re.compile(r"(?:助|たす)けて(?!もら|いただ|くれ(?:て|た|る|ない)|あげ)"),
@@ -583,7 +583,9 @@ def urgent_words(text: str) -> list[str]:
         return []
     plain = _heard(text)
     tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER, _HELP, {"ko": _BLEACH_MIXED})
-    return [m.group() for table in tables for p in table.values() for m in p.finditer(plain)]
+    words = (m.group() for table in tables for p in table.values() for m in p.finditer(plain))
+    # 낱말마다 AI 말과 비교하므로(is_urgent_speech) 되풀이한 말에 오래 걸리지 않게 제한한다
+    return list(islice(dict.fromkeys(words), 20))
 
 
 def turn_rule(
@@ -901,10 +903,15 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
 # 경우만 잡고 _ECHO_MIN_LETTERS보다 짧은 전사는 처음부터 통과시키므로("응", "잠깐만" 같은
 # 말은 AI 말과 안 겹쳐도 에코가 아니다), 그런 말까지 그대로 큐에 쌓여 엉뚱하게 "이어서"
 # 답하게 되는 문제가 따로 있었다(#110). 짧은 위기 표현("살려줘")은 여기 안 걸려 그대로 받는다
+# 이벤트 루프에서 돌므로 한 말이 두 가지로 나뉘지 않게 쓴다. "mm+"를 되풀이하면 긴 "mmmm"에서
+# 시간이 지수로 늘어난다. 늘여 말한 소리는 되돌아가지 않는 수량자(++)로 한 번에 읽는다
+_BACKCHANNEL_WORDS: dict[Language, str] = {
+    "ko": r"응|어|음|아|네|예|오|그래|그렇구나|그렇지|맞아|아하|흠",
+    "en": r"uh++|um++|mm++h?+|ok(?:ay)?|yeah|yep|right|isee",
+    "ja": r"うん|ええ|はい|そう|そっか|なるほど|へえ",
+}
 _BACKCHANNEL: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(r"(?:응|어|음|아|네|예|오|그래|그렇구나|그렇지|맞아|아하|흠)+"),
-    "en": re.compile(r"(?:uh+|um+|mm+h?|ok(?:ay)?|yeah|yep|right|isee)+"),
-    "ja": re.compile(r"(?:うん|ええ|はい|そう|そっか|なるほど|へえ)+"),
+    language: re.compile(rf"(?:{words})+") for language, words in _BACKCHANNEL_WORDS.items()
 }
 _STOP_WORD: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:엄마|아빠)?(?:잠깐만?|잠시만|그만|스톱|멈춰봐?)"),
@@ -914,28 +921,28 @@ _STOP_WORD: dict[Language, re.Pattern[str]] = {
 
 
 # 끼어들기를 켰을 때 더 흘려듣는 맞장구. 끄면 지금처럼 모아 뒀다가 답한다
-_REACTION: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(
-        rf"(?:{_BACKCHANNEL['ko'].pattern}|아+|진짜로?|정말로?|헐|대박|우?와+|오호|그치|그러게"
-        r"|그랬구나|그런가|알았어|알겠어|좋아|그래서)+"
-    ),
-    "en": re.compile(
-        rf"(?:{_BACKCHANNEL['en'].pattern}|really|wow|oh+|ah+|huh|sure|nice|cool|gotcha|gotit"
-        r"|igotit|noway|isthatso|yes)+"
-    ),
-    "ja": re.compile(
-        rf"(?:{_BACKCHANNEL['ja'].pattern}|本当に?|ほんとに?|まじで?|へー+|ふーん|あー*|えー*"
-        r"|そうなの|そうなんだ|わかった|分かった|ね)+"
-    ),
+_REACTION_WORDS: dict[Language, str] = {
+    "ko": r"진짜로?|정말로?|헐|대박|우?와|오호|그치|그러게|그랬구나|그런가|알았어|알겠어|좋아"
+    r"|그래서",
+    "en": r"really|wow|oh++|ah++|huh|sure|nice|cool|gotcha|gotit|igotit|noway|isthatso|yes",
+    "ja": r"本当に?|ほんとに?|まじで?|へー++|ふーん|あー*+|えー*+|そうなの|そうなんだ|わかった"
+    r"|分かった|ね",
 }
-# 새 말인지 볼 때 앞뒤에서 떼어 보는 글자 수. 이보다 짧은 부분 전사로는 멈추지 않는다
+_REACTION: dict[Language, re.Pattern[str]] = {
+    language: re.compile(rf"(?:{_BACKCHANNEL_WORDS[language]}|{words})+")
+    for language, words in _REACTION_WORDS.items()
+}
+# 이보다 짧은 부분 전사로는 멈추지 않는다
 _NEW_LETTERS: dict[Language, int] = {"ko": 6, "en": 14, "ja": 7}
 # 짧아도 확정 전사면 멈추는 글자 수. 한두 글자 잡음에는 멈추지 않는다
 _NEW_FINAL_LETTERS: dict[Language, int] = {"ko": 3, "en": 5, "ja": 3}
+# 새 말인지 볼 때 앞과 뒤에서 떼어 보는 글자 수
+_COMPARED_LETTERS: dict[Language, int] = {"ko": 8, "en": 14, "ja": 9}
 # 떼어 본 말이 AI 말의 가장 비슷한 부분과 이만큼 다르면 새 말이다. 한국어는 자모로 비교한다. 지어낸
-# 문장으로 재면 잘못 받아쓴 에코는 0.3(일본어 0.43) 이하, 사용자의 새 말은 0.46(0.57) 이상이다
+# 문장에서 글자(자모)를 무작위로 20% 바꾼 에코에 잘못 멈춘 것은 2~4%다. 올리면 덜
+# 끊기는 대신 AI 말과 낱말이 겹치는 끼어들기를 모아 두게 된다
 # ponytail: 실기기 전사로 잰 값이 아니다. 스피커폰에서 스스로 끊기면 올린다 (docs/bench/barge-in.md)
-_NEW_DISTANCE: dict[Language, float] = {"ko": 0.45, "en": 0.45, "ja": 0.55}
+_NEW_DISTANCE: dict[Language, float] = {"ko": 0.55, "en": 0.5, "ja": 0.55}
 # 위험 낱말이 AI 말의 일부와 이만큼만 다르면 에코일 수 있다
 _ECHOED_WORD_DISTANCE = 0.25
 
@@ -962,9 +969,10 @@ def is_new_speech(text: str, spoken: str, language: Language, *, final: bool) ->
     """
     words = [w for w in map(_letters, re.split(r"[\W_]+", text)) if w]
     after = list(dropwhile(_REACTION[language].fullmatch, words))
-    said, size = "".join(after), _NEW_LETTERS[language]
+    said, size = "".join(after), _COMPARED_LETTERS[language]
     # "응 근데"처럼 맞장구로 시작한 말은 확정 전사여도 더 길어야 한다
-    if len(said) < (_NEW_FINAL_LETTERS[language] if final and after == words else size):
+    enough = _NEW_FINAL_LETTERS if final and after == words else _NEW_LETTERS
+    if len(said) < enough[language]:
         return False
     spoken = _letters(spoken)[-_ECHO_MAX_SPOKEN:]
     return any(
