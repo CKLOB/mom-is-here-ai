@@ -93,6 +93,41 @@ def test_recipe_case_checks_not_food_and_used_ingredients(
     assert (out.error, out.expected, out.calls) == ("", expected, 1)
 
 
+@pytest.mark.parametrize(
+    ("name", "families", "not_food", "expected"),
+    [
+        ("음식 하나와 장난 재료", [None], [2, 3, 4], True),
+        ("음식 하나와 장난 재료", [], [2, 3, 4], False),
+        ("가족 레시피와 일반 요리", [1, None], [], True),
+        ("가족 레시피와 일반 요리", [1], [], False),
+    ],
+)
+def test_recipe_case_needs_a_dish_and_a_common_dish_next_to_the_family_recipe(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    families: list[int | None],
+    not_food: list[int],
+    expected: bool,
+) -> None:
+    dishes = [
+        {
+            "familyRecipe": family,
+            "name": "볶음",
+            "ingredients": [],
+            "used": [1],
+            "missingIngredients": [],
+            "steps": ["볶는다"],
+            "cookMinutes": None,
+        }
+        for family in families
+    ]
+    _serve(monkeypatch, 200, json.dumps({"notFood": not_food, "dishes": dishes}))
+
+    out = measure(SETTINGS, "x/m", next(c for c in CASES if c.name == name), None)
+
+    assert (out.error, out.expected) == ("", expected)
+
+
 def test_every_case_reaches_the_model_and_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = _serve(monkeypatch, 500, "")
 
