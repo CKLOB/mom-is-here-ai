@@ -64,7 +64,12 @@ def test_threshold_leans_toward_asking_the_model(
     assert is_order(SAID)
     serve(judge.THRESHOLD - 0.01)
     assert not is_order(SAID)
-    assert judge.THRESHOLD < 0.5
+    # 놓침이 없던 가장 높은 값(0.3)에서 같은 말이 0.28~0.58로 흔들렸다
+    assert judge.THRESHOLD == 0.2
+
+
+def test_changed_plan_is_news_not_an_order() -> None:
+    assert "plan changed" not in str(judge.IS_ORDER)
 
 
 def test_no_key_means_rules_only() -> None:

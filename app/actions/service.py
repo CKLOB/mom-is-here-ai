@@ -17,25 +17,31 @@ from zoneinfo import ZoneInfo
 from app import llm as llms
 from app.actions.judge import IsOrder, order_judge
 from app.actions.orders import (
+    Change,
     hesitates,
     is_clear,
     may_be_order,
     only_canceled,
+    only_changed,
     only_duty,
+    plain_change,
     says_no,
     says_yes,
     undo_words,
+    yes_then,
 )
 from app.actions.results import ActionKind, mentions, squeezed
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
-from app.actions.slots import Slot, Split, Spoken, is_that_time, split
+from app.actions.slots import Slot, Split, Spoken, beside, heard, is_that_time, split
 from app.actions.when import (
     Unclear,
     Use,
     clock,
+    clocks,
     day,
     every,
     first_weekly_day,
+    half_day,
     later,
     soon,
     span,
@@ -129,9 +135,9 @@ _SYSTEM = (
     "너는 생활 앱의 명령 해석기다. <이번말>에서 사용자가 앱에 분명히 시킨 일만 commands에 말한 "
     "차례대로 낸다. 시킨 일이 없으면 빈 목록이다. 애매하면 시키지 않은 것이다.\n"
     "명령이 아닌 것: 질문(내일 일정 뭐야?), 바람과 고민(장 봐야 하는데), 적어 달라는 말 없이 해야 "
-    "한다고만 한 말(반찬 통에 담아야 돼), 약속이 취소됐다는 소식, 지난 이야기(어제 우유 샀는데 "
-    "상했어), 남의 말을 옮긴 것(엄마가 우유 사 오래), 방법을 묻는 말(일정은 어떻게 추가해?), "
-    "가정(취소하면 화낼까?), 요리나 살림 이야기(찌개에 두부 넣어도 돼?), 감상과 인사.\n"
+    "한다고만 한 말(반찬 통에 담아야 돼), 약속이 취소되거나 바뀌었다는 소식, 지난 이야기(어제 "
+    "우유 샀는데 상했어), 남의 말을 옮긴 것(엄마가 우유 사 오래), 방법을 묻는 말(일정은 어떻게 "
+    "추가해?), 가정(취소하면 화낼까?), 요리나 살림 이야기(찌개에 두부 넣어도 돼?), 감상과 인사.\n"
     "명령인 것: 이유나 사정을 먼저 말하고 시킨 말(그날 일이 생겼어 지워), 허락하는 모양으로 시킨 "
     "말(이제 빼도 돼), 맞춤법이 틀리거나 줄인 말, 집안일이나 심부름을 하고 왔다고 알리는 말(택배 "
     "부치고 왔어).\n"
@@ -139,7 +145,7 @@ _SYSTEM = (
     "일은 이번에 시킨 일이 아니다. AI가 권한 일에 '응'이라고만 했으면 명령이 아니다.\n"
     "kind:\n"
     "- ADD_EVENT: 일정 추가. 약속, 예약, 병원처럼 정해진 때에 있는 일\n"
-    "- UPDATE_EVENT: 일정의 이름, 날짜, 시각 고치기\n"
+    "- UPDATE_EVENT: 일정의 이름, 날짜, 시각 고치기. 약속, 모임, 회의, 예약, 수업은 일정이다\n"
     "- DELETE_EVENT: 일정 지우기나 취소\n"
     "- ADD_TASK: 할 일 추가. 집안일이나 챙길 일. 잊지 않게 알려 달라는 말도 이것이다\n"
     "- COMPLETE_TASK: 할 일이나 심부름을 다 했다고 알리거나 완료 표시 (빨래 다 했어)\n"
@@ -204,14 +210,26 @@ def _recent(req: PlanRequest) -> list[ChatTurn]:
     return req.history[-_MAX_HISTORY:]
 
 
+def _evening(morning: dt.time) -> str:
+    return f"{(morning.hour + 12) % 24:02}:{morning.minute:02}"
+
+
 class _Reader:
     """명령 하나의 말한 글자를 날짜와 시각으로 바꾼다."""
 
     def __init__(
-        self, draft: CommandDraft, req: PlanRequest, now: dt.datetime, only_when: bool = True
+        self,
+        draft: CommandDraft,
+        req: PlanRequest,
+        now: dt.datetime,
+        *,
+        only_when: bool,
+        alone: bool,
     ) -> None:
-        # 때가 있는 명령이 이것 하나인지. 여럿이면 말에서 찾은 때가 누구의 것인지 모른다
+        # 때가 있는 새 일이 이것 하나인지. 여럿이면 말에서 찾은 때가 누구의 것인지 모른다
         self._only_when = only_when
+        # 이번 말에 다른 명령이 없는지
+        self._alone = alone
         self._draft = _Draft.of(draft)
         self._message = req.message
         self._source = "\n".join([*(t.content for t in _recent(req)), req.message])
@@ -246,24 +264,43 @@ class _Reader:
         return guessed if use == "find" or guessed >= today else None
 
     def time(
-        self, text: str | None, guess: str | None, on: dt.date | None, *, ahead: bool
+        self,
+        text: str | None,
+        guess: str | None,
+        on: dt.date | None,
+        *,
+        ahead: bool,
+        new: bool = False,
     ) -> dt.time | None:
         """ahead면 앞으로 있을 시각이라, 오늘(on) 이미 지난 "8시"는 저녁 8시로 본다."""
-        text, hint = self._said(text), self._draft.title or ""
-        found = clock(text, hint=hint, guess=guess)
-        if found and ahead and on == self._now.date() and found <= self._now.time():
-            return self._evening(text, found)
+        text, hint = self._said(text), self._hint(new=new)
+        part = beside(text, self._message)
+        found = clock(text, part=part, hint=hint, guess=guess)
+        # 반복하는 일은 다음 날부터 하면 되고, "아침"을 말했으면 저녁이 아니다
+        morning = bool(self._draft.repeat_text) or half_day(self._message) == "am"
+        if found and ahead and on == self._now.date() and found <= self._now.time() and not morning:
+            return clock(text, part=part, hint=hint, guess=_evening(found))
         return found
 
-    def _evening(self, text: str, morning: dt.time) -> dt.time | None:
-        evening = f"{(morning.hour + 12) % 24:02}:{morning.minute:02}"
-        return clock(text, hint=self._draft.title or "", guess=evening)
+    def _hint(self, *, new: bool) -> str:
+        """시각에 붙지 않은 "아침", "저녁"이 든 말. 모델이 날짜나 반복 칸에 넣기도 한다."""
+        d = self._draft
+        spoken = [d.date_text, d.time_text, d.repeat_text, d.title]
+        if new:
+            # "오후 회의 10시로"는 오전으로 옮기는 말일 수 있다
+            spoken = [
+                s for s in spoken if not re.search(r"오후|午後|afternoon|p\.?m\b", s.casefold())
+            ]
+            spoken.insert(0, d.new_date_text)
+        return next((s for s in map(self._said, spoken) if half_day(s)), "")
 
     def _day(self, spoken: Spoken | None, use: Use) -> dt.date | None:
         return self.date(spoken.text, spoken.guess, use) if spoken else None
 
-    def _clock(self, spoken: Spoken | None, on: dt.date | None, *, ahead: bool) -> dt.time | None:
-        return self.time(spoken.text, spoken.guess, on, ahead=ahead) if spoken else None
+    def _clock(
+        self, spoken: Spoken | None, on: dt.date | None, *, ahead: bool, new: bool = False
+    ) -> dt.time | None:
+        return self.time(spoken.text, spoken.guess, on, ahead=ahead, new=new) if spoken else None
 
     def _from_now(self) -> dt.datetime | None:
         """ "30분 뒤". 모델이 날짜 칸에 넣거나 빠뜨려서 이번 말에서도 찾는다."""
@@ -283,7 +320,7 @@ class _Reader:
             finish = began + dt.timedelta(minutes=minutes)
             end = finish.time() if finish.date() == began.date() else None
         if end and end <= start:
-            end = self._evening(text, end)
+            end = clock(text, hint=self._draft.title, guess=_evening(end))
         # 계약에 끝나는 날이 없어 다음 날로 넘어가면 비운다
         return end if end and end > start else None
 
@@ -296,14 +333,17 @@ class _Reader:
         if d.kind not in ("UPDATE_EVENT", "POSTPONE_TASK"):
             [date, time] = (Spoken(t, g, "old") if t else None for t, g, _ in (dates[0], times[0]))
             return Split(date=date, time=time)
-        return split(
-            self._message,
-            *(
-                [Spoken(t, g, slot) for t, g, slot in spoken if t and not is_that_time(t)]
-                for spoken in (dates, times)
-            ),
-            ranged=bool(d.end_time_text),
+        on, at = (
+            [Spoken(t, g, slot) for t, g, slot in spoken if t and not is_that_time(t)]
+            for spoken in (dates, times)
         )
+        if self._alone and not d.end_time_text and (found := heard(self._message)):
+            # 모델이 빠뜨린 시각을 채우고, "2時から5時"처럼 한 칸에 둘을 넣었으면 나눈다
+            both = next((s for s in at if len(clocks(s.text)) > 1), None)
+            at = [s for s in at if s is not both]
+            at += [Spoken(t, both and both.guess, None) for t in found]
+        ranged = bool(d.end_time_text) or re.search("까지|まで", self._message) is not None
+        return split(self._message, on, at, ranged=ranged)
 
     def _that_day(self) -> dt.date | None:
         """ "그때로 넘겨 줘"의 그때. 이번 말에 날짜가 하나일 때만 안다."""
@@ -328,7 +368,8 @@ class _Reader:
         return (bool(draft.title), dated, timed) == (bool(title), bool(on), bool(at))
 
     def command(self) -> ActionCommand:
-        draft, fields = self._draft, _FIELDS[self._draft.kind]
+        draft, kind = self._draft, self._draft.kind
+        fields = _FIELDS[kind]
         title = self.name(draft.title)
         repeat = self._said(draft.repeat_text) if "repeat_days" in fields else ""
         repeat_days = every(repeat)
@@ -349,9 +390,13 @@ class _Reader:
         new_on = self._day(said.new_date, "move")
         if new_on is None and not said.unclear:
             new_on = self._that_day()
-        new_at = self._clock(said.new_time, new_on or on, ahead=True)
+        new_at = self._clock(said.new_time, new_on or on, ahead=True, new=True)
         if said.new_time and new_at is None and (start := soon(self._message, self._now)):
             new_on, new_at = start.date(), start.time()
+        if kind == "POSTPONE_TASK" and new_at:
+            # 할 일에는 시각이 없다. 날짜만 미루면 일정인지 할 일인지 server가 목록을 보고 가린다
+            kind = "UPDATE_EVENT"
+            fields = _FIELDS[kind]
         values = {
             "title": title,
             "date": on,
@@ -368,7 +413,7 @@ class _Reader:
             and self._narrowed(title, on, at if "time" in fields else None),
         }
         return ActionCommand.model_validate(
-            {"kind": draft.kind, **{k: v for k, v in values.items() if k in fields}}
+            {"kind": kind, **{k: v for k, v in values.items() if k in fields}}
         )
 
 
@@ -430,6 +475,28 @@ def _prompt(req: PlanRequest, now: dt.datetime) -> str:
     )
 
 
+def _changed(change: Change, req: PlanRequest, now: dt.datetime) -> ActionCommand:
+    """모델이 놓친 분명한 고치기. 날짜와 시각은 모델의 초안처럼 코드가 계산한다."""
+    said = [
+        Said(slot="newDate", text=change.new),
+        *(Said(slot="newTime", text=t) for t in clocks(f"at {change.new}")),
+    ]
+    draft = CommandDraft(kind="UPDATE_EVENT", title=change.title, said=said)
+    return _Reader(draft, req, now, only_when=True, alone=True).command()
+
+
+def _confirms_too(message: str, kinds: list[ActionKind]) -> bool:
+    """다른 일을 시키기 전에 "응"이라고 했는데 모델이 CONFIRM을 빠뜨렸는지.
+
+    "응 두부 지워줘"는 물어본 것 가운데 하나만 고른 말일 수 있어, "그리고"로 잇지 않았으면 새로
+    더하는 일만 있을 때만이다.
+    """
+    if not kinds or "CONFIRM" in kinds or "UNDO" in kinds:
+        return False
+    yes = yes_then(message)
+    return yes == "also" or (yes == "yes" and all(k.startswith("ADD_") for k in kinds))
+
+
 def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanResponse:
     """이번 말이 시킨 명령들. 시킨 일이 없으면 빈 목록이다. is_order가 None이면 규칙만 쓴다.
 
@@ -447,10 +514,16 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
         raise ProblemError(
             502, "UPSTREAM_INVALID_RESPONSE", "말을 명령으로 바꾸지 못했습니다.", retryable=True
         )
+    if not out.commands and (change := plain_change(req.message)):
+        found = _changed(change, req, now)
+        return PlanResponse(commands=[found] if found.new_date or found.new_time else [])
     commands = []
+    alone = sum(d.kind not in ("CONFIRM", "CANCEL") for d in out.commands) == 1
     timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK") for d in out.commands)
     for draft in out.commands:
         if draft.kind.startswith("DELETE_") and only_canceled(req.message):
+            continue
+        if draft.kind in ("UPDATE_EVENT", "POSTPONE_TASK") and only_changed(req.message):
             continue
         if draft.kind.startswith("ADD_") and only_duty(req.message):
             continue
@@ -458,9 +531,11 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
             continue
         if draft.kind == "CONFIRM" and hesitates(req.message):
             continue
-        commands.append(_Reader(draft, req, now, only_when=timed < 2).command())
+        commands.append(_Reader(draft, req, now, only_when=timed < 2, alone=alone).command())
     if any(c.kind == "CANCEL" for c in commands):
         commands = [c for c in commands if c.kind != "CONFIRM"]
+    elif req.pending and _confirms_too(req.message, [c.kind for c in commands]):
+        commands.insert(0, ActionCommand(kind="CONFIRM"))
     if len(commands) > MAX_COMMANDS:
         logger.warning("명령이 %d개라 앞의 %d개만 쓴다", len(commands), MAX_COMMANDS)
     return PlanResponse(commands=commands[:MAX_COMMANDS], truncated=len(commands) > MAX_COMMANDS)

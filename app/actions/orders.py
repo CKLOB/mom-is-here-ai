@@ -9,6 +9,7 @@ ponytail: 낱말 목록이라 "우유도"처럼 돌려 말한 것은 놓친다. 
 
 import re
 import unicodedata
+from typing import Literal, NamedTuple
 
 # 시키는 말. 무엇을 시켰는지는 모델이 고르므로 부탁하는 모양이면 넓게 잡는다. 앱의 일이 아닌 부탁
 # (_TELL_ME)은 먼저 지운다
@@ -67,8 +68,9 @@ _FEELING = re.compile(
 )
 # 물음으로 끝나도 앞에서 시킨 말: "장보기에 우유 넣고 내일 일정 뭐야?"
 _AND = re.compile(
-    r"(?:장보기|살\s*것|할\s*일|일정|캘린더|목록|리스트).{0,20}(?:추가하|넣|적|지우|빼)고|[샀했냈]고"
+    r"(?:장보기|살\s*것|할\s*일|일정|캘린더|목록|리스트).{0,20}(?:추가하|넣|적|지우|빼)고"
 )
+_AND_DID = re.compile(r"[샀했냈]고")
 _POLITE = re.compile(
     rf"줘|줄\s*(?:래|수)|주[실세]|{_IF_OK}|놓을래"
     r"|\b(?:can|could|will|would) (?:you|we)\b|\bplease\b"
@@ -103,7 +105,7 @@ def _is_order(sentence: str, *, clearly: bool = False) -> bool:
     if _REPORTED.search(sentence):
         return False
     text = _TELL_ME.sub(" ", sentence)
-    if not clearly and _AND.search(text):
+    if not clearly and (_AND.search(text) or _AND_DID.search(text)):
         return True
     asks = text.rstrip().endswith("?") or _EN_QUESTION.search(text) is not None
     if asks and not _POLITE.search(text):
@@ -133,6 +135,19 @@ _DUTY = re.compile(
     r"|\b(?:have|has|got|ought) to\b|\b(?:gotta|needs?|should)\b"
     r"|(?:なきゃ|なくちゃ|なければ|ないと)"
 )
+# 일정이 바뀌었다는 소식이나 이미 바꿨다는 말
+_CHANGED = re.compile(
+    r"바뀌었|바뀌어|바뀐|바뀜|바꼈|(?:변경|연기)\s*(?:됐|되었|된)|(?:미뤄|당겨|옮겨|늦춰)\s*[졌진]|밀렸"
+    r"|바꿨|옮겼|미뤘|늦췄|당겼"
+    r"|\b(?:got|was|is|are|were|been|has|have|had|i|we|he|she|they)\s"
+    r"(?:moved|changed|pushed|postponed|rescheduled|delayed|bumped)\b"
+    r"|(?:変わ|早ま|(?:変更|延期|[時半分曜日])\s?にな)(?:った|っちゃ|りました)"
+    r"|(?:ずれ|延び)(?:た|ちゃ|ました)"
+)
+# 아직 하지 않았다고만 한 말: "무는 샀고 배추는 아직"
+_LEFT = re.compile(
+    r"아직|(?:못|안)\s?[샀했]|\bnot\b.{0,30}\byet\b|\b(?:haven't|hasn't|didn't)\b|まだ"
+)
 
 
 def _asks(message: str) -> bool:
@@ -147,9 +162,15 @@ def only_canceled(message: str) -> bool:
     return _CANCELED.search(_plain(message)) is not None and not _asks(message)
 
 
+def only_changed(message: str) -> bool:
+    """일정이 바뀌었다는 소식만 있고 고치라는 말은 없는지."""
+    return _CHANGED.search(_plain(message)) is not None and not _asks(message)
+
+
 def only_duty(message: str) -> bool:
-    """해야 한다는 말만 있고 적어 두라는 말은 없는지."""
-    return _DUTY.search(_plain(message)) is not None and not _asks(message)
+    """해야 한다거나 아직 하지 않았다는 말만 있고 적어 두라는 말은 없는지."""
+    text = _plain(message)
+    return (_DUTY.search(text) or _LEFT.search(text)) is not None and not _asks(message)
 
 
 def _sentences(message: str) -> list[str]:
@@ -181,7 +202,7 @@ _YES_DELETE = (
 )
 _NO = (
     r"아니(?:야|요|에요)?|아냐|아뇨|노|됐어|(?:하|지우)지\s*마(?:세요|요)?|그만(?:둬|해)?|안\s*할래"
-    r"|(?:그냥\s*)?(?:놔\s*)?둬|취소(?:해)?(?:\s*(?:줘|주세요|요))?"
+    r"|(?:그냥\s*|그대로\s*)?(?:놔\s*|내버려\s*)?(?:둬|두자|둘래|두세요)|취소(?:해)?(?:\s*(?:줘|주세요|요))?"
     r"|no|nope|nah|cancel(?: it| that)?|don't|stop|never ?mind|keep it|leave it"
     r"|いいえ|いや|ううん|やっぱり|やめて|キャンセル(?:して)?|しないで|消さないで"
 )
@@ -209,8 +230,39 @@ def says_yes(message: str, pending: str) -> bool:
     return words.fullmatch(_plain(message)) is not None
 
 
+# 말을 고르며 내는 소리. "응"과 헷갈릴 수 있어 거절에서만 뗀다
+_WELL = re.compile(r"(?>(?:음+|흠+|아+|어+|에이|u+m+|h+m+|うーん|えっと)[\s,、.~]+)+")
+
+
 def says_no(message: str) -> bool:
-    return _ONLY_NO.fullmatch(_plain(message)) is not None
+    return _ONLY_NO.fullmatch(_WELL.sub("", _plain(message), count=1)) is not None
+
+
+# "어"는 말을 꺼내는 소리일 수 있어 넣지 않는다. "네 생각엔"의 "네"는 대답이 아니다
+_YES_THEN = re.compile(
+    unicodedata.normalize(
+        "NFKC",
+        r"(?:응+|웅|네+(?=\s?[,、.。!~]|\s(?:그리고|또)\s)|넵|예|그래|좋아"
+        r"|ㅇㅇ|ㅇㅋ|오케이|ok(?:ay)?|yes|yeah|yep|yup|sure|はい|うん)"
+        r"(?:\s?[,、.。!~]+\s?|\s)"
+        r"(?P<also>(?:그리고|또|and|also|それと|それから|あと)(?![가-힣a-z]))?",
+    )
+)
+_LIMITS = re.compile(
+    r"근데|그런데|그래도|하지만|대신|빼고|만\s|\b(?:but|only|except|instead|keep)\b|でも|けど|だけ"
+)
+
+
+def yes_then(message: str) -> Literal["", "yes", "also"]:
+    """확인을 기다릴 때 "응"으로 시작해 다른 말을 이었는지. "응 그리고"처럼 이으면 "also"다.
+
+    뒤집거나("응 근데 하지 마") 일부만 고른 말("응 두부만")은 아니다.
+    """
+    text = _plain(message)
+    m = _YES_THEN.match(text)
+    if m is None or _HESITATES.search(text) or _LIMITS.search(text):
+        return ""
+    return "also" if m["also"] else "yes"
 
 
 def hesitates(message: str) -> bool:
@@ -271,3 +323,35 @@ def undo_words(message: str) -> str | None:
     if re.search(rf"{_JUST}|さっき|今|いま", text):
         return "just"
     return "it" if re.search(r"그|거|것|걸|일|それ", text) else "bare"
+
+
+class Change(NamedTuple):
+    title: str
+    new: str
+
+
+_EN_TIME = (
+    r"(?:\d{1,2}(?::\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"(?:\s?[ap]\.?m\.?)?"
+)
+_EN_CHANGE = (
+    re.compile(
+        r"(?:(?:please|can you|could you) )?(?:change|move|push|shift|switch|reschedule) "
+        rf"(?:(?:my|the|our) )?(?P<title>[^,.!?]{{1,60}}?) from {_EN_TIME} to (?P<new>{_EN_TIME})"
+        r"(?: please)?[ .!?]*"
+    ),
+    re.compile(
+        r"(?:(?:my|the|our) )?(?!(?:i|you|we|he|she|they|it|this|that)\b)"
+        r"(?P<title>[^,.!?]{1,60}?) should be (?:on |at )(?P<new>[^,.!?]{1,30}?) instead[ .!]*"
+    ),
+)
+
+
+def plain_change(message: str) -> Change | None:
+    """영어 말 전체가 "change A from 2 to 4", "A should be on Friday instead"인지.
+
+    실제 모델은 이 모양을 시킨 일이 없다고 보았다. 말 전체가 이 모양이면 고치라는 말이 분명하다.
+    """
+    text = " ".join(_plain(message).split())
+    m = next((m for p in _EN_CHANGE if (m := p.fullmatch(text))), None)
+    return Change(m["title"], m["new"]) if m else None

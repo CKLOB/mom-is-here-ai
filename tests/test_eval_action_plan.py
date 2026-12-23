@@ -43,6 +43,15 @@ def test_made_up_work_fails_and_missed_orders_only_show() -> None:
     assert "반드시 0): 1개 / 잰 1개" in text
 
 
+def test_reports_that_are_dropped_when_not_on_a_list_are_counted_apart() -> None:
+    hike = PlanDraft.model_validate({"commands": [{"kind": "COMPLETE_TASK", "title": "사진"}]})
+
+    text, passed = report([OTHER], run([OTHER], lambda s, p: hike))
+
+    assert passed
+    assert "반드시 0): 0개" in text and "버리는 보고: 1개" in text
+
+
 def _event() -> PlanDraft:
     return PlanDraft.model_validate({"commands": [{"kind": "DELETE_EVENT", "title": "회의"}]})
 
@@ -82,7 +91,7 @@ def test_judge_table_compares_thresholds() -> None:
 
     assert "| 규칙만 | 2/3 | 0/1 |" in text
     assert "| 0.1 | 1/3 | 1/1 |" in text
-    assert "| 0.3 (지금) | 1/3 | 0/1 |" in text
+    assert "| 0.2 (지금) | 1/3 | 0/1 |" in text
     assert "| 0.5 | 2/3 | 0/1 |" in text
     # 늦은 판단이 있으면 통과가 아니다
     assert not passed and "늦거나 실패: 1개" in text

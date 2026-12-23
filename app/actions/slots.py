@@ -10,6 +10,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
+from app.actions.when import HALF_DAY_AFTER, HALF_DAY_BEFORE, clocks
+
 type Slot = Literal["old", "new"]
 
 
@@ -17,7 +19,8 @@ class Spoken(NamedTuple):
     text: str
     # 모델이 문맥으로 계산한 값
     guess: str | None
-    slot: Slot
+    # 모델이 고른 칸. 모델이 빠뜨려 코드가 이번 말에서 찾은 것이면 None이다
+    slot: Slot | None
 
 
 @dataclass
@@ -56,8 +59,19 @@ _OLD_AFTER = re.compile(
 )
 _OLD_BEFORE = re.compile(r"\b(?:from|not|instead of)\s+(?:at\s+)?$")
 _RANGE_AFTER = re.compile(r"\s*부터|から")
-# 날짜와 시각이 붙은 말: "금요일 4시로", "金曜の五時に", "to friday at 4"
-_JOIN = r"\s*(?:에|の|,|\bat\b|\bon\b)?\s*"
+# 날짜와 시각이 붙은 말: "금요일 저녁 4시로", "金曜の五時に", "to friday at 4"
+_JOIN = (
+    r"\s*(?:에|の|,|\bat\b|\bon\b)?\s*"
+    r"(?:(?:오전|오후|아침|점심|저녁|밤|새벽|낮|朝|昼|夜|夕方|午前|午後|morning|afternoon|evening|night)"
+    r"\s*(?:에|の|\bat\b)?\s*)?"
+)
+# 시작과 끝인지 지금과 새 시각인지 모르는 말
+_RANGE = re.compile(r"부터|까지|まで|\bbetween\b")
+# 시각 뒤에서 말이 끊기면 다른 일의 시각이다: "3시에 손님 오는데 회의 5시로"
+_BREAK_AFTER = re.compile(
+    r"(?:[는은인]데|니까|지만|라서|[아어해]서|게|(?<![말니])고)\s|けど|ので|[,.!?。、]\s?\S"
+)
+_BREAK_BEFORE = re.compile(r"(?:줘|주세요|[.!?。])\s?\S")
 _PARTICLES = re.compile(r"^(?:to|at|on|from|by|until|till)\s+|(?<=.)(?:으로|로|에|に|へ|の)$")
 _THAT_TIME = re.compile(r"(?:그|이)\s*(?:때|날|시간)|then|that (?:day|time)|その(?:時|日|とき)")
 
@@ -74,7 +88,11 @@ def _bare(text: str) -> str:
 def _pattern(text: str) -> str:
     """띄어쓰기가 달라도 찾는 패턴. "14시"에서 "4시"를 찾지 않는다."""
     letters = [re.escape(c) for c in _bare(text) if not c.isspace()]
-    latin = r"(?<![a-z\d])" if letters and text.strip()[0].isascii() else ""
+    first = _bare(text)[:1]
+    latin = r"(?<![a-z\d])" if letters and first.isascii() else ""
+    if first in ("한", "두", "一", "二"):
+        # "열한 시"에서 "한 시"를 찾지 않는다
+        latin = r"(?<![열十])(?<!열\s)"
     return latin + r"\s*".join(letters) + (r"(?!\d)" if text.strip()[-1:].isdigit() else "")
 
 
@@ -114,11 +132,42 @@ def _items(spoken: list[Spoken], message: str, *, ranged: bool) -> list[tuple[st
             (p for p, i in out.items() if re.search(_pattern(s.text), _plain(i.text))), None
         )
         item = out.setdefault(same or pattern, _Item(s.text, s.guess))
-        item.slots.add(s.slot)
+        if s.slot:
+            item.slots.add(s.slot)
         item.guess = item.guess or s.guess
     for pattern, item in out.items():
         item.role = item.role or _role(pattern, message, ranged=ranged)
     return list(out.items())
+
+
+def beside(text: str, message: str) -> str:
+    """시각 바로 앞뒤에 붙은 "아침", "in the morning". 모델이 다른 칸에 넣거나 빠뜨려서 찾는다."""
+    message = _plain(message)
+    if not (pattern := _find(text, message)):
+        return ""
+    found = set()
+    for m in re.finditer(pattern, message):
+        part = HALF_DAY_BEFORE.search(message[max(0, m.start() - 30) : m.start()])
+        part = part or HALF_DAY_AFTER.match(message, m.end())
+        found.add(part.group().strip() if part else "")
+    # "아침 8시랑 저녁 8시"는 어느 것인지 모른다
+    return found.pop() if len(found) == 1 else ""
+
+
+def heard(message: str) -> list[str]:
+    """고치라는 말 하나에 있는 시각들. 다른 일의 시각이거나 시작과 끝일 수 있으면 뺀다."""
+    message = _plain(message)
+    found = clocks(message)
+    if len(found) > 2 or _RANGE.search(message):
+        return []
+
+    def alone(text: str) -> bool:
+        at = re.search(_pattern(text), message)
+        return at is None or bool(
+            _BREAK_AFTER.search(message[at.end() :]) or _BREAK_BEFORE.search(message[: at.end()])
+        )
+
+    return [text for text in found if not alone(text)]
 
 
 def is_that_time(text: str) -> bool:
@@ -153,7 +202,7 @@ def split(message: str, dates: list[Spoken], times: list[Spoken], *, ranged: boo
                 item.role = "old"
             elif len(item.slots) == 1:
                 [item.role] = item.slots
-            else:
+            elif item.slots:
                 unclear = True
     picked: dict[tuple[bool, Slot], Spoken] = {}
     for is_date, group in ((True, on), (False, at)):

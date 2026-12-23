@@ -111,6 +111,17 @@ def _text(result: ActionResult) -> str:
     return text.replace("[", "(").replace("]", ")")
 
 
+# server는 일정의 이름 뒤에 날짜를 붙인다: "주간 회의 (12월 25일 14:00)"
+_WHEN = re.compile(r"\s*\((?:\d{4}년 )?\d{1,2}월 \d{1,2}일[^()]*\)$")
+
+
+def _choice_names(result: ActionResult) -> list[str]:
+    """답이 말해야 하는 후보. 이름이 같은 것이 있으면 이름만으로 고를 수 없어 날짜까지 본다."""
+    choices = _candidates(result)
+    names = [_WHEN.sub("", c) for c in choices]
+    return names if len(set(names)) == len(names) else choices
+
+
 def _candidates(result: ActionResult) -> list[str]:
     return [c for c in (clean_user_text(c, max_length=100) for c in result.candidates) if c]
 
@@ -176,6 +187,25 @@ _NOUNS = {
 }
 
 
+_WHICH = re.compile(r"\s?어느\s?[것거]인지\s?(?:알려|말해|골라)\s?(?:주세요|줘)[.!]")
+# 되돌린 일. server의 글은 "'우유' 장보기 항목 추가를 되돌렸어요."다
+_UNDONE = re.compile(r"(추가|삭제|변경|완료 표시|미루기|구매 표시)[를을] 되돌렸")
+_UNDONE_WORDS = {
+    "추가": ("adding", "追加"),
+    "삭제": ("deleting", "削除"),
+    "변경": ("changing", "変更"),
+    "완료 표시": ("completing", "完了"),
+    "미루기": ("postponing", "延期"),
+    "구매 표시": ("checking off", "チェック"),
+}
+
+
+def _undone(result: ActionResult) -> tuple[str, str] | None:
+    """무엇을 되돌렸는지 영어와 일본어로. 이름만 말하면 지운 것인지 넣은 것인지 모른다."""
+    m = _UNDONE.search(_text(result))
+    return _UNDONE_WORDS[m[1]] if m else None
+
+
 def _fixed_ko(result: ActionResult) -> str:
     text = _text(result)
     if text and text[-1] not in ".!?":
@@ -185,7 +215,10 @@ def _fixed_ko(result: ActionResult) -> str:
     if _known(result) and result.status == "NEEDS_CONFIRM":
         return text if text.endswith("?") else f"{text} 이대로 할까?"
     if _known(result) and result.status == "AMBIGUOUS":
-        return f"{text} 어느 거야? {', '.join(_candidates(result))}"
+        # server의 글도 어느 것인지 묻는다. 두 번 묻지 않는다
+        text = _WHICH.sub("", text)
+        asked = "" if text.endswith("?") else " 어느 거야?"
+        return f"{text}{asked} {', '.join(_candidates(result))}"
     return f"{text} 이건 아직 못 했어."
 
 
@@ -199,7 +232,8 @@ def _fixed_en(result: ActionResult) -> str:
         if result.kind == "CANCEL":
             return f"OK, I won't go ahead{what}."
         if result.kind == "UNDO":
-            return f"Undone{what}."
+            did = _undone(result)
+            return f"Undone: {did[0]} {names}." if did and names else f"Undone{what}."
         return f"{done} {what}." if noun else f"{done}{what}."
     if _known(result) and result.status == "NEEDS_CONFIRM":
         return f"Not done yet. Should I {do} {what or 'it'}?"
@@ -219,7 +253,8 @@ def _fixed_ja(result: ActionResult) -> str:
         if result.kind == "CANCEL":
             return f"{names}はやめておくね。"
         if result.kind == "UNDO":
-            return f"{names}を元に戻したよ。"
+            did = _undone(result)
+            return f"{names}の{did[1]}を取り消したよ。" if did else f"{names}を元に戻したよ。"
         return f"{what}を{do}たよ。"
     if _known(result) and result.status == "NEEDS_CONFIRM":
         return f"まだしていないよ。{what}を{do}ていい？"
@@ -306,7 +341,7 @@ _QUOTED = re.compile(r"['\"‘“「『]([^'\"‘’“”「」『』]+)['\"’
 def _name(result: ActionResult) -> str:
     """결과가 말하는 대상. 따옴표로 감싼 이름이 없으면 글 전체를 본다."""
     text = _text(result)
-    return " ".join([*(_QUOTED.findall(text) or [text]), *_candidates(result)])
+    return " ".join([*(_QUOTED.findall(text) or [text]), *_choice_names(result)])
 
 
 def _day_of(text: str, today: dt.date) -> dt.date | None:
@@ -383,7 +418,7 @@ def agrees(
                 return False
             continue
         named = mentions(_name(r), text) and all(
-            squeezed(c) in squeezed(text) for c in _candidates(r)
+            squeezed(c) in squeezed(text) for c in _choice_names(r)
         )
         if "?" not in text or not named:
             return False

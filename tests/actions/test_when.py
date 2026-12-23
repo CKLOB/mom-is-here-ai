@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.actions.when import Unclear, clock, day, every, later, span
+from app.actions.when import Unclear, clock, clocks, day, every, later, span
 
 # 수요일
 NOW = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("Asia/Seoul"))
@@ -218,6 +218,8 @@ def test_span() -> None:
         ("every day", 1), ("every Monday", 7), ("every other week", 14), ("every 3 days", 3),
         ("every two weeks", 14), ("weekly", 7), ("毎日", 1), ("毎週", 7), ("3日ごと", 3),
         ("2週間ごと", 14), ("隔週", 14),
+        ("매일 아침", 1), ("아침마다", 1), ("every morning", 1), ("every night", 1), ("毎朝", 1),
+        ("毎晩", 1),
         ("매달", None), ("매월 5일", None), ("주말마다", None), ("평일마다", None), ("3일", None),
         ("월요일", None), ("every month", None), ("0일마다", None),
     ],
@@ -231,3 +233,19 @@ def test_repeat_count_is_not_a_date() -> None:
         with pytest.raises(Unclear):
             day(text, date(2026, 12, 23), "add")
     assert day("내일부터 3일마다", date(2026, 12, 23), "add") == date(2026, 12, 24)
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("내일 두 시 미팅 네 시 반으로 옮겨줘", ["두 시", "네 시 반"]),
+        ("美容院を2時から5時に変更して", ["2時", "5時"]),
+        ("change my haircut from 2 to 4", ["2", "4"]),
+        ("push the 3pm call to 5:30", ["5:30", "3pm"]),
+        ("두 시간 뒤에 시험 시작", []),
+        ("move it to 4 people", []),
+        ("call from 2 friends", []),
+    ],
+)
+def test_clocks_in_a_sentence(text: str, found: list[str]) -> None:
+    assert sorted(clocks(text)) == sorted(found)

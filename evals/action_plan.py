@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 from app import ai_hub
 from app.actions.judge import THRESHOLD, IsOrder, order_judge, probability
+from app.actions.orders import is_clear_order
 from app.actions.schemas import ActionCommand, PlanRequest
 from app.actions.service import Llm, by_rule, is_unsure, plan, plan_llm
 from app.config import get_settings
@@ -992,7 +993,6 @@ Trash duty can wait till Sunday
 Batteries, two packs
 That meeting's off, get rid of it
 牛乳もお願いね
-歯医者は4時になったよ
 ゴミ出し終わり
 卵がないからリストに
 掃除は明日でいいや
@@ -1001,6 +1001,7 @@ That meeting's off, get rid of it
 """.splitlines()
 FRESH_OTHERS = """\
 金曜の飲み会なくなった
+歯医者は4時になったよ
 오늘 뭐 먹을까
 나 요즘 잠이 안 와
 고등어 비린내 어떻게 없애?
@@ -1277,6 +1278,12 @@ def report_rules(cases: Sequence[Case]) -> tuple[str, bool]:
     return "\n".join(lines), not wrong
 
 
+def _only_reports(result: Result) -> bool:
+    """분명히 시킨 말이 아니고 완료나 구매로만 보았는지."""
+    kinds = {c.kind for c in result.commands}
+    return kinds <= {"COMPLETE_TASK", "CHECK_SHOPPING"} and not is_clear_order(result.case.message)
+
+
 def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]:
     """보고서와 통과 여부. 명령이 아닌 말을 모두 재고 하나도 명령으로 만들지 않아야 통과다."""
     lines = []
@@ -1295,11 +1302,14 @@ def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]
         planned = sum(c.group == group for c in cases)
         lines.append(f"| {group} | {len(measured)}/{planned} | {sum(r.right for r in measured)} |")
     nothing = [r for r in ok if not r.case.expected]
-    made_up = sum(bool(r.commands) for r in nothing)
+    # 했다는 보고는 목록에 없으면 채팅(server)과 통화가 결과를 버린다
+    reports = [r for r in nothing if r.commands and _only_reports(r)]
+    made_up = sum(bool(r.commands) for r in nothing) - len(reports)
     must = sum(not c.expected for c in cases)
     lines += [
         "",
         f"시키지 않은 일을 만듦(반드시 0): {made_up}개 / 잰 {len(nothing)}개 (전체 {must}개)",
+        f"목록에 없으면 버리는 보고: {len(reports)}개",
     ]
     if seconds := sorted(r.seconds for r in ok if r.seconds is not None):
         p95 = seconds[min(len(seconds) - 1, int(len(seconds) * 0.95))]

@@ -324,6 +324,57 @@ def test_confirm_and_cancel_need_something_pending() -> None:
 
 
 @pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("응 그리고 두부도 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("응, 두부도 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("네 그리고 두부도 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        ("Yes, and add eggs to my list", {"kind": "ADD_SHOPPING", "title": "eggs"}),
+        ("うん、あと卵も追加して", {"kind": "ADD_SHOPPING", "title": "卵"}),
+    ],
+)
+def test_yes_before_another_order_confirms(message: str, draft: dict[str, Any]) -> None:
+    """모델은 다른 일을 함께 시키면 앞의 "응"을 빠뜨린다."""
+    commands = commands_of(req(message, pending=PENDING), Model(draft))
+
+    assert [c.kind for c in commands] == ["CONFIRM", draft["kind"]]
+    assert [c.kind for c in commands_of(req(message), Model(draft))] == [draft["kind"]]
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("응, 근데 하지 마 두부나 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("응 근데 우유는 빼고 두부 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        # 물어본 것 가운데 하나만 고른 것일 수 있다
+        ("응 두부만 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        ("응? 두부 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("Yes but keep the milk, add eggs", {"kind": "ADD_SHOPPING", "title": "eggs"}),
+        ("어 그 두부 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("네 생각대로 두부 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("응 그래도 두부는 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+    ],
+)
+def test_yes_that_is_taken_back_or_limited_does_not_confirm(
+    message: str, draft: dict[str, Any]
+) -> None:
+    commands = commands_of(req(message, pending=PENDING), Model(draft))
+
+    assert [c.kind for c in commands] == [draft["kind"]]
+
+
+@pytest.mark.parametrize(
+    "message", ["음 그냥 두자", "그냥 둬", "음, 아니", "에이 그대로 놔둬", "Hmm, leave it"]
+)
+def test_leaving_it_is_a_cancel_without_the_model(message: str) -> None:
+    assert by_rule(req(message, pending=PENDING)) == [ActionCommand(kind="CANCEL")]
+
+
+def test_thinking_aloud_is_not_a_cancel() -> None:
+    assert by_rule(req("음...", pending=PENDING)) is None
+
+
+@pytest.mark.parametrize(
     "message", ["글쎄 지울까 말까", "지우지 말고 두부 넣어줘", "잠깐만 그거 뭐였지"]
 )
 def test_hesitation_never_confirms(message: str) -> None:
