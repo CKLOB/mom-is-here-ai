@@ -9,7 +9,7 @@ import pytest
 from app.briefings.schemas import BriefingRequest
 from app.briefings.service import BriefingDraft, build_briefing
 from app.chat.schemas import ChatDone, ChatRequest, ParentProfile
-from app.chat.service import AskTaskList, ProfileAskTaskList, Quotes, blocked, chat
+from app.chat.service import AskTaskList, ProfileAskTaskList, Quotes, blocked, chat, prompt
 from app.errors import ProblemError
 from app.fridge.schemas import FridgeDraft, IngredientDraft, RecipeDraft, RecipeRequest
 from app.fridge.service import find_food_safety_claims, recognize_ingredients, recommend_dishes
@@ -109,6 +109,35 @@ def test_chat_uses_parent_tone_and_does_not_ban_english_in_english() -> None:
     # 안전·정체성 규칙은 언어와 무관하다
     for system in (en, ja):
         assert "실제 부모인 척하지 않는다" in system and "119·109·112" in system
+
+
+SPEECH = {"id": "9", "text": "경상도 사투리를 쓴다", "quotes": ["밥은 묵었나"]}
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        {"parentProfile": PROFILE | {"expressionTraits": [SPEECH]}},
+        {"customPersona": {"relationLabel": "이모", "name": "순이", "traits": "부산 사투리"}},
+    ],
+    ids=["profile", "persona"],
+)
+@pytest.mark.parametrize(("language", "name"), [("en", "영어"), ("ja", "일본어")])
+def test_answer_language_comes_before_korean_speech(
+    voice: dict[str, Any], language: str, name: str
+) -> None:
+    """한국어 사투리를 따라 하라는 지시가 답변 언어를 이기지 않는다 (#165)."""
+    request = {"message": "q", "style": "gentle", **voice}
+    ko, other = (
+        prompt(ChatRequest.model_validate(request | {"language": lang}), None)[0]
+        for lang in ("ko", language)
+    )
+
+    first = "답변 언어가 먼저다"
+    assert first in other and f"모든 문장을 {name}로만 쓴다" in other
+    assert "표준어로 바꾸지 않는다" not in other
+    assert first not in ko
+    assert ("표준어로 바꾸지 않는다" in ko) == ("parentProfile" in voice)
 
 
 @pytest.mark.parametrize(

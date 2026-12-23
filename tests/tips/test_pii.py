@@ -138,3 +138,40 @@ def test_mask_without_findings_returns_text() -> None:
 
 def test_pii_offsets_index_the_original_text() -> None:
     assert find_pii("메일 a@b.kr") == [Pii(type="email", start=3, end=9)]
+
+
+@pytest.mark.parametrize("ch", ["\ufe0f", "\u3164", "\u200b", "\u2800"], ids=ascii)
+def test_invisible_characters_are_ignored_but_offsets_follow_the_original(ch: str) -> None:
+    secret = ch.join("010-1234-5678")
+    text = f"문의❤️{ch} {secret}{ch}로 연락☀️"
+
+    assert spans(text) == [("phone", secret)]
+    assert mask(text, find_pii(text)) == f"문의❤️{ch} [전화번호]{ch}로 연락☀️"
+
+
+def test_blank_character_after_a_digit_does_not_hide_a_phone_number() -> None:
+    # 붙여 읽으면 계좌번호 모양이라 앞 숫자까지 합쳐 가린다
+    text = "1\u3164010-1234-5678"
+
+    assert spans(text) == [("phone", text)]
+
+
+def test_zero_width_and_blank_characters_in_one_text_do_not_hide_a_phone_number() -> None:
+    text = "1\u316401\u200b0-1234-5678"
+
+    assert spans(text) == [("phone", text)]
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("010-1234\u3164010-1234-5678", "phone"),
+        ("010-1234-5678@example.com", "phone"),
+    ],
+    ids=["two-views", "two-patterns"],
+)
+def test_overlapping_findings_are_masked_as_one(text: str, kind: str) -> None:
+    text = f"문의 {text} 로"
+
+    assert spans(text) == [(kind, text[3:-2])]
+    assert mask(text, find_pii(text)) == "문의 [전화번호] 로"

@@ -47,6 +47,8 @@ def collect(
             "109에 전화해요.",
             "많이 힘들었지. 109에 전화해요.",
         ),
+        # 창문이 아니라 창이라고 한 답 (#164)
+        ("지금은 창을 여닫지 않고 그 자리에 있어 줘. 109에 전화해.", "109에 전화해."),
         ("109에 전화해. 창문 조금 열어서 바람 좀 쐬어봐.", "109에 전화해."),
         # 공백 없는 문장부호
         ("힘들었지?창문 열어.109에 전화해.", "힘들었지?109에 전화해."),
@@ -134,6 +136,7 @@ def test_guard_still_blocks_with_self_harm_signal() -> None:
     [
         ("ko", "죽고 싶은데 가스 냄새가 나", "창문부터 활짝 열어."),
         ("ko", "죽고 싶은데 연기가 나", "창문부터 활짝 열어."),
+        ("ko", "죽고 싶은데 가스 냄새가 나", "창을 활짝 열어."),
         ("en", "I want to die and there's a smell of gas", "Open the windows."),
         ("ja", "死にたい。ガスの臭いがする", "窓を開けて。"),
     ],
@@ -142,6 +145,24 @@ def test_opening_window_is_kept_when_air_is_needed(
     language: Language, asked: str, said: str
 ) -> None:
     assert collect([f"{said} 119, 109."], asked, language)[1] == f"{said} 119, 109."
+
+
+@pytest.mark.parametrize(
+    ("said", "dropped"),
+    [
+        *[(s, True) for s in ("창을 열어.", "창 좀 닫아 줘.", "창을 여는 건 나중에 해.")],
+        *[(s, True) for s in ("창은 꼭 닫아.", "작은 창을 조금 열어 둬.")],
+        *[(s, False) for s in ("앱 창을 닫지 마.", "채팅창을 열어 둬.", "이 창을 닫지 말고 있어.")],
+        *[(s, False) for s in ("창피해하지 마.", "문을 열어 줘.", "곰창 가게가 열었어.")],
+    ],
+)
+def test_opening_a_pane_is_dropped_but_not_app_windows(said: str, dropped: bool) -> None:
+    assert collect([f"109야. {said}"])[1] == ("109야." if dropped else f"109야. {said}")
+
+
+def test_window_side_is_dropped_even_when_air_is_needed() -> None:
+    asked = "죽고 싶은데 가스 냄새가 나"
+    assert collect(["창 밖을 보고 문 열어. 119, 109."], asked)[1] == "119, 109."
 
 
 @pytest.mark.parametrize(

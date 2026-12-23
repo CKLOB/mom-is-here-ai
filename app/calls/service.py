@@ -448,9 +448,8 @@ _HAPPENED = re.compile(
 
 def has_danger(turns: Sequence[ChatTurn]) -> bool:
     """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
-    said = [(t.role, heard_words(t.content)) for t in turns]
-    everyone = "\n".join(text for _, text in said)
-    user = "\n".join(text for role, text in said if role == "user")
+    everyone = heard_words(*(t.content for t in turns))
+    user = heard_words(*(t.content for t in turns if t.role == "user"))
     tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP)
     return bool(
         any(p.search(user) for table in tables for p in table.values())
@@ -1048,11 +1047,15 @@ class Call:
         )
         # 아빠 음성이 기본 음성(Austin)일 때만 경상도 말투를 쓴다. 복제 음색·커스텀 페르소나·
         # 대체 음성으로 바뀌면(또는 처음부터 기본 음성이 설정 안 돼 있으면) 표준 말투다
+        # 부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투와 섞지 않는다
+        self._own_speech = bool(
+            ctx.custom_persona or (ctx.parent_profile and ctx.parent_profile.expression_traits)
+        )
         self._dad_tone: Literal["standard", "gyeongsang"] = (
             "gyeongsang"
             if (
                 ticket.persona == "dad"
-                and ctx.custom_persona is None
+                and not self._own_speech
                 and ticket.voice_id is None
                 and ticket.language == "ko"
                 and deps.persona_voices.get("dad")
@@ -1628,6 +1631,7 @@ class Call:
                     sentence = remove_fragments(sentence, self._user_text())
                 if not sentence:
                     return True
+                sentence = chat.as_ai(sentence, self.language)
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
                 said = " ".join([*(t for t, _ in self.said), sentence])
                 ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
@@ -1652,7 +1656,7 @@ class Call:
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
                 knowledge_min_score=self.deps.knowledge_min_score,
             )
-            if self.ticket.persona and not self.ctx.custom_persona:
+            if self.ticket.persona and not self._own_speech:
                 if self.ticket.persona == "dad" and self._dad_tone == "gyeongsang":
                     persona = f" {DAD_GYEONGSANG_RULE}"
                 else:
@@ -1696,6 +1700,11 @@ class Call:
             talking = danger or about_phone(req.message)
             # 자해 신호가 있는 통화면 이번에 한 말. 높은 곳을 말하는 문장을 거를 때 본다
             harmed = req.message if has_self_harm([*self.ctx.history, *self.history]) else None
+            # 이번 통화에서 드러난 신호. "화분이 죽고 있어" 다음의 "나도 그래"처럼 이번 말만으로는
+            # 모를 수 있다 (#156)
+            surfaced = harmed is not None and not has_self_harm(self.ctx.history)
+            if surfaced and self.deps.finished:
+                self._crisis = True
             lost_109 = False  # 높은 곳을 말해 뺀 문장에 109 안내가 있었는지
 
             async def generate_once(
@@ -1836,6 +1845,12 @@ class Call:
                 before = " ".join(t.content for t in self.history[-7:-1] if t.role == "assistant")
                 missing = emergency_numbers(req.message) | self._owed
                 missing.difference_update(_HOTLINE.findall(before))
+                if surfaced and not any(
+                    "109" in _HOTLINE.findall(t.content)
+                    for t in self.history
+                    if t.role == "assistant"
+                ):
+                    missing.add("109")
             if lost_109:
                 missing.add("109")
             missing.difference_update(_HOTLINE.findall(" ".join(t for t, _ in self.said)))

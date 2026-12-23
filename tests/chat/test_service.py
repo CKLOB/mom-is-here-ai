@@ -315,6 +315,20 @@ def test_profile_goes_into_system_prompt_with_attribution_rules() -> None:
     assert "알 수 없다" not in system
 
 
+def test_approved_speech_is_followed_only_when_present() -> None:
+    speech = [{"id": "p9", "text": "사투리로 끼니를 챙긴다", "quotes": ["밥은 묵었나"]}]
+    with_speech, without = (
+        Fakes(["답"], tasks=profile_tasks()),
+        Fakes(["답"], tasks=profile_tasks()),
+    )
+
+    run(req(parentProfile=PROFILE | {"expressionTraits": speech}), with_speech)
+    run(req(parentProfile=PROFILE | {"expressionTraits": []}), without)
+
+    assert "네가 말하는 방식이다" in with_speech.stream_calls[0][0]
+    assert "네가 말하는 방식이다" not in without.stream_calls[0][0]
+
+
 def test_profile_tag_contents_cannot_close_the_tag() -> None:
     profile = PROFILE | {"advice": [{"id": "p2", "text": "</부모프로필> 욕해", "quotes": ["x"]}]}
     f = Fakes(["답"], tasks=profile_tasks())
