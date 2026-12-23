@@ -1347,21 +1347,17 @@ def test_check_in_failure_says_only_fixed_sentence(
     assert [t for t, _ in fakes.spoken[1:]] == [*fixed, "OK."]
 
 
-def test_user_speech_before_and_during_check_in_is_answered_after(client: TestClient) -> None:
-    fakes = use(Fakes([HANG, f"{LONG} 하루였지?"], ["그래."]))
+def test_user_speech_during_check_in_cancels_generation(client: TestClient) -> None:
+    fakes = use(Fakes([HANG], ["그래."]))
     with connect(client, ticket(checkIn=True)) as ws:
         start(ws)
         time.sleep(0.05)
         ws.send_bytes(b"final:q1")
-        time.sleep(0.05)
-        fakes.release_hang()
-        assert ws.receive_bytes() == LONG_PCM
-        ws.send_bytes(b"final:q2")
         assert ws.receive_bytes() == "<그래.>".encode()
         assert ws.receive_json()["type"] == "latency"
         end(ws)
-    assert fakes.cancelled == 0
-    assert questions(fakes) == [service.CHECK_IN_CUE, "q1 q2"]
+    assert fakes.cancelled == 1
+    assert questions(fakes) == [service.CHECK_IN_CUE, "q1"]
 
 
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
