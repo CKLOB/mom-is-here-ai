@@ -684,6 +684,10 @@ async def _drain(source: AsyncIterator[str]) -> AsyncGenerator[str]:
 
 
 class Call:
+    _silence_prompt_seconds = 150.0
+    _silence_end_seconds = 30.0
+    _tts_min_letters = 20
+
     def __init__(
         self,
         ws: WebSocket,
@@ -756,12 +760,16 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
+        self._speech_started: float | None = None
+        self._speech_playing_until = 0.0
+        self._emergency_interrupted = False
+        self._active_text = ""
+        self._active_audio_sent = False
         # 침묵 감지 기준 시각. 사용자가 말하거나 AI가 말을 마치면 뒤로 민다
         self._last_activity = time.perf_counter()
+        self._silence_prompts = 0
         # 자해·자살 위험 신호가 있었는지. 있으면 침묵으로 자동 종료하지 않는다. 저장하지 않는다
         self._crisis = False
-        # 다음 침묵 판단 한 번만 _SILENCE_GRACE_SECONDS로 늘릴지
-        self._silence_grace = False
 
     async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
         """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
@@ -837,29 +845,32 @@ class Call:
     def _idle_seconds(self) -> float:
         return time.perf_counter() - max(self._last_activity, self.playing_until)
 
+    def _urgent(self, text: str) -> bool:
+        if _CRISIS[self.language].search(text):
+            return True
+        return bool(
+            self.language == "ko" and re.search(r"살려\s*줘|도와\s*줘|불\s*났어|불이\s*났어", text)
+        )
+
     async def _silence_watch(self) -> None:
         """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다.
 
         위기 신호(self._crisis)가 있었으면 끊지 않고 안내만 하고 계속 듣는다.
         """
-        prompts = 0
         while True:
             await asyncio.sleep(0.5)
-            if self.muted or self._speaking():
+            if self.muted or self._speaking() or self._speech_started is not None:
                 continue
             idle = self._idle_seconds()
-            if prompts < _MAX_SILENCE_PROMPTS:
-                threshold = (
-                    _SILENCE_GRACE_SECONDS if self._silence_grace else _SILENCE_PROMPT_SECONDS
-                )
+            if self._silence_prompts < 1:
+                threshold = self._silence_prompt_seconds
                 if idle < threshold:
                     continue
-                self._silence_grace = False
-                prompts += 1
+                self._silence_prompts += 1
                 self._last_activity = time.perf_counter()
                 async for pcm in self._speak_safely(self._fixed(SILENCE_PROMPT, "silence_prompt")):
                     await self._play(pcm)
-            elif idle >= _SILENCE_END_SECONDS:
+            elif idle >= self._silence_end_seconds:
                 if self._crisis:
                     self._last_activity = time.perf_counter()
                     async for pcm in self._speak_safely(self._fixed(CRISIS_WAIT, "crisis_wait")):
@@ -959,6 +970,8 @@ class Call:
                     raise _Ended
                 if control.type == "interrupt":
                     await self._interrupt()
+                if control.type == "unmute" and self.muted:
+                    self._last_activity = time.perf_counter()
                 self.muted = {"mute": True, "unmute": False}.get(control.type, self.muted)
 
     async def _frames(self) -> AsyncIterator[bytes]:
@@ -966,40 +979,86 @@ class Call:
             yield await self.audio.get()
 
     async def _listen(self) -> None:
-        """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
-        자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
-        중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
-        (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
-        (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
-
-        AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
-        대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
-        불려 나가는 문제(#120)는 여기서 발화를 더 거르는 대신, 시스템 프롬프트 유출
-        자체를 막는 쪽(ANSWER_RULE·clean_or_none)으로 고쳤다.
-        """
+        """첫 부분 전사의 시각으로 발화 시작을 판단한다. 확정 전사는 늦게 올 수 있다."""
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
-            if not heard.final:
-                continue
             text = heard.text.strip()
+            if not heard.final:
+                if not text:
+                    continue
+                now = time.perf_counter()
+                self._last_activity = now
+                self._silence_prompts = 0
+                if self._speech_started is None:
+                    self._speech_started = now
+                    self._speech_playing_until = self.playing_until
+                if (
+                    (self._urgent(text) or listening_verdict(text, self.language) == "stop")
+                    and self._speaking()
+                    and not self._emergency_interrupted
+                ):
+                    previous = self._active_text if not self._active_audio_sent else ""
+                    await self._interrupt()
+                    if previous:
+                        if self.history and self.history[-1] == ChatTurn(
+                            role="user", content=previous[:2000]
+                        ):
+                            self.history.pop()
+                        self._pending_text = previous
+                    self._emergency_interrupted = True
+                continue
+            started = self._speech_started or time.perf_counter()
+            playing_until = (
+                self._speech_playing_until if self._speech_started else self.playing_until
+            )
+            emergency_interrupted = self._emergency_interrupted
+            self._speech_started = None
+            self._speech_playing_until = 0.0
+            self._emergency_interrupted = False
             if not text:
                 continue
-            if _CRISIS[self.language].search(text):
+            self._silence_prompts = 0
+            crisis = self._urgent(text)
+            if crisis:
                 self._crisis = True
+            verdict = listening_verdict(text, self.language)
+            if verdict == "stop" and not crisis:
+                if self._speaking() and not emergency_interrupted:
+                    await self._interrupt()
+                continue
+            if crisis and self._speaking() and not emergency_interrupted:
+                await self._interrupt()
+            if crisis and emergency_interrupted and self._pending_text:
+                text = f"{self._pending_text} {text}"
+                self._pending_text = None
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
-            if self._echo(text):
+            if not crisis and self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 continue
+            if not crisis and started <= playing_until and time.perf_counter() <= playing_until + 1:
+                continue
             if self._speaking():
-                verdict = listening_verdict(text, self.language)
                 if verdict == "drop":
                     continue
-                if verdict == "stop":
-                    await self._interrupt()
+                if not self._active_audio_sent:
+                    previous = self._active_text
+                    turn = self.turn
+                    assert turn is not None
+                    turn.cancel()
+                    await asyncio.wait([turn])
+                    if self.history and self.history[-1] == ChatTurn(
+                        role="user", content=previous[:2000]
+                    ):
+                        self.history.pop()
+                    text = f"{previous} {text}".strip() if previous else text
+                else:
+                    self._pending_text = (
+                        f"{self._pending_text} {text}" if self._pending_text else text
+                    )
                     continue
-                self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
-                continue
             self._last_activity = time.perf_counter()
+            self._active_text = text
+            self._active_audio_sent = False
             self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
@@ -1076,36 +1135,46 @@ class Call:
             if not check_in:
                 self.history.append(ChatTurn(role="user", content=req.message))
 
-            async def say(sentence: str) -> bool:
+            buffered: list[str] = []
+
+            async def flush(buffered: list[str] = buffered) -> None:
+                nonlocal heard_at
+                if not buffered:
+                    return
+                speech = " ".join(buffered)
+                async for pcm in self._speak_safely(speech):
+                    await self._play(pcm)
+                    self._active_audio_sent = True
+                    if heard_at:
+                        ms = round((time.perf_counter() - heard_at) * 1000)
+                        heard_at = 0.0
+                        logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
+                        await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
+                self.said.extend((sentence, self.playing_until) for sentence in buffered)
+                buffered.clear()
+
+            async def say(sentence: str, buffered: list[str] = buffered) -> bool:
                 """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
                 문장을 읽는다."""
-                nonlocal heard_at
                 sentence = chat.strip_markdown(sentence).strip()
                 if self.language == "ko":
                     sentence = remove_fragments(sentence, self._user_text())
                 if not sentence:
                     return True
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
-                said = " ".join([*(t for t, _ in self.said), sentence])
+                said = " ".join([*(t for t, _ in self.said), *buffered, sentence])
                 ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
                     self.language
                 ].search(said)
                 if not ok:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     sentence = self._fixed(FALLBACK, "fallback")
-                if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
+                if not self._echo_window() and not buffered:  # 앞서 한 말의 에코는 더 오지 않는다
                     self.spoken.clear()
                 self.spoken.append(sentence)
-                async for pcm in self._speak_safely(sentence):
-                    await self._play(pcm)
-                    if heard_at:
-                        ms = round((time.perf_counter() - heard_at) * 1000)
-                        heard_at = 0.0
-                        logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
-                        await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
-                self.said.append((sentence, self.playing_until))
-                if _WAIT_FOR_TASK[self.language].search(sentence):
-                    self._silence_grace = True
+                buffered.append(sentence)
+                if len(_letters(" ".join(buffered))) >= self._tts_min_letters:
+                    await flush()
                 return ok
 
             system, messages, *_ = await asyncio.to_thread(
@@ -1232,12 +1301,15 @@ class Call:
                 self.reply_failures = 0
             else:
                 self.reply_failures = 0
+            await flush()
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
                 await asyncio.sleep(left)
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
+            self._active_text = text
+            self._active_audio_sent = False
             heard_at = time.perf_counter()
             check_in = False
 

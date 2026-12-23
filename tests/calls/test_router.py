@@ -139,7 +139,8 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def client(settings: Settings) -> Iterator[TestClient]:
+def client(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setattr(service.Call, "_tts_min_letters", 1)
     app.dependency_overrides[get_settings] = lambda: settings
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -266,15 +267,17 @@ def test_consented_voice_intro_says_synthetic_voice(client: TestClient) -> None:
     assert fakes.spoken[0][1] == "abc123"
 
 
-def test_relays_final_transcript_to_llm_and_speaks_each_sentence(client: TestClient) -> None:
+def test_relays_final_transcript_to_llm_and_batches_tts(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service.Call, "_tts_min_letters", 20)
     fakes = use(Fakes(["수건은 ", "삶아요. 그다음 ", "말려요."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:수건 냄새 어떡해?".encode())
-        assert ws.receive_bytes() == "<수건은 삶아요.>".encode()
+        assert ws.receive_bytes() == "<수건은 삶아요. 그다음 말려요.>".encode()
         latency = ws.receive_json()
         assert latency["type"] == "latency" and latency["sttFinalToFirstAudioMs"] >= 0
-        assert ws.receive_bytes() == "<그다음 말려요.>".encode()
         end(ws)
 
     system, messages = fakes.prompts[0]
@@ -819,7 +822,7 @@ def test_guard_fallback_uses_ticket_language(client: TestClient) -> None:
 def test_question_heard_during_playback_tail_is_answered_after_playback(
     client: TestClient,
 ) -> None:
-    """오디오 전송은 끝났고 앱이 아직 재생 중일 때 온 질문도 사용자가 다시 말하지 않아도 답한다."""
+    """재생 중 시작해 종료 뒤 1초 넘게 이어진 질문은 답한다."""
     fakes = use(Fakes([f"{LONG} 문장이에요."], ["알겠어요."]))
     with connect(client, ticket()) as ws:
         start(ws)
@@ -828,6 +831,8 @@ def test_question_heard_during_playback_tail_is_answered_after_playback(
         played_from = time.perf_counter()
         ws.receive_json()  # latency
         time.sleep(0.05)
+        ws.send_bytes(b"partial:q2")
+        time.sleep(3.1)
         ws.send_bytes(b"final:q2")
         assert ws.receive_bytes() == "<알겠어요.>".encode()
         assert time.perf_counter() - played_from > 1.5  # 재생(2초)이 끝난 뒤에 답한다
@@ -840,6 +845,19 @@ def test_question_heard_during_playback_tail_is_answered_after_playback(
         {"role": "assistant", "content": f"{LONG} 문장이에요."},
         {"role": "user", "content": "q2"},
     ]
+
+
+def test_question_started_during_playback_is_dropped(client: TestClient) -> None:
+    fakes = use(Fakes([f"{LONG} 문장이에요."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes(b"final:q1")
+        assert ws.receive_bytes() == LONG_PCM
+        ws.receive_json()
+        ws.send_bytes(b"partial:q2")
+        ws.send_bytes(b"final:q2")
+        end(ws)
+    assert questions(fakes) == ["q1"]
 
 
 def test_interrupt_during_playback_tail_drops_question_and_unplayed_sentence(
@@ -1136,7 +1154,7 @@ def test_stop_word_while_ai_speaks_interrupts_immediately(client: TestClient) ->
 
 
 def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> None:
-    """ "살려줘"처럼 짧아도 맞장구·끊기 말·에코가 아니면 큐에 쌓아 이어서 답한다."""
+    """ "살려줘"는 즉시 재생을 멈추고 답한다."""
     fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["괜찮아?"]))
     with connect(client, ticket()) as ws:
         start(ws)
@@ -1144,23 +1162,21 @@ def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> 
         ws.receive_bytes()
         ws.receive_json()  # latency
         ws.send_bytes("final:살려줘".encode())
-        time.sleep(0.05)
-        fakes.release_hang()
+        assert ws.receive_json() == {"type": "interrupt"}
         assert ws.receive_bytes() == "<괜찮아?>".encode()
         end(ws)
     assert questions(fakes) == ["q1", "살려줘"]
 
 
-def test_silence_prompts_twice_then_ends_call(
+def test_silence_prompts_once_then_ends_call(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
-    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
-    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    """오래 조용하면 한 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    monkeypatch.setattr(service.Call, "_silence_prompt_seconds", 0.05)
+    monkeypatch.setattr(service.Call, "_silence_end_seconds", 0.1)
     use(Fakes())
     with connect(client, ticket()) as ws:
         start(ws)
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_END['ko']}>".encode()
         summary = json.loads(ws.receive()["text"])
@@ -1172,15 +1188,14 @@ def test_silence_does_not_end_call_after_crisis_signal(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
-    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
-    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
+    monkeypatch.setattr(service.Call, "_silence_prompt_seconds", 0.05)
+    monkeypatch.setattr(service.Call, "_silence_end_seconds", 0.1)
     fakes = use(Fakes(["괜찮아?"]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:나 자살하고 싶어".encode())
         assert ws.receive_bytes() == "<괜찮아?>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
         ws.send_json({"type": "end"})
