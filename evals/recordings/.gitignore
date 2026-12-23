@@ -1,0 +1,4 @@
+# 사람 목소리는 커밋하지 않는다
+*
+!.gitignore
+!labels.csv
