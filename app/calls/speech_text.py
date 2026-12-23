@@ -44,8 +44,8 @@ _COUNTER = re.compile(rf"({_SINO_COUNTER}|{_NATIVE_COUNTER})")
 _NUMBER_WITH_COUNTER = re.compile(
     r"(?<![\d.,~∼\-–—/:])(\d+(?:[\s.,~∼\-–—/:]+\d+)*)"
     rf"\s*({_SINO_COUNTER}|{_NATIVE_COUNTER}|분)"
-    # 로마자 단위 뒤에 글자·숫자·"/"가 이어지면 모르는 단위다(mAh, mg/kg, m²)
-    r"(?!(?<=[a-z])(?:[A-Za-z\d²³]|\s*/))"
+    # 로마자 단위 뒤에 글자·숫자·"/"가 이어지면 모르는 단위다(mAh, mg/kg, m², 3LED)
+    r"(?!(?<=[A-Za-z])(?:[A-Za-z\d²³]|\s*/))"
 )
 # 그대로 읽을 수 있는 수. 돈 액수 등은 천 단위 쉼표로 쓸 수 있다(5,000원). 010 같은 번호는 뺀다
 _PLAIN_NUMBER = re.compile(r"0?\d|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+")

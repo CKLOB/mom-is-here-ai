@@ -141,6 +141,8 @@ def test_number_that_cannot_be_read_whole_is_left_as_is(text: str) -> None:
     [
         "5mL/kg",
         "500mAh",
+        "3LED 조명",
+        "2Lb",
         "120mmHg",
         "3min",
         "5mg/kg",
