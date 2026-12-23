@@ -7,7 +7,7 @@ from app.auth import require_service_token
 from app.config import SettingsDep
 from app.db import ConnDep
 from app.knowledge import answers, service
-from app.knowledge.embedding import EmbedderDep
+from app.knowledge.embedding import EmbedderDep, NextEmbedderDep
 from app.knowledge.schemas import (
     AnswerStructureRequest,
     FamilyItem,
@@ -42,9 +42,15 @@ def upsert_family_item(
     item: FamilyItem,
     conn: ConnDep,
     embed: EmbedderDep,
+    next_embed: NextEmbedderDep,
     settings: SettingsDep,
 ) -> None:
-    service.upsert_family_item(conn, family_id, item_id, item, embed, settings.embedding_model)
+    model = settings.embedding_model
+    service.upsert_family_item(conn, family_id, item_id, item, embed, model)
+    if next_embed:
+        service.add_next_vector(
+            conn, family_id, item_id, next_embed, model, settings.embedding_next_model
+        )
 
 
 @router.delete(

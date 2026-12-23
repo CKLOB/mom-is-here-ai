@@ -117,6 +117,7 @@ class CallDeps:
     # 기본 음성이 실패했을 때 이어갈 음성 ID. 없는 persona는 대체 없이 그대로 오류를 올린다
     persona_voice_fallbacks: Mapping[str, str | None] = field(default_factory=dict)
     knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
+    family_min_score: float = chat.FAMILY_MIN_SCORE
     # 말이 끝났는지 판단한다 (#129). None이면 확정 전사가 올 때마다 바로 답한다
     finished: Finished | None = None
     # AI가 말하는 중에 온 새 말에 멈추고 답한다 (#130). 끄면 모아 뒀다가 말이 끝난 뒤 답한다.
@@ -1788,6 +1789,7 @@ class Call:
                 req,
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
                 knowledge_min_score=self.deps.knowledge_min_score,
+                family_min_score=self.deps.family_min_score,
             )
             if self.ticket.persona and not self._own_speech:
                 persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"

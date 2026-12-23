@@ -59,3 +59,17 @@
 - 계정 id, `familyId`, 요청 id. OpenGateway의 사용자·세션 구분 헤더도 보내지 않는다.
 - 지식 검색 질의와 색인할 지식. 임베딩은 지금 제공자를 그대로 쓴다.
 - 설정을 켜지 않은 기능의 입력. 다만 `REPLY_MODEL`만 켜면 그 모델이 만든 답변은 할 일 추출과 통화 요약의 입력으로 지금 제공자에 간다.
+
+## 임베딩을 OpenGateway로 옮길 때 (#168)
+
+`EMBEDDING_NEXT_MODEL`과 `EMBEDDING_PROVIDER=opengateway`는 위 설정과 따로 켠다. 기본은 꺼짐이고, 꺼져 있으면 임베딩하려고 OpenGateway로 보내는 것은 없다. 켜면 위에서 보내지 않는다고 한 지식 검색 질의와 색인할 지식도 나간다.
+
+| 켜는 설정 | 보내는 내용 |
+|---|---|
+| `EMBEDDING_NEXT_MODEL` (제공자 `opengateway`) | 저장하는 가족 지식의 원문: 제목, 내용, 재료 이름, 조리 단계. 채우기 스크립트를 돌리면 이미 저장된 모든 가족의 원문 |
+| `EMBEDDING_PROVIDER=opengateway` | 위 내용과 검색어. 검색어는 사용자가 한 말 그대로다: 채팅 메시지와 통화 전사(각각 앞 500자), 가이드 질문(앞 500자), 지식 검색 API의 질의 |
+
+- 받는 곳은 OpenGateway(Sionic AI Inc.)뿐이다. `sionic-ai/comsat-embed-ko-8b-preview`는 Sionic AI가 한국에서 직접 운영하며 다른 회사로 넘기지 않는다고 밝힌다. 본문을 저장하지 않고 학습에 쓰지 않는다는 방침은 위와 같다. 출처: [OpenGateway 개인정보처리방침](https://opengateway.ai/legal/privacy-policy) 2.4, 4.1 (2026-12-23 확인).
+- 이름, 주소, 건강 상태 같은 내용은 거르지 않는다. `familyId`, 항목 id, 재료 분량은 보내지 않는다.
+- 두 모델을 함께 쓰는 동안 가족 지식 원문은 AI Hub와 OpenGateway가 모두 받는다. 전환한 뒤에도 되돌리기용 옛 벡터를 만드는 동안은 같다.
+- 삭제와 동의 철회는 AI DB에서 모든 모델의 벡터를 함께 지운다.
