@@ -1419,6 +1419,9 @@ class Call:
             if not heard.final:
                 if text:
                     self._voice_to = time.perf_counter()
+                    # 비어 있지 않은 부분 전사는 사용자가 말하고 있다는 뜻이다. 침묵 시간을
+                    # 초기화해서 말하는 중에 침묵 안내나 종료로 끼어들지 않게 한다
+                    self._last_activity = self._voice_to
                     if self._voice_over is None:
                         self._voice_over = self._answering_aloud()
                     await self._hear_partial(text)

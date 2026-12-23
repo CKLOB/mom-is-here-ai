@@ -1161,6 +1161,30 @@ def test_silence_prompts_once_then_ends_call(
         assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
 
 
+def test_nonempty_partial_transcript_resets_silence_timer(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """비어 있지 않은 부분 전사가 이어지는 동안은 사용자가 말하는 중이니 침묵 안내로 끼어들지
+    않는다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.15)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.15)
+    use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        started = time.perf_counter()
+        for _ in range(4):
+            time.sleep(0.08)
+            ws.send_bytes(b"partial:wait")
+        last_partial = time.perf_counter()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        # 부분 전사가 없었다면 _SILENCE_PROMPT_SECONDS(0.15초)만에 울렸을 것이다 - 말하는 중
+        # 계속 미뤄져 시작부터는 0.32초(0.08*4)가 지난 뒤에야 울렸는지 본다
+        assert time.perf_counter() - started > 0.32
+        # 그래도 마지막 부분 전사 기준으로는 정상 지연 안에 들어온다
+        assert time.perf_counter() - last_partial < 0.3
+        end(ws)
+
+
 def test_silence_does_not_end_call_after_crisis_signal(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
