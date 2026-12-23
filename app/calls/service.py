@@ -1,7 +1,7 @@
 """AI-06 실시간 통화 (ADR 0003 §1·§2).
 
 앱 오디오 → 실시간 STT → (확정 전사) /v1/chat과 같은 프롬프트 + 통화 지시 → Claude 스트림 →
-문장 분할 → 문장마다 가드 → 스트리밍 TTS → 앱 오디오.
+문장 분할 → 문장마다 가드 → 묶어서 TTS → 앱 오디오.
 
 통화 상태(대화 기록)는 이 연결의 메모리에만 둔다. 오디오와 전사문은 저장하지 않고 로그에도
 남기지 않는다 (ADR 0002 §3, 08 §04 녹음 기본 비활성).
@@ -224,11 +224,15 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
-# 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
+# 위급한 말: 자해·자살 위험 신호, 구조 요청, 화재 등. 맞으면 AI가 말하는 중이어도 바로
+# 끊고 그 말에 답한다. 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
 _CRISIS: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
-    "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
-    "ja": re.compile(r"死にたい|自殺|自傷"),
+    "ko": re.compile(r"죽고\s*싶|자살|자해|목숨|살려줘|도와줘|불\s*났"),
+    "en": re.compile(
+        r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm|"
+        r"\bhelp\s+me\b|\bsave\s+me\b|there'?s\s+a\s+fire"
+    ),
+    "ja": re.compile(r"死にたい|自殺|自傷|助けて|火事"),
 }
 # 오래 조용할 때 안내. "최대 두 번"까지만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
 SILENCE_PROMPT: dict[Language, str] = {
@@ -335,12 +339,13 @@ _ECHO_LETTERS_PER_ERROR = 10
 # 더 긴 전사는 그대로 들어 있을 때만 에코로 본다
 _ECHO_MAX_LETTERS = 300
 _ECHO_MAX_SPOKEN = 1000
-# 오래 조용할 때. "최대 두 번" 안내 후에도 조용하면 끝낸다
-_SILENCE_PROMPT_SECONDS = 8.0
-_SILENCE_END_SECONDS = 20.0
-_MAX_SILENCE_PROMPTS = 2
-# 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등)
-_SILENCE_GRACE_SECONDS = 60.0
+# 오래 조용할 때. 한 번만 묻고, 그래도 조용하면 끝낸다
+_SILENCE_PROMPT_SECONDS = 150.0  # 2분 30초
+_SILENCE_END_SECONDS = 30.0  # 안내 후 30초 더 조용하면 끝낸다
+_MAX_SILENCE_PROMPTS = 1
+# 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등).
+# 기본 침묵 허용(_SILENCE_PROMPT_SECONDS)보다 넉넉해야 실제로 "늘어난" 시간이 된다
+_SILENCE_GRACE_SECONDS = 210.0
 _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:하고|되면|끝나면|마치면)\s*(?:말해|알려|불러)"),
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
@@ -353,6 +358,12 @@ _AUDIO_QUEUE = 500
 # 앱 오디오 프레임 상한. 0.5초 분량이다. 넘으면 버린다 (큐 500개 × 상한 = 메모리 상한 약 8MB)
 _BYTES_PER_SECOND = CALL_SAMPLE_RATE * 2
 MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
+
+# AI 음성이 재생되는 중에 시작된 말이라도 재생이 끝난 뒤 이만큼 더 이어지면 질문으로 받는다
+_OVERLAP_CONTINUE_SECONDS = 1.0
+# 문장 가드는 문장마다 거치지만 TTS는 묶어서 호출한다. 공백과 부호를 뺀 글자가 이보다
+# 적으면 다음 문장과 합쳐서 합성한다
+_TTS_BATCH_MIN_LETTERS = 20
 
 # 문장 끝: 마침표류 바로 뒤 공백, 또는 줄바꿈. 공백이 없으면(3.5, 스트림 끝) 아직 자르지 않는다.
 # 닫는 따옴표 뒤는 자르지 않는다: '"…" 하셨어요'처럼 인용과 부모 호칭이 한 문장에 남아야 한다
@@ -478,6 +489,14 @@ def split_sentences(text: str, language: Language = "ko") -> tuple[list[str], st
 
 def _letters(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+_NON_SPEAKABLE = re.compile(r"\W")
+
+
+def _speakable_length(text: str) -> int:
+    """공백과 부호를 뺀 글자 수. 문장을 묶어 TTS로 보낼지 기준(_TTS_BATCH_MIN_LETTERS)이다."""
+    return len(_NON_SPEAKABLE.sub("", text))
 
 
 def is_echo(heard: str, spoken: str, language: Language) -> bool:
@@ -720,6 +739,12 @@ class Call:
         self._crisis = False
         # 다음 침묵 판단 한 번만 _SILENCE_GRACE_SECONDS로 늘릴지
         self._silence_grace = False
+        # 이번 턴에서 아직 TTS 오디오를 하나도 보내지 않았는지. True면 "생각 중"으로 보고,
+        # 그때 들어온 말은 버리지 않고 앞 말과 합쳐 한 번만 다시 묻는다
+        self._audio_started = False
+        # 지금 생각 중인 턴이 history에 넣은 사용자 말. 생각 중에 새 말이 와서 합쳐 다시
+        # 물을 때 이 항목을 빼서 history에 중복으로 남지 않게 한다
+        self._thinking_entry: ChatTurn | None = None
 
     async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
         """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
@@ -889,6 +914,20 @@ class Call:
         self._pending_text = None
         await _send(self.ws, Interrupt())
 
+    async def _cancel_thinking(self) -> None:
+        """AI가 아직 소리를 하나도 안 낸 채 생각 중인 턴을 취소한다. 그 턴이 history에 넣은
+        사용자 말은 빼서, 뒤에 합친 말로 다시 물을 때 중복으로 남지 않게 한다."""
+        assert self.turn is not None
+        self.turn.cancel()
+        await asyncio.wait([self.turn])
+        if (
+            self._thinking_entry is not None
+            and self.history
+            and self.history[-1] is self._thinking_entry
+        ):
+            self.history.pop()
+        self._thinking_entry = None
+
     def _record_said(self) -> None:
         if self.said:
             content = " ".join(text for text, _ in self.said)[:4000]
@@ -917,6 +956,9 @@ class Call:
                     raise _Ended
                 if control.type == "interrupt":
                     await self._interrupt()
+                if control.type == "unmute" and self.muted:
+                    # 음소거 중에는 침묵 시간을 재지 않는다 - 풀리는 시점부터 다시 센다
+                    self._last_activity = time.perf_counter()
                 self.muted = {"mute": True, "unmute": False}.get(control.type, self.muted)
 
     async def _frames(self) -> AsyncIterator[bytes]:
@@ -925,30 +967,69 @@ class Call:
 
     async def _listen(self) -> None:
         """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
-        자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
-        중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
-        (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
-        (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
+        자동으로 끼어들지 않는다. 부분 전사는 내용은 보지 않고 말의 시작 시각과 침묵 해제에만
+        쓴다 - 확정 전사는 늦게 오므로 그 도착 시각이 아니라, 직전 확정 이후 처음 온 비어 있지
+        않은 부분 전사의 시각을 말의 시작으로 본다.
+
+        확정 전사가 왔을 때:
+        - 멈춰 달라는 말("잠깐만" 등)과 위급한 말(자해·구조 요청 등, _CRISIS)은 AI가 말하는
+          중이어도 바로 끊는다. 위급한 말은 끊은 뒤 그 말에 바로 답한다.
+        - AI가 말하는 중이 아니면 바로 답한다.
+        - AI가 말하는 중이고 아직 TTS 오디오를 하나도 안 냈으면("생각 중"), 하던 생각을
+          취소하고 앞 말과 합쳐 한 번만 다시 묻는다.
+        - AI 음성이 실제로 재생되는 중에 시작된 말은 버린다. 다만 재생이 끝난 뒤로도
+          _OVERLAP_CONTINUE_SECONDS 넘게 이어졌으면 질문으로 받는다.
+        - 그 밖(재생이 이미 끝난 뒤 시작한 말)은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서
+          답한다(_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
         """
         assert self.group is not None
+        utterance_start: float | None = None
         async for heard in self.deps.transcribe(self._frames(), self.language):
             if not heard.final:
+                if heard.text.strip():
+                    now = time.perf_counter()
+                    if utterance_start is None:
+                        utterance_start = now
+                    self._last_activity = now
                 continue
             text = heard.text.strip()
+            start = utterance_start if utterance_start is not None else time.perf_counter()
+            utterance_start = None
             if not text:
                 continue
-            if _CRISIS[self.language].search(text):
+            urgent = bool(_CRISIS[self.language].search(text))
+            if urgent:
                 self._crisis = True
-            # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
-            if self._echo(text):
+            # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다. 위급한 말은
+            # 에코로 잘못 걸러 놓치면 안 되니 이 검사를 건너뛴다
+            if not urgent and self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 continue
             if self._speaking():
+                if urgent:
+                    await self._interrupt()
+                    self._last_activity = time.perf_counter()
+                    self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
+                    continue
                 verdict = listening_verdict(text, self.language)
                 if verdict == "drop":
                     continue
                 if verdict == "stop":
                     await self._interrupt()
+                    continue
+                if not self._audio_started:
+                    merged = (
+                        f"{self._thinking_entry.content} {text}" if self._thinking_entry else text
+                    )
+                    await self._cancel_thinking()
+                    self._last_activity = time.perf_counter()
+                    self.turn = self.group.create_task(self._turn(merged, time.perf_counter()))
+                    continue
+                now = time.perf_counter()
+                if (
+                    start < self.playing_until
+                    and now - self.playing_until <= _OVERLAP_CONTINUE_SECONDS
+                ):
                     continue
                 self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
                 continue
@@ -1026,40 +1107,68 @@ class Call:
                 family_id=self.ctx.family_id,
                 language=self.language,
             )
+            self._audio_started = False
+            self._thinking_entry = None
             if not check_in:
-                self.history.append(ChatTurn(role="user", content=req.message))
+                entry = ChatTurn(role="user", content=req.message)
+                self.history.append(entry)
+                self._thinking_entry = entry
 
-            async def say(sentence: str) -> bool:
-                """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
-                문장을 읽는다."""
-                nonlocal heard_at
-                sentence = chat.strip_markdown(sentence).strip()
-                if self.language == "ko":
-                    sentence = remove_fragments(sentence, self._user_text())
-                if not sentence:
-                    return True
-                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
-                said = " ".join([*(t for t, _ in self.said), sentence])
-                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
-                    self.language
-                ].search(said)
-                if not ok:
-                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                    sentence = self._fixed(FALLBACK, "fallback")
+            batch = ""
+
+            async def flush(*, force: bool) -> None:
+                """배치된 문장을 합쳐 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
+                공백·부호를 뺀 글자가 _TTS_BATCH_MIN_LETTERS보다 적으면(force가 아니면) 다음
+                문장과 더 묶는다."""
+                nonlocal heard_at, batch
+                if not batch or (not force and _speakable_length(batch) < _TTS_BATCH_MIN_LETTERS):
+                    return
+                sentence, batch = batch, ""
                 if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
                     self.spoken.clear()
                 self.spoken.append(sentence)
                 async for pcm in self._speak_safely(sentence):
                     await self._play(pcm)
+                    self._audio_started = True
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
                 self.said.append((sentence, self.playing_until))
+
+            async def say(sentence: str) -> bool:
+                """마크다운과 영어·코드 조각 제거 뒤 가드를 거친다. 통과하면 다음 문장과
+                묶일 수 있게 배치에 더한다(_TTS_BATCH_MIN_LETTERS 이상 모이면 flush가
+                합성한다). 걸리면 쌓여 있던 문장은 그대로 보내고, 대체 문장은 뒷 문장과
+                묶이지 않게 따로 바로 합성한다."""
+                nonlocal batch
+                sentence = chat.strip_markdown(sentence).strip()
+                if self.language == "ko":
+                    sentence = remove_fragments(sentence, self._user_text())
+                if not sentence:
+                    return True
+                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장·아직 안 보낸
+                # 배치와 이어서 검사한다
+                parts = [t for t, _ in self.said]
+                if batch:
+                    parts.append(batch)
+                parts.append(sentence)
+                said = " ".join(parts)
+                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
+                    self.language
+                ].search(said)
+                if not ok:
+                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                    await flush(force=True)
+                    batch = self._fixed(FALLBACK, "fallback")
+                    await flush(force=True)
+                    return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
                     self._silence_grace = True
-                return ok
+                batch = f"{batch} {sentence}" if batch else sentence
+                await flush(force=False)
+                return True
 
             system, messages, *_ = await asyncio.to_thread(
                 chat.prompt,
@@ -1108,6 +1217,8 @@ class Call:
                 self.reply_failures = 0
                 if not blocked and rest.strip():
                     await say(rest.strip())
+            # 답변이 끝났으니 20자가 안 돼도 남은 배치를 합성한다
+            await flush(force=True)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:

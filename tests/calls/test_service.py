@@ -204,6 +204,28 @@ def test_listening_verdict(language: Language, text: str, expected: str) -> None
     assert listening_verdict(text, language) == expected
 
 
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("ko", "살려줘"),
+        ("ko", "도와줘"),
+        ("ko", "불났어"),
+        ("ko", "나 자살하고 싶어"),
+        ("en", "help me"),
+        ("en", "save me"),
+        ("en", "there's a fire"),
+        ("en", "I want to die"),
+        ("ja", "助けて"),
+        ("ja", "火事だ"),
+        ("ja", "死にたい"),
+    ],
+)
+def test_crisis_pattern_catches_emergency_and_self_harm_words(
+    language: Language, text: str
+) -> None:
+    assert service._CRISIS[language].search(text)
+
+
 def test_call_scope_rule_overrides_custom_persona_and_covers_each_topic() -> None:
     rule = service.CALL_SCOPE_RULE
     assert "<페르소나> 설정이 있어도 이 범위 규칙이 우선한다" in rule
@@ -374,11 +396,29 @@ def test_check_in_keeps_word_the_user_wrote_in_chat() -> None:
 
 
 def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
+    """두 문장을 합쳐도 20자가 안 되면 하나로 묶어서 합성한다."""
     call, read = make_call(["속fully 답답했", "겠네. 저녁=time쯤 USB로 충전해."])
     asyncio.run(call._turn("힘들어", 0.0))
-    assert read == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
+    assert read == ["속 답답했겠네. 저녁쯤 USB로 충전해."]
     assert list(call.spoken) == read
     assert [text for text, _ in call.said] == read
+
+
+def test_long_sentence_flushes_alone_then_short_one_batches_separately() -> None:
+    """20자 넘는 문장은 그 자리에서 바로 합성하고, 그 뒤에 오는 짧은 문장은 따로 묶인다."""
+    call, read = make_call(
+        ["이건 스무 글자가 훌쩍 넘도록 길게 늘려 쓴 문장이야. ", "그리고 또 하나야."]
+    )
+    asyncio.run(call._turn("질문", 0.0))
+    assert read == [
+        "이건 스무 글자가 훌쩍 넘도록 길게 늘려 쓴 문장이야.",
+        "그리고 또 하나야.",
+    ]
+
+
+def test_speakable_length_ignores_whitespace_and_punctuation() -> None:
+    assert service._speakable_length("아 뭐, 그래?!") == 4
+    assert service._speakable_length("") == 0
 
 
 def test_guard_checks_sentence_after_fragment_is_removed() -> None:
