@@ -1035,7 +1035,7 @@ class Call:
         # 이번 통화의 기록만 담는다. 지난 채팅(ctx.history)은 시스템 프롬프트의 참고 블록으로만 쓴다
         self.history: list[ChatTurn] = []
         self.past_chat = _past_chat(ctx.history)
-        # 제목에 든 영어(PT, KTX)를 섞인 말로 보고 지우지 않게 _user_text에 넣는다
+        # 제목에 든 영어(PT, KTX)를 섞인 말로 보고 안부를 다시 만들지 않게 한다
         life = ctx.life_context
         self.life_text = life_tag(life, _now().date()) if life else ""
         self._closed = False
@@ -1617,10 +1617,9 @@ class Call:
             )
 
     def _user_text(self) -> str:
-        """지난 채팅과 이번 통화에서 사용자가 한 말과 앱에 적어 둔 것. 여기 나온 영어는 섞인 말로
-        보지 않는다."""
+        """지난 채팅과 이번 통화에서 사용자가 한 말. 여기 나온 외국어는 섞인 말로 보지 않는다."""
         turns = [*self.ctx.history, *self.history]
-        return " ".join([*(t.content for t in turns if t.role == "user"), self.life_text])
+        return " ".join(t.content for t in turns if t.role == "user")
 
     async def _check_in(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         """안부 문장. 말하다 마는 일이 없게 다 받은 뒤 내보낸다. 생성이 실패하거나 늦거나 가드에
@@ -1628,12 +1627,13 @@ class Call:
         시간 상한 안에서 한 번만 다시 만든다. 사용자가 물은 말이 아니므로 연속 실패로 세지 않는다.
         """
         text = ""
+        known = f"{self._user_text()} {self.life_text}"
         try:
             async with asyncio.timeout(CHECK_IN_TIMEOUT_SECONDS):
                 for _ in range(2):
                     text = "".join([c async for c in self.deps.reply(system, messages)])
                     text = chat.strip_markdown(text).strip()
-                    if self.language != "ko" or not has_english_or_code(text, self._user_text()):
+                    if self.language != "ko" or not has_english_or_code(text, known):
                         break
                     logger.warning("안부에 영어나 코드 기호가 섞였다 sid=%s", self.ticket.sid)
                     text = ""
@@ -1676,12 +1676,9 @@ class Call:
             was_cut, self._was_cut = self._was_cut, False
 
             async def say(sentence: str) -> bool:
-                """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
-                문장을 읽는다."""
+                """마크다운 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
                 nonlocal heard_at
                 sentence = chat.strip_markdown(sentence).strip()
-                if self.language == "ko":
-                    sentence = remove_fragments(sentence, self._user_text())
                 if not sentence:
                     return True
                 sentence = chat.as_ai(sentence, self.language)
@@ -1792,11 +1789,15 @@ class Call:
                 guard_blocked = False
 
                 def vetted(candidate: str) -> str | None:
-                    """119·112·109를 숫자로 고친 문장. 틀린 전화번호가 있거나, 자해 신호가 있는데
-                    높은 곳을 말하면 None."""
+                    """외국어·코드 조각을 지우고 119·112·109를 숫자로 고친 문장. 남는 말이 없거나,
+                    틀린 전화번호가 있거나, 자해 신호가 있는데 높은 곳을 말하면 None."""
                     nonlocal lost_109
                     # say()가 지울 마크다운에 가려진 번호("1**2**9")도 본다
                     candidate = chat.strip_markdown(candidate).strip()
+                    if self.language == "ko":
+                        candidate = remove_fragments(candidate, self._user_text(), system).strip()
+                    if not candidate:
+                        return None
                     about = talking or about_phone(" ".join(t for t, _ in self.said))
                     kept = vet_numbers(candidate, talking=about, known=known)
                     if kept is None:
