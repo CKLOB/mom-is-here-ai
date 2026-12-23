@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, closing, contextmanager
 from contextvars import copy_context
@@ -66,10 +66,66 @@ def _upstream_errors() -> Iterator[None]:
         ) from e
 
 
+def _has_current_model(settings: Settings) -> bool:
+    """지금 모델의 키가 있는지. 없으면(AI Hub를 끊은 뒤) OpenGateway가 실패해도 넘어갈 곳이 없다."""
+    if settings.llm_provider == "ai_hub":
+        return bool(settings.ai_hub_api_key)
+    return bool(_client(_key(settings)).api_key)
+
+
+def _ask_gateway[T](
+    settings: Settings,
+    task: str,
+    gateway_model: str,
+    model: str,
+    timeout: float,
+    ask: Callable[[float], T],
+) -> T | None:
+    """OpenGateway의 답. 쓸 수 없으면 None이나 빈 값이다. 지금 모델의 키가 없으면 오류를 올린다.
+
+    넘어갈 곳이 있으면 timeout의 절반만 기다린다. server가 끊기 전에 지금 모델도 답해야 한다.
+    """
+    has_current = _has_current_model(settings)
+    try:
+        answer = ask(timeout / 2 if has_current else timeout)
+    except Exception as e:  # stream()과 같다. 무엇이 실패하든 지금 모델이 답한다
+        if not has_current:
+            raise
+        _log_fallback(task, gateway_model, model, e)
+        return None
+    if answer:
+        _log_answered(task, gateway_model)
+    elif has_current:
+        _log_fallback(task, gateway_model, model, None)
+    return answer
+
+
 def complete(
     settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int = 1024
 ) -> str:
-    """한 번의 요청으로 텍스트 응답을 받는다. 텍스트 블록이 없으면 빈 문자열이다."""
+    """한 번의 요청으로 텍스트 응답을 받는다. 텍스트 블록이 없으면 빈 문자열이다.
+
+    TASK_MODEL이 있으면 그 모델이 답하고, 실패하거나 비면 model로 한 번 넘어간다.
+    """
+    if settings.task_model:
+        answer = _ask_gateway(
+            settings,
+            "task text",
+            settings.task_model,
+            model,
+            _TIMEOUT_SECONDS,
+            lambda seconds: ai_hub.complete(
+                settings,
+                model=settings.task_model,
+                system=system,
+                prompt=prompt,
+                max_tokens=max_tokens,
+                timeout=seconds,
+                gateway=True,
+            ),
+        )
+        if answer or not _has_current_model(settings):
+            return answer or ""
     if settings.llm_provider == "ai_hub":
         return ai_hub.complete(
             settings, model=model, system=system, prompt=prompt, max_tokens=max_tokens
@@ -95,11 +151,37 @@ def complete_json[T: pydantic.BaseModel](
     max_tokens: int = 2048,
     timeout: float = _TIMEOUT_SECONDS,
     image: Image | None = None,
+    gateway_model: str | None = None,
 ) -> T | None:
     """구조화 출력(output_config.format)으로 output 스키마에 맞는 응답을 받는다.
 
     거절이나 max_tokens 잘림으로 스키마 응답이 없으면 None이다. image가 있으면 프롬프트 앞에 붙인다.
+    gateway_model이 있으면 OpenGateway의 그 모델이 답하고, 실패하거나 None이면 model로 한 번
+    넘어간다. 주지 않으면 TASK_MODEL이고, 사진은 지금 모델이 본다. 빈 문자열은 끈 것이다.
     """
+    if gateway_model is None:
+        gateway_model = "" if image else settings.task_model
+    if gateway_model:
+        answer = _ask_gateway(
+            settings,
+            f"task {output.__name__}",
+            gateway_model,
+            model,
+            timeout,
+            lambda seconds: ai_hub.complete_json(
+                settings,
+                model=gateway_model,
+                system=system,
+                prompt=prompt,
+                output=output,
+                max_tokens=max_tokens,
+                timeout=seconds,
+                image=image,
+                gateway=True,
+            ),
+        )
+        if answer or not _has_current_model(settings):
+            return answer
     if settings.llm_provider == "ai_hub":
         return ai_hub.complete_json(
             settings,
@@ -145,20 +227,25 @@ def _uses_reply_model(settings: Settings, messages: list[MessageParam]) -> bool:
     return bool(settings.reply_model) and all(isinstance(m["content"], str) for m in messages)
 
 
-def _log_answered(settings: Settings) -> None:
+def _log_answered(task: str, gateway_model: str) -> None:
     ai_hub.logger.info(
-        "reply answered model=%s request_id=%s", settings.reply_model, ai_hub.request_id.get()
+        "%s answered model=%s request_id=%s", task, gateway_model, ai_hub.request_id.get()
     )
 
 
-def _log_fallback(settings: Settings, model: str, error: Exception) -> None:
-    # 오류 본문에는 대화가 섞일 수 있어 코드와 HTTP 상태만 남긴다. 402는 잔액 부족이다
-    response = getattr(error.__cause__, "response", None)
+def _log_fallback(task: str, gateway_model: str, model: str, error: Exception | None) -> None:
+    # 오류 본문에는 대화가 섞일 수 있어 코드와 HTTP 상태만 남긴다. 402는 잔액 부족이다.
+    # error가 없으면 답이 비었거나 스키마에 맞지 않은 것이다
+    response = getattr(error and error.__cause__, "response", None)
+    reason = type(error).__name__ if error else "INVALID_OUTPUT"
+    if isinstance(error, ProblemError):
+        reason = error.code
     ai_hub.logger.warning(
-        "reply fallback from=%s to=%s reason=%s status=%s request_id=%s",
-        settings.reply_model,
+        "%s fallback from=%s to=%s reason=%s status=%s request_id=%s",
+        task,
+        gateway_model,
         model,
-        error.code if isinstance(error, ProblemError) else type(error).__name__,
+        reason,
         getattr(response, "status_code", None),
         ai_hub.request_id.get(),
     )
@@ -192,9 +279,9 @@ def _reply_stream(
     try:
         first = _first_chunk(chunks)
     except Exception as e:  # 무엇이 실패하든 아직 보낸 것이 없으니 지금 모델이 답한다
-        _log_fallback(settings, model, e)
+        _log_fallback("reply", settings.reply_model, model, e)
         return False
-    _log_answered(settings)
+    _log_answered("reply", settings.reply_model)
     with closing(chunks):
         yield first
         yield from chunks
@@ -277,9 +364,9 @@ async def astream(
                 async with asyncio.timeout(_REPLY_FIRST_CHUNK_SECONDS):
                     first = await anext(chunks)
             except Exception as e:  # stream()과 같다. 취소(CancelledError)는 그대로 올라간다
-                _log_fallback(settings, model, e)
+                _log_fallback("reply", settings.reply_model, model, e)
             else:
-                _log_answered(settings)
+                _log_answered("reply", settings.reply_model)
                 yield first
                 async for chunk in chunks:
                     yield chunk
