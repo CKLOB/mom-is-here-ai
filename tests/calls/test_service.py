@@ -462,7 +462,7 @@ def test_turn_latency_log_splits_stages_without_words(caplog: pytest.LogCaptureF
     (line,) = [r.getMessage() for r in caplog.records if "통화 턴 지연" in r.getMessage()]
     found = re.fullmatch(
         r"통화 턴 지연 sid=s (\d+)ms 검색=(\d+) 첫글자=(\d+) 첫문장=(\d+) 합성시작=(\d+)"
-        r" 대기=0 버림=0",
+        r" 대기=\d+ 버림=0",
         line,
     )
     assert found, line

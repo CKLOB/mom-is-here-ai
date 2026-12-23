@@ -278,3 +278,75 @@ def test_answer_made_without_the_danger_rule_is_thrown_away(
     script = [(1.0, "…부엌에 가스... 냄새가 나"), (1.5, "부엌에 가스 냄새가 나")]
     r = talk(monkeypatch, script, [], early=True)
     assert [service.DANGER_RULE in system for system, _ in r.prompts] == [False, True]
+
+
+# --- 끼어들기 판단(#219)과 함께 ---
+
+LONG = "우유는 냉장고 안쪽에 넣어. "
+NEW = "아니 계란은 어디에 두냐고"
+
+
+@pytest.mark.parametrize("final", [False, True], ids=["partial", "final"])
+def test_cutting_in_throws_away_the_answer_being_made(
+    monkeypatch: pytest.MonkeyPatch, final: bool
+) -> None:
+    """이어 쓰던 답이 아직 만들어지는 중에 판단이 끊으면 그 생성도 끊는다."""
+    heard = [(3.0, NEW)] if final else [(2.5, f"…{NEW[:8]}"), (2.8, f"…{NEW}"), (3.5, NEW)]
+    r = talk(
+        monkeypatch,
+        [(1.0, ASK), *heard],
+        [(0.1, True), (0.3, True)],
+        early=True,
+        barge_in=True,
+        cut_ins=[(0.1, True)],
+        replies=[LONG, "계란도 냉장고에 넣어. "],
+        sentence_seconds=5.0,
+        tail_seconds=9.0,
+        end=20,
+    )
+    cut = 3.1 if final else 2.8
+    assert r.interrupted == [cut] and r.closed[0] == cut and r.most_streams == 1
+    # 끼어든 말이 확정돼야 만들기 시작하고, 말이 끝났다고 한 뒤에 소리를 낸다
+    made = 3.1 if final else 3.5
+    assert r.answered == [(1.0, ASK), (made, NEW)]
+    assert r.spoken[1:] == [LONG.strip(), "계란도 냉장고에 넣어."]
+    assert r.spoken_at[2] == round(made + 0.3, 2)
+    assert service.CUT_IN_RULE in r.prompts[1][0]
+
+
+def test_speech_over_the_answer_is_not_prepared_when_it_does_not_cut_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = [(1.0, ASK), (2.0, f"…{NEW[:8]}"), (2.3, f"…{NEW}"), (3.0, NEW)]
+    r = talk(
+        monkeypatch,
+        script,
+        [(0.1, True)],
+        early=True,
+        barge_in=True,
+        cut_ins=[(0.1, False)] * 3,
+        replies=[LONG],
+        sentence_seconds=5.0,
+        end=20,
+    )
+    # AI의 말이 끝나는 6.1초에야 모아 둔 말의 답을 만든다
+    assert r.interrupted == [] and r.answered == [(1.0, ASK), (6.1, NEW)]
+
+
+def test_speech_before_the_answer_is_audible_restarts_one_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = [(1.0, ASK), (1.5, NEW)]
+    r = talk(
+        monkeypatch,
+        script,
+        [(0.1, True), (0.1, True)],
+        early=True,
+        barge_in=True,
+        cut_ins=[],
+        reply_seconds=2.0,
+    )
+    joined = f"{ASK} {NEW}"
+    assert r.answered == [(1.0, ASK), (1.5, joined)]
+    assert r.closed[0] == 1.5 and r.most_streams == 1
+    assert [t.content for t in r.call.history if t.role == "user"] == [joined]

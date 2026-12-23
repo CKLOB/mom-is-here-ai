@@ -41,7 +41,7 @@ from app.calls.schemas import (
 )
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
-from app.calls.turn_end import Finished
+from app.calls.turn_end import CutsIn, Finished
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
@@ -125,6 +125,9 @@ class CallDeps:
     barge_in: bool = False
     # 말이 끝났다고 확정되기 전에 답을 미리 만든다 (#218). 확정 전에는 소리로 내지 않는다
     early: bool = False
+    # 규칙이 새 말로 본 말이 정말 AI의 말을 가로채려는 말인지 판단한다 (#219). finished와 함께
+    # 켜진다. barge_in이 꺼져 있으면 부르지 않고, None이면 규칙만 쓴다
+    cuts_in: CutsIn | None = None
     # 요약을 남기는 통화에서 summarize 대신 쓴다. 정한 일과 기억할 음식까지 한 번에 뽑는다
     summarize_memo: Callable[[str, str, type[CallMemoDraft]], CallMemoDraft | None] | None = None
 
@@ -905,6 +908,11 @@ def _distance(heard: str, spoken: str) -> float:
     return min(row) / len(h)
 
 
+def _continues(before: str, text: str) -> bool:
+    """부분 전사 text가 앞서 온 before와 같은 말인지 본다. 뒷부분은 듣는 동안 바뀔 수 있다."""
+    return bool(before) and _letters(text).startswith(_letters(before)[:3])
+
+
 def is_new_speech(text: str, spoken: str, language: Language, *, final: bool) -> bool:
     """AI가 말하는 중에 온 전사가 멈추고 답할 만큼 분명한 새 말인지 본다 (#130).
 
@@ -1197,6 +1205,12 @@ class Call:
         self._guard_until = 0.0
         # 앞서 온, 멈출 만한 부분 전사. 연달아 두 번 와야 멈춘다
         self._partial = ""
+        # 그 부분 전사가 두 번째 이상인지, 가로챈 말이라는 판단(실패 포함)을 받았는지
+        self._again = False
+        self._agreed = False
+        # 끼어든 말인지 묻는 태스크. 들은 말을 처리하는 동안에는 결과를 적용하지 않는다
+        self._judging: asyncio.Task[None] | None = None
+        self._deciding = asyncio.Lock()
         # 부분 전사로 AI의 말을 멈춘 뒤 아직 확정되지 않은 말
         self._cut_in = ""
         # 바로 앞 답을 말하던 중에 끊겼는지
@@ -1566,6 +1580,60 @@ class Call:
             return True
         return self.deps.barge_in and is_new_speech(text, spoken, self.language, final=final)
 
+    def _asks(self, text: str) -> bool:
+        """_cuts_in이 참인 말을 판단 모델에 물을지 본다. 위급한 말과 멈춤 말은 묻지 않는다. 소리가
+        나가기 전이면 끊을 말도 에코도 없어 하던 말을 이은 것으로 본다."""
+        heard, spoken = self._join(self._pending_text or "", text), " ".join(self.spoken)
+        return (
+            self.deps.cuts_in is not None
+            and self._audible
+            and not is_urgent_speech(heard, spoken, self.language)
+            and listening_verdict(text, self.language) != "stop"
+        )
+
+    async def _judge_partial(self) -> None:
+        """부분 전사가 가로챈 말인지 묻는다. 아니라고 하면 그 사이 길어진 말로 다시 묻는다. 늦거나
+        실패하면 규칙대로 하므로 가로챈 말로 본다."""
+        assert self.deps.cuts_in
+        text = self._partial
+        while text:
+            verdict = await self.deps.cuts_in(text)
+            async with self._deciding:
+                asked, text = text, self._partial
+                if not _continues(asked, text):  # 다른 말이 됐다
+                    continue
+                if verdict is not False:
+                    self._agreed = True
+                    if self._again and self._speaking() and self._cuts_in(text, final=False):
+                        await self._cut_partial(text)
+                    return
+                if text == asked:
+                    return
+
+    async def _judge_final(self, text: str, heard_at: float) -> None:
+        """확정된 말이 가로챈 말인지 묻는다. 말은 이미 모아 뒀으므로 아니라고 하거나 그 사이 AI의
+        말이 끝나면 이어서 답한다."""
+        assert self.deps.cuts_in
+        if await self.deps.cuts_in(text) is False:
+            return
+        async with self._deciding:
+            if self._pending_text and self._speaking() and self._cuts_in(text, final=True):
+                await self._cut(text)
+                self._last_activity = heard_at
+                self._hold("")  # _cut이 모아 둔 말을 _held로 옮겼다
+
+    def _stop_judging(self) -> None:
+        if self._judging:
+            self._judging.cancel()
+            self._judging = None
+
+    async def _cut_partial(self, text: str) -> None:
+        """확정되기 전에 멈추고 나머지 말을 기다린다."""
+        self._partial = ""
+        await self._cut(text)
+        self._cut_in = text
+        self._answer_later(time.perf_counter() + _RESUME_SECONDS)
+
     async def _cut(self, text: str) -> None:
         """사용자가 끼어들었다. AI의 말을 멈추고, 아직 답하지 못한 말은 _held에 두어 끼어든 말과
         함께 답하게 한다."""
@@ -1621,6 +1689,12 @@ class Call:
         while True:
             yield await self.audio.get()
 
+    async def _heard(self) -> AsyncIterator[Heard]:
+        """전사. 하나를 처리하는 동안에는 끼어들기 판단의 결과를 적용하지 않는다."""
+        async for heard in self.deps.transcribe(self._frames(), self.language):
+            async with self._deciding:
+                yield heard
+
     async def _listen(self) -> None:
         """확정 전사가 왔을 때 AI가 말하는 중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고
         멈춰 달라는 말은 끊고(listening_verdict), 그 밖은 모아 뒀다가 재생이 끝나면 이어서 답한다
@@ -1629,7 +1703,8 @@ class Call:
 
         실기기 QA에서 에코·잡음에 AI가 계속 끊겨 자동 끼어들기를 없앴다가(#82), 분명한 새 말에만
         멈추는 끼어들기를 설정(deps.barge_in)으로 되살렸다(#130). 위급한 말에는 설정과 상관없이
-        멈춘다. 멈출지는 _cuts_in이 정한다.
+        멈춘다. 멈출지는 _cuts_in이 정하고, 판단 모델(deps.cuts_in)이 있으면 위급하지 않은 말은
+        한 번 더 묻는다(#219).
 
         AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
         대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
@@ -1637,7 +1712,7 @@ class Call:
         자체를 막는 쪽(ANSWER_RULE·clean_or_none)으로 고쳤다.
         """
         assert self.group is not None
-        async for heard in self.deps.transcribe(self._frames(), self.language):
+        async for heard in self._heard():
             text = heard.text.strip()
             if not heard.final:
                 if text:
@@ -1651,7 +1726,7 @@ class Call:
                     if not self._voice_over and not self._echo(text):
                         self._draft_answer(self._join(self._held, text), _EARLY_PAUSE_SECONDS)
                 continue
-            self._partial = ""
+            agreed, self._agreed, self._partial = self._agreed, False, ""
             over = self._talked_over()
             if not text:
                 self._keep_deadline()
@@ -1676,11 +1751,18 @@ class Call:
                     if not (self.deps.barge_in and self._guarded()):
                         await self._interrupt()
                     continue
-                if not self._cuts_in(text, final=True):
+                cuts_in = self._cuts_in(text, final=True)
+                asks = cuts_in and not agreed and self._asks(text)
+                if not cuts_in or asks:
                     self._pending_text = (
                         f"{self._pending_text} {text}" if self._pending_text else text
                     )
+                    if asks:
+                        self._stop_judging()
+                        judging = self._judge_final(text, time.perf_counter())
+                        self._judging = self.group.create_task(judging)
                     continue
+                self._stop_judging()
                 await self._cut(text)
             elif self._cut_in and verdict == "stop":
                 self._stay_stopped()
@@ -1731,13 +1813,19 @@ class Call:
             # 새 말로 보일 때만 멈춘다
             before, self._partial = self._partial, ""
             if not self._cuts_in(text, final=False):
+                self._agreed = False
                 return
             self._partial = text
-            if before and _letters(text).startswith(_letters(before)[:3]):
-                self._partial = ""
-                await self._cut(text)
-                self._cut_in = text
-                self._answer_later(time.perf_counter() + _RESUME_SECONDS)
+            self._again = _continues(before, text)
+            self._agreed = self._agreed and self._again
+            if self._asks(text) and not self._agreed:
+                # 다음 부분 전사를 기다리는 동안 미리 묻는다. 둘 다 맞으면 멈춘다
+                if self._judging is None or self._judging.done():
+                    assert self.group is not None
+                    self._judging = self.group.create_task(self._judge_partial())
+            elif self._again:
+                self._stop_judging()
+                await self._cut_partial(text)
 
     def _stop_waiting(self) -> None:
         if self._holding:
