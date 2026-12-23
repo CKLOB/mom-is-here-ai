@@ -118,7 +118,7 @@ def test_urgent_speech_is_told_from_echo_of_safety_guide(
         "하" * 2000,
         *(word * 40 + "파" for word in ("아", "와", "그래", "진짜")),
         *(word * 40 + "x" for word in ("m", "h", "uhhuh", "mmhuh", "ohhuh", "ahh")),
-        *(word * 40 + "x" for word in ("あー", "そう", "へー")),
+        *(word * 40 + "x" for word in ("あー", "そう", "へー", "え", "ええー")),
         "불났어 " * 500,
         "help " * 400 + "x",
         "\n" * 20000 + "x",
@@ -218,6 +218,18 @@ def test_stop_word_stops_without_answer(
     r = cut(monkeypatch, partials(word, 3.0), language=language, end=9)
     assert len(r.interrupted) == 1 and len(r.answered) == 1
     assert len(r.spoken) == 4  # 시작 안내와 답 세 문장뿐이다
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_every_reaction_word_is_matched_alone_and_joined(language: Language) -> None:
+    """처음 맞은 낱말로 정해지므로, 짧은 낱말이 앞에 있으면 긴 낱말이 가려진다."""
+    said: dict[Language, list[str]] = {
+        "ko": ["아하", "그래서", "그래", "진짜로", "우와", "오호", "그랬구나", "아"],
+        "en": ["uhhuh", "mmhmm", "okay", "ohreally", "yes", "igotit", "ahhh", "ok"],
+        "ja": ["そうなんだ", "そうなの", "そう", "ええ", "えー", "へえ", "本当に", "あー", "うん"],
+    }
+    for word in (*said[language], *(a + b for a in said[language] for b in said[language])):
+        assert service._REACTION[language].fullmatch(word), word
 
 
 def test_unclear_speech_waits_until_ai_finishes(monkeypatch: pytest.MonkeyPatch) -> None:

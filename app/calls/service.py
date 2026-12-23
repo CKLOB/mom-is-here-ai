@@ -903,15 +903,16 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
 # 경우만 잡고 _ECHO_MIN_LETTERS보다 짧은 전사는 처음부터 통과시키므로("응", "잠깐만" 같은
 # 말은 AI 말과 안 겹쳐도 에코가 아니다), 그런 말까지 그대로 큐에 쌓여 엉뚱하게 "이어서"
 # 답하게 되는 문제가 따로 있었다(#110). 짧은 위기 표현("살려줘")은 여기 안 걸려 그대로 받는다
-# 이벤트 루프에서 돌므로 한 말이 두 가지로 나뉘지 않게 쓴다. "mm+"를 되풀이하면 긴 "mmmm"에서
-# 시간이 지수로 늘어난다. 늘여 말한 소리는 되돌아가지 않는 수량자(++)로 한 번에 읽는다
+# 이벤트 루프에서 돌므로 되돌아가지 않는 수량자(++)만 쓴다. 한 말이 여러 낱말로 나뉠 수 있어, 그냥
+# 되풀이하면 긴 "mmmm"이나 "ええええ"에서 시간이 지수로 늘어난다. 처음 맞은 낱말로 정해지므로 긴
+# 낱말을 앞에 둔다
 _BACKCHANNEL_WORDS: dict[Language, str] = {
-    "ko": r"응|어|음|아|네|예|오|그래|그렇구나|그렇지|맞아|아하|흠",
-    "en": r"uh++|um++|mm++h?+|ok(?:ay)?|yeah|yep|right|isee",
+    "ko": r"응|어|음|아하|아|네|예|오|그래|그렇구나|그렇지|맞아|흠",
+    "en": r"uh++|um(?:mm++h?+|m*+)|mm++h?+|ok(?:ay)?|yeah|yep|right|isee",
     "ja": r"うん|ええ|はい|そう|そっか|なるほど|へえ",
 }
 _BACKCHANNEL: dict[Language, re.Pattern[str]] = {
-    language: re.compile(rf"(?:{words})+") for language, words in _BACKCHANNEL_WORDS.items()
+    language: re.compile(rf"(?:{words})++") for language, words in _BACKCHANNEL_WORDS.items()
 }
 _STOP_WORD: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:엄마|아빠)?(?:잠깐만?|잠시만|그만|스톱|멈춰봐?)"),
@@ -925,11 +926,11 @@ _REACTION_WORDS: dict[Language, str] = {
     "ko": r"진짜로?|정말로?|헐|대박|우?와|오호|그치|그러게|그랬구나|그런가|알았어|알겠어|좋아"
     r"|그래서",
     "en": r"really|wow|oh++|ah++|huh|sure|nice|cool|gotcha|gotit|igotit|noway|isthatso|yes",
-    "ja": r"本当に?|ほんとに?|まじで?|へー++|ふーん|あー*+|えー*+|そうなの|そうなんだ|わかった"
+    "ja": r"本当に?|ほんとに?|まじで?|へー++|ふーん|あー*+|え[えー]*+|そうなの|そうなんだ|わかった"
     r"|分かった|ね",
 }
 _REACTION: dict[Language, re.Pattern[str]] = {
-    language: re.compile(rf"(?:{_BACKCHANNEL_WORDS[language]}|{words})+")
+    language: re.compile(rf"(?:{words}|{_BACKCHANNEL_WORDS[language]})++")
     for language, words in _REACTION_WORDS.items()
 }
 # 이보다 짧은 부분 전사로는 멈추지 않는다
