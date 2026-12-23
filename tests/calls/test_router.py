@@ -289,9 +289,10 @@ def test_relays_final_transcript_to_llm_and_speaks_batched_sentences(client: Tes
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:수건 냄새 어떡해?".encode())
-        assert ws.receive_bytes() == "<수건은 삶아요. 그다음 말려요.>".encode()
+        assert ws.receive_bytes() == "<수건은 삶아요.>".encode()
         latency = ws.receive_json()
         assert latency["type"] == "latency" and latency["sttFinalToFirstAudioMs"] >= 0
+        assert ws.receive_bytes() == "<그다음 말려요.>".encode()
         end(ws)
 
     system, messages = fakes.prompts[0]
@@ -768,11 +769,12 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:너무 힘들어".encode())
-        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐. 혼자 있지 마.')}>".encode()
+        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
         ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<혼자 있지 마.>".encode()
         end(ws)
 
-    assert [t for t, _ in fakes.spoken[1:]] == [to_speech("109에 전화해 봐. 혼자 있지 마.")]
+    assert [t for t, _ in fakes.spoken[1:]] == [to_speech("109에 전화해 봐."), "혼자 있지 마."]
 
 
 def test_large_amount_is_spoken_to_the_end(client: TestClient) -> None:
@@ -781,10 +783,11 @@ def test_large_amount_is_spoken_to_the_end(client: TestClient) -> None:
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:관리비 얼마야?".encode())
-        assert ws.receive_bytes() == "<관리비가 만 오천 원이야. 이번 주에 내.>".encode()
+        assert ws.receive_bytes() == "<관리비가 만 오천 원이야.>".encode()
         ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<이번 주에 내.>".encode()
         end(ws)
-    assert [t for t, _ in fakes.spoken[1:]] == ["관리비가 만 오천 원이야. 이번 주에 내."]
+    assert [t for t, _ in fakes.spoken[1:]] == ["관리비가 만 오천 원이야.", "이번 주에 내."]
 
 
 @pytest.mark.parametrize(

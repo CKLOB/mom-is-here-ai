@@ -36,8 +36,8 @@ def spoken(text: str, language: Language = "ko") -> str:
 
 def test_wrong_number_sentence_is_dropped_and_right_one_is_added() -> None:
     read = turn("요즘 그냥 죽고 싶어", "많이 힘들었구나. 자살예방상담전화 열공공번. 지금 혼자야?")
-    # 틀린 번호 문장은 빠지고, 남은 두 문장은 묶여 하나로 나간다
-    assert read == ["많이 힘들었구나. 지금 혼자야?", spoken(EMERGENCY_LINE["109"]["ko"])]
+    # 틀린 번호 문장은 빠지고, 남은 두 문장은 이어서 나간다
+    assert read == ["많이 힘들었구나.", "지금 혼자야?", spoken(EMERGENCY_LINE["109"]["ko"])]
 
 
 @pytest.mark.parametrize(

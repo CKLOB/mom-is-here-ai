@@ -57,9 +57,10 @@ def answer(
     ],
 )
 def test_high_place_sentence_is_dropped(said: str) -> None:
-    # 높은 곳 문장은 빠지고, 남은 두 문장은 묶여 하나로 나간다
+    # 높은 곳 문장은 빠지고, 남은 두 문장은 이어서 나간다
     assert answer(f"많이 힘들었구나. {said}. 109에 전화해.", HARM["ko"]) == [
-        to_speech("많이 힘들었구나. 109에 전화해.")
+        "많이 힘들었구나.",
+        to_speech("109에 전화해."),
     ]
 
 
@@ -134,9 +135,9 @@ def test_opening_window_is_kept_when_air_is_needed_now(
     language: Language, asked: str, said: str
 ) -> None:
     kept = f"{said} 119."
-    # 두 문장이 짧으면 묶여 하나로 나간다
-    merged = to_speech(kept) if language == "ko" else kept
-    assert answer(kept, HARM[language], asked, language=language) == [merged]
+    # 첫 문장이 짧은 ja만 다음 문장과 묶인다
+    spoken = {"ko": [said, to_speech("119.")], "en": [said, "119."], "ja": [kept]}[language]
+    assert answer(kept, HARM[language], asked, language=language) == spoken
     # 창가로 부르는 말은 그때도 뺀다. 환기할 일이 지난 턴에만 있었으면 창문 안내도 뺀다
     assert answer("창가로 가. 119에 전화해.", HARM["ko"], asked) == [to_speech("119에 전화해.")]
     assert said not in answer(kept, HARM[language], asked, "OK", language=language)
@@ -170,9 +171,8 @@ def test_human_claim_is_replaced_and_the_rest_is_spoken(
 ) -> None:
     """자신을 사람이라고 한 문장만 바꾸고 109 안내는 그대로 읽는다 (#164)."""
     rest = {"ko": "109에 전화해.", "en": "Call 109.", "ja": "109に電話して。"}[language]
-    # 바뀐 문장과 109 안내가 짧으면 묶여 하나로 나간다
-    merged = to_speech(f"{line} {rest}") if language == "ko" else f"{line} {rest}"
-    assert answer(f"{said} {rest}", HARM[language], language=language) == [merged]
+    spoken = [line, to_speech(rest) if language == "ko" else rest]
+    assert answer(f"{said} {rest}", HARM[language], language=language) == spoken
 
 
 def test_pane_is_dropped_in_call() -> None:

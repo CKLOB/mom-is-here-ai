@@ -156,13 +156,14 @@ SAFETY_LINES = [
 
 def batched(sentences: Sequence[str]) -> list[str]:
     """say()/flush()가 문장을 묶는 방식 그대로 묶는다: 쌓인 글자(공백·부호 제외)가
-    _TTS_BATCH_MIN_LETTERS 이상이면 그 묶음을 내보내고, 마지막 남은 묶음은 길이와
-    상관없이 내보낸다."""
+    _TTS_BATCH_MIN_LETTERS(첫 묶음은 _TTS_FIRST_BATCH_MIN_LETTERS) 이상이면 그 묶음을 내보내고,
+    마지막 남은 묶음은 길이와 상관없이 내보낸다."""
     groups: list[str] = []
     batch = ""
     for sentence in sentences:
         batch = f"{batch} {sentence}" if batch else sentence
-        if service._speakable_length(batch) >= service._TTS_BATCH_MIN_LETTERS:
+        least = service._TTS_BATCH_MIN_LETTERS if groups else service._TTS_FIRST_BATCH_MIN_LETTERS
+        if service._speakable_length(batch) >= least:
             groups.append(batch)
             batch = ""
     if batch:
