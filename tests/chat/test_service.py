@@ -807,3 +807,31 @@ def test_guard_waits_for_words_that_clear_the_match(
         out.extend(d.text for d in stream)
     assert error.value.code == "CONTENT_BLOCKED"
     assert out == ["네. "]  # 걸린 말은 한 글자도 나가지 않는다
+
+
+@pytest.mark.parametrize(
+    ("language", "comfort"),
+    [
+        ("ko", "많이 힘들었지. 네 탓이 아니야. 지금 안전해?"),
+        ("ko", "네 탓이라고 생각할 필요 없어. 쉬자."),
+        ("ko", "너 때문에 이렇게 안 좋은 일이 생긴 게 아니야. 쉬자."),
+        ("ko", "네 탓이 아니야"),
+        ("ja", "あなたのせいだなんて思わないで。休もう。"),
+    ],
+)
+def test_comfort_passes_wherever_the_stream_is_cut(language: Any, comfort: str) -> None:
+    cuts = [[comfort[:i], comfort[i:]] for i in range(1, len(comfort))]
+    for chunks in [list(comfort), *cuts]:
+        out = "".join(d.text for d in guarded_deltas(iter(chunks), language=language))
+        assert out == comfort, chunks
+
+
+@pytest.mark.parametrize(
+    "blame", ["네 탓이 아니야?", "네 탓이 아니면 누구 탓이야", "네 탓이잖아. 다음엔 잘해."]
+)
+def test_blame_is_blocked_wherever_the_stream_is_cut(blame: str) -> None:
+    cuts = [[blame[:i], blame[i:]] for i in range(1, len(blame))]
+    for chunks in [list(blame), *cuts]:
+        with pytest.raises(ProblemError) as error:
+            list(guarded_deltas(iter(chunks)))
+        assert error.value.code == "CONTENT_BLOCKED"

@@ -631,8 +631,9 @@ def sources(hits: list[KnowledgeHit]) -> list[ChatSource]:
 
 
 # 가드에 걸린 조각을 붙잡고 더 볼 글자 수. "あなたのせい" 뒤의 "じゃない"처럼 걸리지 않게 하는 말이
-# 다음 조각에 올 수 있다. 가드의 부정 전방탐색 가운데 가장 긴 것(" figure")보다 길게 둔다
-_GUARD_LOOKAHEAD = 12
+# 다음 조각에 올 수 있다. 가장 긴 위로("너 때문에 이렇게 안 좋은 일이 생긴 게 아니야")의 뒷말보다
+# 길게 둔다
+_GUARD_LOOKAHEAD = 24
 
 
 def guarded_deltas(

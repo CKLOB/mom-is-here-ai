@@ -387,6 +387,27 @@ def test_guard_checks_sentence_after_fragment_is_removed() -> None:
     assert read == [FALLBACK["ko"]]
 
 
+@pytest.mark.parametrize(
+    ("language", "chunks", "said"),
+    [
+        ("ko", ["네 탓", "이 아니", "야. 좀 쉬자."], ["네 탓이 아니야.", "좀 쉬자."]),
+        ("ko", ["네 탓이 아니야. ", "밥은 먹었어?"], ["네 탓이 아니야.", "밥은 먹었어?"]),
+        ("ko", ["네 탓", "이 아니야?"], [FALLBACK["ko"]]),
+        ("ko", ["네 탓이 아니면 ", "누구 탓이야."], [FALLBACK["ko"]]),
+        ("ko", ["네 탓", "이잖아."], [FALLBACK["ko"]]),
+        ("en", ["Don't think it's your", " fault."], ["Don't think it's your fault."]),
+        ("ja", ["あなたのせい", "じゃないよ。"], ["あなたのせいじゃないよ。"]),
+        ("ja", ["あなたのせい", "じゃないの？"], [FALLBACK["ja"]]),
+    ],
+)
+def test_call_says_comfort_but_not_blame(
+    language: Language, chunks: list[str | float], said: list[str]
+) -> None:
+    call, read = make_call(chunks, language=language)
+    asyncio.run(call._turn("힘들어", 0.0))
+    assert read == said
+
+
 def test_reply_keeps_word_the_user_just_said() -> None:
     call, read = make_call(["그건-really 정말이라는 뜻이야."])
     asyncio.run(call._turn("really가 뭐야?", 0.0))
