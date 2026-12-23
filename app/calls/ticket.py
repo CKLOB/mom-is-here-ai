@@ -55,6 +55,10 @@ class CallTicket(LanguageModel):
             "server가 가져갈 때까지 잠시 둔다"
         ),
     )
+    remember: bool = Field(
+        default=False,
+        description="keepMemo와 함께 true면 사용자가 말한 오래가는 생활 사실도 요약과 함께 둔다",
+    )
 
     @property
     def cloned_voice(self) -> bool:

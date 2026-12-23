@@ -1,5 +1,7 @@
 import math
 import os
+import threading
+import time
 import zlib
 from collections.abc import Iterator
 from datetime import date
@@ -11,12 +13,16 @@ from pydantic import SecretStr
 
 from app.config import Settings, get_settings
 from app.db import get_conn
-from app.knowledge.embedding import EmbedInput, get_embedder
+from app.errors import ProblemError
+from app.knowledge import service
+from app.knowledge.embedding import EmbedInput, get_embedder, get_next_embedder
+from app.knowledge.schemas import FamilyTip
 from app.knowledge.service import ensure_schema, ingest
 from app.knowledge.sources import Category, Chunk
 from app.main import app
 
 MODEL = "fake-embedder"
+NEXT = "fake-next-embedder"
 TOKEN = {"Authorization": "Bearer token"}
 
 
@@ -56,9 +62,12 @@ def conn() -> Iterator[psycopg.Connection]:
     with c:
         ensure_schema(c)
         c.execute("DELETE FROM knowledge_chunks WHERE embedding_model = %s", (MODEL,))
-        c.execute("DELETE FROM family_knowledge_items WHERE embedding_model = %s", (MODEL,))
+        clear = "DELETE FROM family_knowledge_items WHERE embedding_model = ANY(%s)"
+        c.execute(clear, ([MODEL, NEXT],))
+        c.commit()
         yield c
         c.rollback()
+        c.execute(clear, ([MODEL, NEXT],))
 
 
 @pytest.fixture
@@ -252,3 +261,224 @@ def test_delete_family_wipes_only_that_family(conn: psycopg.Connection, client: 
     assert res.status_code == 204
     assert family_rows(conn, "fam-a") == []
     assert family_rows(conn, "fam-b") == ["tip-1"]
+
+
+# --- 임베딩 모델을 옮기는 동안 (#168) ---
+
+
+def fake_next_embed(texts: list[str], input_type: EmbedInput) -> list[list[float]]:
+    return [[1.0, 2.0] for _ in texts]
+
+
+def failing_embed(texts: list[str], input_type: EmbedInput) -> list[list[float]]:
+    raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "down", retryable=True)
+
+
+@pytest.fixture
+def next_client(client: TestClient) -> TestClient:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        service_token=SecretStr("token"),
+        embedding_model=MODEL,
+        embedding_next_model=NEXT,
+        opengateway_api_key=SecretStr("key"),
+    )
+    app.dependency_overrides[get_next_embedder] = lambda: fake_next_embed
+    return client
+
+
+def vectors(conn: psycopg.Connection, family: str) -> list[tuple[str, str, str]]:
+    """(item_id, 모델, 본문)"""
+    rows = conn.execute(
+        "SELECT item_id, embedding_model, content FROM family_knowledge_items "
+        "WHERE family_id = %s ORDER BY item_id, embedding_model",
+        (family,),
+    ).fetchall()
+    conn.commit()
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def tip(content: str) -> FamilyTip:
+    return FamilyTip(kind="tip", title="제목", content=content)
+
+
+def test_next_model_off_stores_one_vector(conn: psycopg.Connection, client: TestClient) -> None:
+    put_item(client, "fam-a", "tip-1", TIP)
+
+    assert vectors(conn, "fam-a") == [("tip-1", MODEL, TIP["content"])]
+
+
+def test_next_model_stores_both_vectors_and_search_uses_current_model_only(
+    conn: psycopg.Connection, next_client: TestClient
+) -> None:
+    assert put_item(next_client, "fam-a", "tip-1", TIP) == 204
+
+    assert vectors(conn, "fam-a") == [
+        ("tip-1", MODEL, TIP["content"]),
+        ("tip-1", NEXT, TIP["content"]),
+    ]
+    hits = search_hits(next_client, {"query": "김치찌개", "familyId": "fam-a"})
+    assert [h["id"] for h in hits if h["origin"] == "family"] == ["tip-1"]
+
+
+def test_delete_removes_vectors_of_every_model(
+    conn: psycopg.Connection, next_client: TestClient
+) -> None:
+    for item in ("tip-1", "tip-2"):
+        put_item(next_client, "fam-a", item, TIP)
+
+    next_client.delete("/v1/knowledge/family/fam-a/items/tip-1", headers=TOKEN)
+    assert {v[0] for v in vectors(conn, "fam-a")} == {"tip-2"}
+    next_client.delete("/v1/knowledge/family/fam-a", headers=TOKEN)
+    assert vectors(conn, "fam-a") == []
+
+
+def test_next_model_failure_keeps_the_save_and_drops_its_stale_vector(
+    conn: psycopg.Connection, next_client: TestClient
+) -> None:
+    put_item(next_client, "fam-a", "tip-1", TIP)
+    app.dependency_overrides[get_next_embedder] = lambda: failing_embed
+
+    assert put_item(next_client, "fam-a", "tip-1", {**TIP, "content": "고친 글"}) == 204
+
+    # 옛 글의 벡터를 남기면 전환 뒤 고치기 전 글이 검색된다. 비워 두면 채우기 스크립트가 넣는다
+    assert vectors(conn, "fam-a") == [("tip-1", MODEL, "고친 글")]
+
+
+def test_backfill_fills_only_missing_vectors_and_is_repeatable(
+    conn: psycopg.Connection, client: TestClient
+) -> None:
+    put_item(client, "fam-a", "tip-1", TIP)
+    put_item(client, "fam-a", "recipe-1", RECIPE)
+    seen: list[str] = []
+
+    def embed(texts: list[str], input_type: EmbedInput) -> list[list[float]]:
+        assert input_type == "document"
+        seen.extend(texts)
+        return fake_next_embed(texts, input_type)
+
+    assert service.backfill_family(conn, embed, MODEL, NEXT) == (2, 0)
+    assert service.backfill_family(conn, embed, MODEL, NEXT) == (0, 0)
+
+    # 저장할 때와 같은 글(재료 이름·단계 포함)을 임베딩한다
+    assert len(seen) == 2 and "두부" in seen[0] and "멸치 육수 를 낸다" in seen[0]
+    assert [v[:2] for v in vectors(conn, "fam-a")] == [
+        ("recipe-1", MODEL),
+        ("recipe-1", NEXT),
+        ("tip-1", MODEL),
+        ("tip-1", NEXT),
+    ]
+    copied = conn.execute(
+        "SELECT count(DISTINCT (kind, title, content, ingredients, steps)) "
+        "FROM family_knowledge_items WHERE family_id = 'fam-a' AND item_id = 'recipe-1'"
+    ).fetchone()
+    assert copied == (1,)
+
+
+def test_backfill_does_not_restore_items_deleted_or_edited_meanwhile(
+    conn: psycopg.Connection, client: TestClient
+) -> None:
+    for item in ("deleted", "edited", "kept"):
+        put_item(client, "fam-a", item, TIP)
+
+    def embed(texts: list[str], input_type: EmbedInput) -> list[list[float]]:
+        with psycopg.connect(conn.info.dsn, password=conn.info.password) as other:
+            service.delete_family_item(other, "fam-a", "deleted")
+            service.upsert_family_item(other, "fam-a", "edited", tip("새 글"), fake_embed, MODEL)
+        return fake_next_embed(texts, input_type)
+
+    assert service.backfill_family(conn, embed, MODEL, NEXT) == (1, 2)
+
+    assert vectors(conn, "fam-a") == [
+        ("edited", MODEL, "새 글"),
+        ("kept", MODEL, TIP["content"]),
+        ("kept", NEXT, TIP["content"]),
+    ]
+
+
+class PausingConnection(psycopg.Connection):
+    """커밋하기 직전에 끼어들 일을 끼워 넣는다."""
+
+    commits = 0
+
+    def commit(self) -> None:
+        self.commits += 1
+        if self.commits == 2:  # 첫 커밋은 읽기, 두 번째가 새 벡터다
+            self.interrupt()
+        super().commit()
+
+    def interrupt(self) -> None:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("whole_family", [False, True])
+def test_delete_arriving_before_the_new_vector_commits_removes_it_too(
+    conn: psycopg.Connection, client: TestClient, whole_family: bool
+) -> None:
+    """행 잠금만 쓰면 삭제문이 방금 들어온 행을 보지 못해 동의를 철회한 글이 남는다."""
+    put_item(client, "fam-a", "tip-1", TIP)
+    dsn, password = conn.info.dsn, conn.info.password
+    with (
+        psycopg.connect(dsn, password=password) as deleting,
+        psycopg.connect(dsn, password=password, autocommit=True) as watching,
+        PausingConnection.connect(dsn, password=password) as filling,
+    ):
+        args = (deleting, "fam-a") if whole_family else (deleting, "fam-a", "tip-1")
+        target = service.delete_family if whole_family else service.delete_family_item
+        thread = threading.Thread(target=target, args=args)
+
+        def interrupt() -> None:
+            thread.start()
+            for _ in range(500):
+                waiting = watching.execute(
+                    "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s",
+                    (deleting.info.backend_pid,),
+                ).fetchone()
+                if waiting == ("Lock",):
+                    return
+                time.sleep(0.01)
+            raise AssertionError("삭제가 저장을 기다리지 않는다")
+
+        filling.interrupt = interrupt  # type: ignore[method-assign]
+        assert service.backfill_family(filling, fake_next_embed, MODEL, NEXT) == (1, 0)
+        thread.join(10)
+
+    assert vectors(conn, "fam-a") == []
+
+
+def test_concurrent_saves_and_deletes_leave_no_orphan_or_mixed_vectors(
+    conn: psycopg.Connection,
+) -> None:
+    """저장 중에 온 삭제가 방금 넣은 다음 모델 행을 놓치면 동의를 철회한 글이 남는다."""
+    errors: list[Exception] = []
+
+    def run(work: int) -> None:
+        try:
+            with psycopg.connect(conn.info.dsn, password=conn.info.password) as c:
+                for i in range(25):
+                    if work < 3:
+                        service.upsert_family_item(
+                            c, "fam-a", "x", tip(f"{work}-{i}"), fake_embed, MODEL
+                        )
+                        service.backfill_family(
+                            c, fake_next_embed, MODEL, NEXT, only=("fam-a", "x")
+                        )
+                    elif work == 3:
+                        service.delete_family_item(c, "fam-a", "x")
+                    elif work == 4:
+                        service.delete_family(c, "fam-a")
+                    else:
+                        service.backfill_family(c, fake_next_embed, MODEL, NEXT)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=run, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+
+    assert errors == []
+    rows = vectors(conn, "fam-a")
+    models = {r[1] for r in rows}
+    assert models in (set(), {MODEL}, {MODEL, NEXT})
+    assert len({r[2] for r in rows}) <= 1

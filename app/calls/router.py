@@ -112,13 +112,15 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 output=service.CallSummary,
             )
 
-        def summarize_memo(system: str, prompt: str) -> service.CallMemoDraft | None:
+        def summarize_memo(
+            system: str, prompt: str, output: type[service.CallMemoDraft]
+        ) -> service.CallMemoDraft | None:
             return llm.complete_json(
                 settings,
                 model=settings.light_model,
                 system=system,
                 prompt=prompt,
-                output=service.CallMemoDraft,
+                output=output,
             )
 
         yield service.CallDeps(
@@ -139,6 +141,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 "dad": settings.call_dad_voice_id_fallback,
             },
             knowledge_min_score=settings.knowledge_min_score,
+            family_min_score=settings.family_min_score,
             finished=finished,
             barge_in=settings.call_barge_in,
         )
