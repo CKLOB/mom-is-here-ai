@@ -668,6 +668,15 @@ _TTS_RETRIES = 2
 # 고정 안전 문장(119·112·109)은 음성 실패로 빠지면 안 되니 더 끈질기게 다시 시도한다
 _SAFETY_TTS_RETRIES = 5
 _TTS_RETRY_SECONDS = 0.3
+# 첫 소리를 기다리는 동안의 침묵 상한. 위 횟수는 바로 실패할 때, 이 시간은 응답이 없을 때 먼저
+# 닿는다. 소리가 온 뒤에 멈추면 HTTP 제한(voice.TIMEOUT_SECONDS)만 걸린다.
+# 시도 한 번: 연결부터 첫 소리까지
+_TTS_FIRST_AUDIO_SECONDS = 5.0
+# 한 문장: 시도·대기·대체 음성을 모두 더한 시간
+_TTS_SENTENCE_SECONDS = 12.0
+_SAFETY_TTS_SENTENCE_SECONDS = 20.0
+# 위험한 말의 답: 앞 문장이 실패하고 안전 문장으로 넘어가도 실패에 쓴 시간을 모두 더한 값
+_DANGER_TTS_SECONDS = 30.0
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -979,6 +988,12 @@ async def close_with_error(ws: WebSocket, error: ProblemError) -> None:
         await ws.close(code=4000 + error.status)
 
 
+def _tts_timeout() -> ProblemError:
+    return ProblemError(
+        504, "UPSTREAM_TIMEOUT", "음성 제공자 응답 시간이 초과되었습니다.", retryable=True
+    )
+
+
 class _Ended(Exception):
     """앱이 end를 보냈다."""
 
@@ -1129,34 +1144,58 @@ class Call:
         # 침묵 안내를 몇 번 했는지. 사용자가 다시 말하거나 AI가 새로 답하면(_turn) 0으로
         # 되돌아간다 - 그래야 안내 뒤에도 전처럼 완전한 침묵 시간을 다시 기다린다
         self._silence_prompts = 0
+        # 첫 소리를 못 받고 실패한 문장들에 쓴 시간. 실패하면 통화를 닫거나 안전 문장만 더 말하고
+        # 닫으므로 되돌리지 않는다
+        self._tts_failed_seconds = 0.0
 
-    async def _speak_safely(
-        self, text: str, *, retries: int = _TTS_RETRIES
-    ) -> AsyncGenerator[bytes]:
-        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성을 차례로 시도하고, 그 뒤로는 통화가
-        끝날 때까지 쭉 바꾼 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다.
-
-        음성이 아니라 합성 자체가 실패하면(제공자 네트워크 오류 등) 음성은 바꾸지 않고
-        같은 음성으로 retries만큼 다시 시도한다. 이미 조각을 하나라도 보낸 뒤에 실패하면
-        다시 시도하지 않는다 - 처음부터 다시 부르면 들은 부분이 겹쳐 나간다.
+    async def _speak_safely(self, text: str, *, safety: bool = False) -> AsyncGenerator[bytes]:
+        """첫 소리가 올 때까지는 _first_audio가 음성을 바꾸거나 다시 시도한다. 조각을 하나라도
+        보낸 뒤에 실패하면 다시 시도하지 않는다 - 처음부터 다시 부르면 들은 부분이 겹쳐 나간다.
 
         말하기 바로 직전에 숫자를 자연스러운 한국어로 읽는다(to_speech). history·self.said·
         self.spoken에는 원문을 그대로 남긴다 - 숫자 읽기는 음성 합성에만 쓴다.
         """
         spoken = to_speech(text) if self.language == "ko" else text
+        limit = _SAFETY_TTS_SENTENCE_SECONDS if safety else _TTS_SENTENCE_SECONDS
+        began = time.perf_counter()
+        try:
+            async with asyncio.timeout(min(limit, _DANGER_TTS_SECONDS - self._tts_failed_seconds)):
+                first, rest = await self._first_audio(
+                    spoken, _SAFETY_TTS_RETRIES if safety else _TTS_RETRIES
+                )
+        except (ProblemError, TimeoutError) as e:
+            self._tts_failed_seconds += time.perf_counter() - began
+            if isinstance(e, TimeoutError):
+                raise _tts_timeout() from e
+            raise
+        if first is None:
+            return
+        yield first
+        async for pcm in rest:
+            yield pcm
+
+    async def _first_audio(
+        self, spoken: str, retries: int
+    ) -> tuple[bytes | None, AsyncIterator[bytes]]:
+        """합성을 시작해 첫 조각과 나머지 스트림을 돌려준다.
+
+        기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성을 차례로 시도하고, 그 뒤로는 통화가
+        끝날 때까지 쭉 바꾼 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다. 음성이 아니라
+        합성 자체가 실패하면(제공자 네트워크 오류, 늦은 첫 소리 등) 음성은 바꾸지 않고 같은
+        음성으로 retries만큼 다시 시도한다.
+        """
         attempt = 0
         while True:
-            sent_any = False
+            stream = aiter(
+                self.deps.speak(spoken, self.voice_id, self.language, self.voice_settings)
+            )
             try:
-                async for pcm in self.deps.speak(
-                    spoken, self.voice_id, self.language, self.voice_settings
-                ):
-                    sent_any = True
-                    yield pcm
-                return
+                try:
+                    async with asyncio.timeout(_TTS_FIRST_AUDIO_SECONDS):
+                        return await anext(stream, None), stream
+                except TimeoutError as e:
+                    raise _tts_timeout() from e
             except ProblemError as e:
-                if sent_any:
-                    raise
                 if e.code == "VOICE_NOT_FOUND":
                     # 음성이 없는 건 다시 불러도 그대로다 - 남은 대체가 있으면 다음 것으로 바꾸고,
                     # 없으면 바로 올린다(같은 음성으로 재시도하지 않는다)
@@ -1368,9 +1407,8 @@ class Call:
             if not self._guarded():
                 self._guard_from = max(time.perf_counter(), self.playing_until)
             self._guard_until = float("inf")
-        retries = _SAFETY_TTS_RETRIES if guarded else _TTS_RETRIES
         try:
-            async for pcm in self._speak_safely(sentence, retries=retries):
+            async for pcm in self._speak_safely(sentence, safety=guarded):
                 await self._play(pcm)
                 self._audible = True
                 yield
