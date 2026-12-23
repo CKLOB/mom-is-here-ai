@@ -16,6 +16,11 @@ TABLE = [
     ("2~3분 정도 식혀", "이삼 분 정도 식혀"),
     ("용돈 5,000원 보냈어", "용돈 오천 원 보냈어"),
     ("물 500ml만 넣어", "물 오백 밀리리터만 넣어"),
+    ("약은 500mg만 먹어", "약은 오백 밀리그램만 먹어"),
+    ("5 km 걸었어", "오 킬로미터 걸었어"),
+    ("2~3km 걸었어", "이삼 킬로미터 걸었어"),
+    ("10mm 정도 잘라", "십 밀리미터 정도 잘라"),
+    ("5m, 3g", "오 미터, 삼 그램"),
     ("습도 50%가 적당해", "습도 오십 퍼센트가 적당해"),
     ("위급하면 바로 119에 전화해", "위급하면 바로 일일구에 전화해"),
     ("위험하면 112에 전화해", "위험하면 일일이에 전화해"),
@@ -91,6 +96,26 @@ def test_large_numbers_and_months(text: str, expected: str) -> None:
     ],
 )
 def test_number_that_cannot_be_read_whole_is_left_as_is(text: str) -> None:
+    assert to_speech(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "5mL/kg",
+        "500mAh",
+        "120mmHg",
+        "3min",
+        "5mg/kg",
+        "5 mg / kg",
+        "60km/h",
+        "5g/100ml",
+        "30m²",
+        "30m2",
+    ],
+)
+def test_unknown_unit_is_left_as_is(text: str) -> None:
+    """아는 단위로 시작해도 뒤에 다른 단위가 이어지면 앞부분만 읽지 않는다."""
     assert to_speech(text) == text
 
 
