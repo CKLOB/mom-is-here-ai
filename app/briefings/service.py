@@ -20,6 +20,7 @@ from app.briefings.schemas import (
     Weather,
 )
 from app.errors import ProblemError
+from app.fragments import has_foreign_or_code
 from app.language import Language, in_language
 from app.prompt import untagged
 from app.style import find_forbidden_expressions, style_prompt
@@ -36,7 +37,7 @@ _HOT_MAX = 30
 _TEMP_SWING = 10
 
 _MAX_SUGGESTIONS = 3
-# 금지 표현이나 형식 오류가 나오면 한 번만 다시 만든다
+# 금지 표현, 섞인 외국어, 형식 오류가 나오면 한 번만 다시 만든다
 _ATTEMPTS = 2
 
 _TASK = (
@@ -296,12 +297,19 @@ def _prompt(req: BriefingRequest, items: list[BriefingItem]) -> str:
     return f"<브리핑자료>\n{body}\n</브리핑자료>"
 
 
-def _usable(draft: BriefingDraft | None, language: Language) -> BriefingDraft | None:
+def _user_text(req: BriefingRequest) -> str:
+    """사용자가 적은 일정·장소·작업 이름. 여기 나온 외국어는 섞인 말로 보지 않는다."""
+    events = [f"{e.title}\n{e.location or ''}" for e in req.events or []]
+    return "\n".join(events + [t.task_type for t in req.tasks])
+
+
+def _usable(draft: BriefingDraft | None, req: BriefingRequest) -> BriefingDraft | None:
     if draft is None:
         logger.warning("브리핑 출력이 스키마와 맞지 않아 다시 생성한다")
         return None
-    texts = [draft.summary] + [f"{s.title} {s.reason}" for s in draft.suggestions]
-    if not draft.summary.strip() or find_forbidden_expressions(" ".join(texts), language):
+    text = " ".join([draft.summary] + [f"{s.title} {s.reason}" for s in draft.suggestions])
+    foreign = req.language == "ko" and has_foreign_or_code(text, _user_text(req))
+    if not draft.summary.strip() or foreign or find_forbidden_expressions(text, req.language):
         logger.warning("브리핑 문구가 가드에 걸려 다시 생성한다")
         return None
     return draft
@@ -313,7 +321,7 @@ def build_briefing(req: BriefingRequest, llm: Llm) -> BriefingResponse:
     prompt = _prompt(req, items)
 
     for _ in range(_ATTEMPTS):
-        draft = _usable(llm(system, prompt), req.language)
+        draft = _usable(llm(system, prompt), req)
         if draft:
             break
     else:

@@ -27,7 +27,6 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
-from app.calls.fragments import has_english_or_code, remove_fragments
 from app.calls.schemas import (
     CallContext,
     CallControl,
@@ -41,6 +40,7 @@ from app.calls.ticket import CallTicket
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
+from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import SearchHit
 from app.language import PARENT_LABEL, Language, in_language
 from app.prompt import untagged
