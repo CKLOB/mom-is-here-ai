@@ -74,7 +74,8 @@ def test_repeated_small_talk_is_checked_quickly(word: str) -> None:
     ["음", "음, ", "응 ", "그냥 ", "그대로 놔 ", "바뀌", "아직 ", "not ", "i ", "十", "3시 ", "열 ",
      "아침 ", "at 7 in the ", "from 2 to ", "change my ", "a should be on ", "에", " ", "까지 ",
      "엄마 ", "엄마가 ", "언니가 사 오라 ", "사 오라고 ", "라 그래써", "라", "온대 ", "my ",
-     "said ", "mom said ", "told me to ", "and add ", "母が", "てって", "って"],
+     "said ", "mom said ", "told me to ", "and add ", "母が", "てって", "って",
+     "てって言われた", "母にてって言われたけど", "てって頼"],
 )  # fmt: skip
 def test_long_repeated_words_are_checked_quickly(word: str) -> None:
     text = (word * 2000)[:1980] + " 우유 3시"

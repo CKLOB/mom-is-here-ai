@@ -517,6 +517,12 @@ CLEANED = {"kind": "COMPLETE_TASK", "title": "청소"}
         ("姉に卵買ってきてって言われた", EGGS | {"title": "卵"}),
         ("母が牛乳買ってこいって", EGGS | {"title": "牛乳"}),
         ("弟が部屋を掃除したって言ってた", CLEANED | {"title": "掃除"}),
+        ("母に卵買ってきてって言われたんだけど", EGGS | {"title": "卵"}),
+        ("姉が卵買ってきてって言ってたからさ", EGGS | {"title": "卵"}),
+        ("父に卵買ってきてって頼まれちゃって", EGGS | {"title": "卵"}),
+        ("卵買ってきてって言われたので", EGGS | {"title": "卵"}),
+        ("母に卵買ってきてって言われたけど牛乳も買ってきてって", EGGS | {"title": "牛乳"}),
+        ("弟が部屋を掃除したって言ってたけど", CLEANED | {"title": "掃除"}),
     ],
 )
 def test_words_of_someone_else_are_not_an_order(message: str, draft: dict[str, Any]) -> None:
@@ -549,6 +555,24 @@ def test_words_of_someone_else_are_not_an_order(message: str, draft: dict[str, A
         ("母が牛乳買ってきてって リストに入れて", {"kind": "ADD_SHOPPING", "title": "牛乳"}),
         ("友達に薬飲んでって言って", {"kind": "ADD_TASK", "title": "薬"}),
         ("姉に言われた卵をリストに追加して", EGGS | {"title": "卵"}),
+        # 통화 전사는 쉼표가 빠질 수 있다
+        ("母にネギ買ってきてって言われたから買い物リストに入れて", EGGS | {"title": "ネギ"}),
+        ("母に卵買ってきてって言われたので買い物リストに追加して", EGGS | {"title": "卵"}),
+        (
+            "友達が来られないって言ってるから土曜の約束消して",
+            {"kind": "DELETE_EVENT", "title": "約束"},
+        ),
+        ("先生に薬飲んでって言われたからやることに入れて", {"kind": "ADD_TASK", "title": "薬"}),
+        ("姉が卵買ってきてって言ってたからリストに入れといて", EGGS | {"title": "卵"}),
+        ("父に電球買ってきてって言われたんで買い物リストに入れて", EGGS | {"title": "電球"}),
+        ("母に牛乳買ってきてって頼まれたけどリストに入れといて", EGGS | {"title": "牛乳"}),
+        ("姉に薬飲んでって言われてやることに追加して", {"kind": "ADD_TASK", "title": "薬"}),
+        ("卵買ってきてって頼まれたからリストに入れて", EGGS | {"title": "卵"}),
+        (
+            "母に卵買ってきてって言われた、リストに入れて、牛乳も買ってきてって",
+            EGGS | {"title": "卵"},
+        ),
+        ("母に掃除してって言われたから掃除したよ", CLEANED | {"title": "掃除"}),
     ],
 )
 def test_own_words_beside_someone_elses_are_kept(message: str, draft: dict[str, Any]) -> None:
