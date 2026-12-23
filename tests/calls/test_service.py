@@ -2,6 +2,7 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -739,6 +740,53 @@ def test_synthesis_failure_retries_with_the_same_voice(monkeypatch: pytest.Monke
     assert tries == 2
     assert spoken == [("다시 해 보자.", AUSTIN_ID)]
     assert call.voice_id == AUSTIN_ID  # 음성은 바뀌지 않았다
+
+
+@pytest.mark.parametrize(
+    ("voice_source", "missing", "expected"),
+    [
+        # 고른 음성이 없어 페르소나 음성으로 바꾼 뒤의 합성 실패는 바꾼 음성으로 다시 시도한다
+        ("default", {PICKED_ID}, [PICKED_ID, AUSTIN_ID, AUSTIN_ID]),
+        # 대체가 남아 있어도 합성 실패로는 음성을 바꾸지 않는다
+        ("default", set[str](), [PICKED_ID, PICKED_ID]),
+        ("cloned", set[str](), [PICKED_ID, PICKED_ID]),
+    ],
+)
+def test_only_a_missing_voice_moves_to_the_next_fallback(
+    monkeypatch: pytest.MonkeyPatch, voice_source: Any, missing: set[str], expected: list[str]
+) -> None:
+    """음성이 없으면 대체 목록의 다음 음성으로, 합성이 실패하면 같은 음성으로 다시 시도한다."""
+    monkeypatch.setattr(asyncio, "sleep", cast(Any, lambda *_: _noop()))
+    call, _ = make_persona_call(
+        persona="dad",
+        voice_id=PICKED_ID,
+        voice_source=voice_source,
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+    )
+    tried: list[str | None] = []
+    failed = False
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        nonlocal failed
+        tried.append(voice_id)
+        if voice_id in missing:
+            raise ProblemError(404, "VOICE_NOT_FOUND", "x")
+        if not failed:
+            failed = True
+            raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+        yield b"\x00\x00"
+
+    call.deps = replace(call.deps, speak=speak)
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("안녕")]
+
+    assert asyncio.run(run()) == [b"\x00\x00"]
+    assert tried == expected
+    assert call.voice_id == expected[-1]
 
 
 def test_partial_failure_is_not_retried_to_avoid_duplicate_audio() -> None:
