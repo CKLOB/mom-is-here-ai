@@ -280,10 +280,20 @@ def _log_removed(think: _ThinkFilter, model: str) -> None:
         )
 
 
-def _answer(payload: dict[str, Any], model: str) -> str:
+def _answer(payload: dict[str, Any], model: str, *, drop_truncated: bool = False) -> str:
     think = _ThinkFilter()
     text = think.feed(_text(payload)) + think.flush()
     _log_removed(think, model)
+    if drop_truncated:
+        length = payload["choices"][0].get("finish_reason") == "length"
+        if think._thinking or length:
+            logger.warning(
+                "AI Hub truncated answer reason=%s model=%s request_id=%s",
+                "length" if length else "unclosed_reasoning",
+                model,
+                request_id.get(),
+            )
+            return ""
     return text
 
 
@@ -316,6 +326,7 @@ def _json_response(response: httpx.Response) -> dict[str, Any]:
 
 
 def complete(settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int) -> str:
+    """한 번에 받은 답변. 중간에 끊긴 답변은 쓸 수 없으므로 빈 문자열이다."""
     try:
         with _slot(settings), http_client() as client:
             response = _post(
@@ -324,7 +335,7 @@ def complete(settings: Settings, *, model: str, system: str, prompt: str, max_to
                 _body(model, system, [{"role": "user", "content": prompt}], max_tokens),
                 timeout=20,
             )
-            return _answer(_json_response(response), model)
+            return _answer(_json_response(response), model, drop_truncated=True)
     except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as e:
         raise _error(e) from e
 
