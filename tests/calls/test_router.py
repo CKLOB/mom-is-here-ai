@@ -1186,6 +1186,26 @@ def test_nonempty_partial_transcript_resets_silence_timer(
     assert 350 <= r.spoken_at[1] <= 350.5
 
 
+def test_silence_prompt_count_resets_after_user_speaks_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """물은 뒤 사용자가 다시 말하거나 AI가 새로 답하면 침묵 안내 횟수가 0으로 돌아가, 다음
+    침묵도 150초를 다 기다린 뒤에야 한 번 더 묻는다(60초만 조용해서는 끊지 않는다). 그
+    두 번째 안내 뒤에도 계속 조용하면 30초 뒤에 끝낸다."""
+    script = [(155.0, "안녕")]
+    r = talk(monkeypatch, script, None, end=400, replies=["그래."])
+    prompts = [i for i, s in enumerate(r.spoken) if s == service.SILENCE_PROMPT["ko"]]
+    assert len(prompts) == 2
+    # 첫 안내는 150초. 사용자가 5초 뒤(155.0) 답해서 되돌아가지 않았다면 그로부터 30초 뒤인
+    # 185.0에 바로 끝났을 것이다 - 대신 다시 150초를 다 기다린 뒤 305.0에 두 번째 안내가
+    # 온다(침묵은 0.5초마다 확인한다)
+    assert 150.0 <= r.spoken_at[prompts[0]] <= 150.5
+    assert 305.0 <= r.spoken_at[prompts[1]] <= 305.5
+    # 두 번째 안내 뒤 계속 조용하면 30초 뒤에 끝낸다
+    assert r.spoken[-1] == service.SILENCE_END["ko"]
+    assert r.spoken_at[prompts[1]] + 30.0 <= r.spoken_at[-1] <= r.spoken_at[prompts[1]] + 30.5
+
+
 def test_silence_does_not_end_call_after_crisis_signal(monkeypatch: pytest.MonkeyPatch) -> None:
     """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다. 시각은 가짜 시계로 잰다."""
     script = [(1.0, "나 자살하고 싶어"), (220.0, "듣고 있어?")]
