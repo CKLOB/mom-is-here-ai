@@ -4,10 +4,11 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
+from contextlib import aclosing, asynccontextmanager, closing, contextmanager, suppress
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any
@@ -215,6 +216,85 @@ def _error(error: Exception) -> ProblemError:
     return ProblemError(503, "UPSTREAM_UNAVAILABLE", "LLM provider unavailable", retryable=True)
 
 
+_THINK_TAGS = ("<think>", "</think>")
+_THINK_TAG = re.compile("|".join(_THINK_TAGS), re.IGNORECASE)
+_THINK_CLOSE = re.compile(_THINK_TAGS[1], re.IGNORECASE)
+
+
+class _ThinkFilter:
+    """답변에 섞여 온 추론 블록(<think>…</think>)을 거른다. 답변 하나에 하나씩 만든다.
+
+    태그가 될 수 있는 꼬리만 붙잡고 나머지는 받는 대로 내보낸다. 닫히지 않은 추론은 버린다.
+    여는 태그 없이 </think>만 오면 아직 내보내지 않은 앞부분을 버린다. 비스트림은 답변을 한 번에
+    넣으므로 앞부분이 모두 빠지지만, 스트림에서 이미 내보낸 조각은 되돌릴 수 없다.
+    """
+
+    def __init__(self) -> None:
+        self._held = ""
+        self._thinking = False
+        # 답변 맨 앞과 태그 뒤의 공백을 뺀다. 태그 앞 글자와 붙어 버리면 그대로 둔다
+        self._trim = True
+        self._after_space = True
+        self.removed = False
+
+    def _visible(self, text: str) -> str:
+        if self._trim:
+            text = text.lstrip()
+        if text:
+            self._trim = False
+            self._after_space = text[-1].isspace()
+        return text
+
+    def feed(self, chunk: str) -> str:
+        text, self._held = self._held + chunk, ""
+        out = ""
+        while tag := (_THINK_CLOSE if self._thinking else _THINK_TAG).search(text):
+            opening = tag.group().lower() == _THINK_TAGS[0]
+            if opening:
+                out += self._visible(text[: tag.start()])
+            elif not self._thinking:
+                out, self._after_space = "", True
+            self._trim = self._after_space
+            self._thinking = opening
+            self.removed = True
+            text = text[tag.end() :]
+        at = text.rfind("<")
+        if at >= 0 and any(t.startswith(text[at:].lower()) for t in _THINK_TAGS):
+            text, self._held = text[:at], text[at:]
+        return out if self._thinking else out + self._visible(text)
+
+    def flush(self) -> str:
+        """붙잡아 둔 꼬리. 태그가 되지 못했으면 답변 글자다."""
+        text, self._held = self._held, ""
+        return "" if self._thinking else self._visible(text)
+
+
+def _log_removed(think: _ThinkFilter, model: str) -> None:
+    # 추론 내용은 남기지 않는다
+    if think.removed:
+        logger.warning(
+            "AI Hub reasoning removed model=%s unclosed=%s request_id=%s",
+            model,
+            think._thinking,
+            request_id.get(),
+        )
+
+
+def _answer(payload: dict[str, Any], model: str) -> str:
+    think = _ThinkFilter()
+    text = think.feed(_text(payload)) + think.flush()
+    _log_removed(think, model)
+    return text
+
+
+# 스트림 답변이 비면 한 번만 다시 요청한다
+_STREAM_ATTEMPTS = 2
+
+
+def _empty_answer() -> ProblemError:
+    return ProblemError(503, "UPSTREAM_UNAVAILABLE", "LLM answer is empty", retryable=True)
+
+
 def _text(payload: dict[str, Any]) -> str:
     try:
         value = payload["choices"][0]["message"]["content"]
@@ -244,7 +324,7 @@ def complete(settings: Settings, *, model: str, system: str, prompt: str, max_to
                 _body(model, system, [{"role": "user", "content": prompt}], max_tokens),
                 timeout=20,
             )
-            return _text(_json_response(response))
+            return _answer(_json_response(response), model)
     except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as e:
         raise _error(e) from e
 
@@ -287,7 +367,7 @@ def complete_json[T: BaseModel](
                 ),
                 timeout=timeout,
             )
-            return output.model_validate_json(_text(_json_response(response)), strict=True)
+            return output.model_validate_json(_answer(_json_response(response), model), strict=True)
     except (ValidationError, ValueError):
         return None
     except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as e:
@@ -297,6 +377,35 @@ def complete_json[T: BaseModel](
 def stream(
     settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
 ) -> Iterator[str]:
+    """추론을 거른 답변 조각을 내보낸다.
+
+    추론만 하다 끝나는 등 답이 비면 한 번 다시 요청하고, 또 비면 재시도 가능한 오류를 던진다.
+    """
+    for _ in range(_STREAM_ATTEMPTS):
+        think = _ThinkFilter()
+        answered = False
+        with closing(
+            _stream_raw(
+                settings, model=model, system=system, messages=messages, max_tokens=max_tokens
+            )
+        ) as chunks:
+            for chunk in chunks:
+                if text := think.feed(chunk):
+                    answered = True
+                    yield text
+        if text := think.flush():
+            answered = True
+            yield text
+        _log_removed(think, model)
+        if answered:
+            return
+        logger.warning("AI Hub empty answer model=%s request_id=%s", model, request_id.get())
+    raise _empty_answer()
+
+
+def _stream_raw(
+    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
+) -> Generator[str]:
     started = time.monotonic()
     try:
         with (
@@ -348,6 +457,35 @@ def stream(
 async def astream(
     settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
 ) -> AsyncIterator[str]:
+    """추론을 거른 답변 조각을 내보낸다.
+
+    추론만 하다 끝나는 등 답이 비면 한 번 다시 요청하고, 또 비면 재시도 가능한 오류를 던진다.
+    """
+    for _ in range(_STREAM_ATTEMPTS):
+        think = _ThinkFilter()
+        answered = False
+        async with aclosing(
+            _astream_raw(
+                settings, model=model, system=system, messages=messages, max_tokens=max_tokens
+            )
+        ) as chunks:
+            async for chunk in chunks:
+                if text := think.feed(chunk):
+                    answered = True
+                    yield text
+        if text := think.flush():
+            answered = True
+            yield text
+        _log_removed(think, model)
+        if answered:
+            return
+        logger.warning("AI Hub empty answer model=%s request_id=%s", model, request_id.get())
+    raise _empty_answer()
+
+
+async def _astream_raw(
+    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
+) -> AsyncGenerator[str]:
     started = time.monotonic()
     try:
         async with (

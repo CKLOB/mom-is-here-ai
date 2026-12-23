@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 import time
@@ -94,8 +95,6 @@ def test_sync_stream(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_async_stream(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-
     content = 'data: {"choices":[{"delta":{"content":"안녕"}}]}\n\ndata: [DONE]\n\n'
     real = httpx.AsyncClient
     monkeypatch.setattr(
@@ -226,3 +225,136 @@ def test_concurrency_limit_is_configurable(monkeypatch: pytest.MonkeyPatch) -> N
         )
     assert results == ["hello", "hello"]
     assert maximum == 2
+
+
+ANSWERS = [
+    ("안녕. 반가워", "안녕. 반가워"),
+    ("<think>속마음</think>\n\n답이야", "답이야"),
+    ("\n<THINK>속마음</Think> 답이야", "답이야"),
+    ("<think>가</think>\n<think>나</think>\nIt's ok", "It's ok"),
+    ("먼저.<think>속마음</think> 다음.", "먼저. 다음."),
+    ("먼저. <think>속마음</think> 다음.", "먼저. 다음."),
+    ("大丈夫。<think>内心 < 3 </thin </think>ゆっくりね", "大丈夫。ゆっくりね"),
+    ("먼저. <think>끝나지 않은 속마음 </thin", "먼저. "),
+    ("1 < 2, <b>, <thin, <thinking>, <3 <", "1 < 2, <b>, <thin, <thinking>, <3 <"),
+    ("<<think>속마음</think>답", "<답"),
+]
+
+
+def _sse(chunks: list[str]) -> str:
+    lines = [json.dumps({"choices": [{"delta": {"content": c}}]}) for c in chunks]
+    return "".join(f"data: {line}\n\n" for line in [*lines, "[DONE]"])
+
+
+def _streams(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[httpx.Request]:
+    """요청마다 answers를 차례로 스트림한다. 받은 요청 목록을 돌려준다."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text=_sse(answers[len(requests) - 1]))
+
+    transport = httpx.MockTransport(respond)
+    _client(monkeypatch, transport)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real(transport=transport, **kwargs))
+    return requests
+
+
+def _collect(kind: str) -> list[str]:
+    if kind == "stream":
+        return list(ai_hub.stream(SETTINGS, model="m", system="s", messages=[], max_tokens=50))
+
+    async def collect() -> list[str]:
+        chunks = ai_hub.astream(SETTINGS, model="m", system="s", messages=[], max_tokens=50)
+        return [chunk async for chunk in chunks]
+
+    return asyncio.run(collect())
+
+
+@pytest.mark.parametrize(("raw", "answer"), ANSWERS)
+def test_think_filter_is_independent_of_chunk_boundaries(raw: str, answer: str) -> None:
+    cuts = range(len(raw) + 1)
+    splits = [[raw[:i], raw[i:j], raw[j:]] for i in cuts for j in cuts[i:]]
+    for chunks in [[raw], list(raw), *splits]:
+        think = ai_hub._ThinkFilter()
+        assert "".join([*map(think.feed, chunks), think.flush()]) == answer, chunks
+
+
+def test_think_filter_does_not_delay_plain_answer() -> None:
+    think = ai_hub._ThinkFilter()
+    assert [think.feed(c) for c in ("안", "녕 <", "3")] == ["안", "녕 ", "<3"]
+
+
+@pytest.mark.parametrize("kind", ["stream", "astream"])
+def test_streams_drop_reasoning_and_log_only_the_fact(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    logs: list[str] = []
+    monkeypatch.setattr(ai_hub.logger, "warning", lambda msg, *args: logs.append(msg % args))
+    requests = _streams(monkeypatch, ["<th", "ink>속마", "음</thi", "nk>\n", "괜찮아", "?"])
+    assert _collect(kind) == ["괜찮아", "?"]
+    assert len(requests) == 1
+    assert len(logs) == 1
+    assert "속마" not in logs[0]
+
+
+@pytest.mark.parametrize("kind", ["stream", "astream"])
+@pytest.mark.parametrize("empty", [["<think>109에 ", "전화하라고"], ["\n"], []])
+def test_empty_stream_is_requested_once_more(
+    monkeypatch: pytest.MonkeyPatch, kind: str, empty: list[str]
+) -> None:
+    requests = _streams(monkeypatch, empty, ["109에 전화해"])
+    assert _collect(kind) == ["109에 전화해"]
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("kind", ["stream", "astream"])
+def test_stream_empty_twice_is_retryable_failure(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    requests = _streams(monkeypatch, ["<think>가"], ["<think>나"])
+    with pytest.raises(ProblemError) as error:
+        _collect(kind)
+    assert (error.value.code, error.value.retryable) == ("UPSTREAM_UNAVAILABLE", True)
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("raw", "answer"),
+    [
+        *ANSWERS,
+        ("여는 태그 없는 속마음</think>\n답이야", "답이야"),
+        ("<think>가</think>나</think> 답이야", "답이야"),
+        ("<think>끝나지 않은 속마음", ""),
+    ],
+)
+def test_complete_drops_reasoning(monkeypatch: pytest.MonkeyPatch, raw: str, answer: str) -> None:
+    payload = {"choices": [{"message": {"content": raw}}]}
+    _client(monkeypatch, httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
+    assert ai_hub.complete(SETTINGS, model="m", system="s", prompt="p", max_tokens=50) == answer
+
+
+@pytest.mark.parametrize(
+    ("raw", "answer"),
+    [
+        ('<think>{"text":"속마음"}</think>\n{"text":"답"}', Answer(text="답")),
+        ('<think>{"text":"속마음"}', None),
+    ],
+)
+def test_complete_json_drops_reasoning(
+    monkeypatch: pytest.MonkeyPatch, raw: str, answer: Answer | None
+) -> None:
+    payload = {"choices": [{"message": {"content": raw}}]}
+    _client(monkeypatch, httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
+    result = ai_hub.complete_json(
+        SETTINGS,
+        model="m",
+        system="s",
+        prompt="p",
+        output=Answer,
+        max_tokens=50,
+        timeout=5,
+        image=None,
+    )
+    assert result == answer
