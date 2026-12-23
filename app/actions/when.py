@@ -255,6 +255,52 @@ _CLOCK = tuple(
         r"(?:\s+(?:in the|at|this)\s+[a-z]+)?\s*$",
     )
 )
+# 문장 안의 "from 2 to 4", "at 7". 뒤에 다른 낱말이 오면 "to 4 people"일 수 있어 보지 않는다
+_EN_BARE = re.compile(
+    rf"\b(?:from|to|at|till|until)\s+(?P<h>\d{{1,2}}|{_EN_NUMBER})\b"
+    r"(?=\s*(?:$|[,.!?]|(?:to|on|at|not|instead|please|today|tomorrow|now)\b))(?![:.]\d)"
+)
+_IN_SENTENCE = tuple(re.compile(rf"(?:{p.pattern})(?:\s*[ap]\.?m\b\.?)?") for p in _CLOCK[:-1])
+
+
+def clocks(text: str) -> list[str]:
+    """문장에서 시각을 말한 글자들."""
+    rest = _plain(text)
+    found = []
+    for pattern in _IN_SENTENCE:
+        found += [m.group().strip() for m in pattern.finditer(rest)]
+        rest = pattern.sub(" ", rest)
+    return [*found, *(m["h"] for m in _EN_BARE.finditer(rest))]
+
+
+# 시각 바로 앞의 "아침", "매일 저녁에"와 바로 뒤의 "in the morning"
+HALF_DAY_BEFORE = re.compile(
+    rf"(?:{'|'.join(p.pattern for p in (_AM, _PM, _NIGHT, _NOON))})"
+    r"(?:\s?(?:에|마다|の|に|、|,|at\b|around\b|by\b))?\s?$"
+)
+HALF_DAY_AFTER = re.compile(
+    r"\s?(?:(?:in the|at|this|tomorrow|every)\s)?(?:morning|afternoon|evening|night)\b"
+)
+
+
+def half_day(text: str) -> str:
+    """말에 있는 "오전", "저녁" 같은 때. am, pm, night, noon 가운데 하나이고 없으면 빈 글자다."""
+    return _half_day(_plain(text))
+
+
+def _hinted(hint: str, hour: int) -> str:
+    """시각에 붙지 않은 "아침", "저녁"이 이 시각에도 맞는 말이면 그 때.
+
+    "아침 회의 2시로"의 2시는 오후이고, "점심 약속 9시로"의 9시는 알 수 없다.
+    """
+    half = half_day(hint)
+    fits = {
+        "am": 5 <= hour <= 11 or "새벽" in hint,
+        "pm": True,
+        "night": 6 <= hour <= 11,
+        "noon": not 7 <= hour <= 9,
+    }
+    return half if fits.get(half) else ""
 
 
 def _half_day(text: str) -> str:
@@ -264,11 +310,12 @@ def _half_day(text: str) -> str:
     return ""
 
 
-def clock(text: str, *, hint: str = "", guess: str | None = None) -> dt.time | None:
+def clock(text: str, *, part: str = "", hint: str = "", guess: str | None = None) -> dt.time | None:
     """말한 시각. 모르거나 어느 날의 시각인지 갈리면(자정, 밤 12시) None이다.
 
-    오전·오후를 말하지 않았으면 hint(일의 이름)의 "저녁"이나 "아침"을 보고, 없으면 1~6시는 오후,
-    12시는 낮으로 본다. 7~11시는 모델이 문맥으로 고른 guess가 같은 시각의 오후일 때만 오후로 본다.
+    오전·오후를 말하지 않았으면 part(시각 바로 앞뒤의 말)와 hint(일의 이름이나 날짜)의 "저녁"이나
+    "아침"을 보고, 없으면 1~6시는 오후, 12시는 낮으로 본다. 7~11시는 모델이 문맥으로 고른 guess가
+    같은 시각의 오후일 때만 오후로 본다.
     """
     text = _plain(text)
     if re.search(r"정오|(?<![a-z])noon|正午", text):
@@ -280,7 +327,7 @@ def clock(text: str, *, hint: str = "", guess: str | None = None) -> dt.time | N
     try:
         minute = 30 if got.get("half") else _number(got["m"]) if got.get("m") else 0
         hour = _number(m["h"])
-        half_day = _half_day(text) or _half_day(_plain(hint))
+        half_day = _half_day(text) or _half_day(_plain(part)) or _hinted(hint, hour)
         if 12 < hour < 24 or hour == 0 or m["h"].startswith("0"):
             return dt.time(hour, minute)
         spoken = dt.time(hour % 12, minute)
@@ -377,7 +424,13 @@ _COUNTED = (_KO_EVERY, *(p for _, p in _EVERY))
 _EVERY_NAMED = (
     (2, re.compile(r"격일|\bevery other day\b|隔日")),
     (14, re.compile(r"격주|\bevery other week\b|隔週")),
-    (1, re.compile(r"매일|날마다|\bevery ?day\b|\bdaily\b|毎日")),
+    (
+        1,
+        re.compile(
+            r"매일|날마다|(?:아침|저녁|밤)마다|\bevery ?day\b|\bdaily\b|毎[日朝晩]"
+            r"|\bevery (?:morning|afternoon|evening|night)\b"
+        ),
+    ),
     (
         7,
         re.compile(

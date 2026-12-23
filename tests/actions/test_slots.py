@@ -388,7 +388,9 @@ def test_time_the_model_left_out_is_found(
     ],
 )
 def test_time_of_something_else_is_not_the_old_time(message: str, draft: dict[str, Any]) -> None:
-    assert only(message, UPDATE | draft).time is None
+    c = only(message, UPDATE | draft)
+
+    assert (c.time, c.new_time) == (None, "17:00")
 
 
 def test_times_are_not_mixed_between_commands() -> None:
@@ -406,7 +408,7 @@ def test_times_are_not_mixed_between_commands() -> None:
     ("message", "expected"),
     [
         ("change my haircut from 2 to 4", ("haircut", None, "14:00", None, "16:00")),
-        ("Can you move the piano lesson from 3 to 5:30?", ("piano lesson", None, "15:00", None, "17:30")),
+        ("can you move my class from 3 to 5:30?", ("class", None, "15:00", None, "17:30")),
         ("book club should be on saturday instead", ("book club", None, None, "2026-12-26", None)),
         ("The dinner should be at 7 instead", ("dinner", None, None, None, "19:00")),
     ],
@@ -471,3 +473,12 @@ def test_change_with_an_order_is_an_order(message: str, draft: dict[str, Any]) -
     kind = draft.get("kind", "UPDATE_EVENT")
 
     assert only(message, UPDATE | draft).kind == kind
+
+
+def test_two_pills_at_the_same_hour_keep_their_part_of_day() -> None:
+    draft = {"kind": "ADD_TASK", "title": "약 먹기", "timeText": "8시"}
+    model = Model(draft | {"repeatText": "매일 아침"}, draft | {"repeatText": "매일 저녁"})
+
+    pills = plan(req("매일 아침 8시랑 저녁 8시에 약 먹기 넣어줘"), model).commands
+
+    assert [c.time for c in pills] == ["08:00", "20:00"]
