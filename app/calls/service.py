@@ -10,6 +10,7 @@
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import time
 import unicodedata
@@ -50,12 +51,20 @@ logger = logging.getLogger(__name__)
 
 # (앱 오디오, 언어) → 부분·확정 전사
 Transcribe = Callable[[AsyncIterator[bytes], Language], AsyncIterator[Heard]]
-# (문장, 음성 ID, 언어) → PCM 오디오 조각
-Speak = Callable[[str, str | None, Language], AsyncIterator[bytes]]
+# (문장, 음성 ID, 언어, ElevenLabs voice_settings) → PCM 오디오 조각. voice_settings 없으면
+# 제공자 기본값
+Speak = Callable[[str, str | None, Language, Mapping[str, float] | None], AsyncIterator[bytes]]
 # (system, messages) → 답변 텍스트 조각
 Reply = Callable[[str, list[MessageParam]], AsyncIterator[str]]
 # (질문, familyId) → 가족 지식과 공통 지식. 동기 DB 호출이라 스레드에서 부른다
 Retrieve = Callable[[str, str | None], Sequence[SearchHit]]
+
+# 페르소나별 ElevenLabs voice_settings 시작값(청취 테스트 전). style>0은 지연이 늘 수 있어
+# 0으로 둔다. 복제 음색·커스텀 페르소나·AI 고지용 중립 음성에는 적용하지 않는다
+VOICE_SETTINGS: dict[str, dict[str, float]] = {
+    "mom": {"stability": 0.40, "similarity_boost": 0.75, "style": 0.0, "speed": 1.0},
+    "dad": {"stability": 0.50, "similarity_boost": 0.75, "style": 0.0, "speed": 0.95},
+}
 
 
 class CallSummary(CamelModel):
@@ -78,6 +87,8 @@ class CallDeps:
     summarize: Summarize
     # 티켓 persona → 기본 음성 ID. 없는 persona는 기본 합성 음성이다
     persona_voices: Mapping[str, str | None] = field(default_factory=dict)
+    # 기본 음성이 실패했을 때 이어갈 음성 ID. 없는 persona는 대체 없이 그대로 오류를 올린다
+    persona_voice_fallbacks: Mapping[str, str | None] = field(default_factory=dict)
     knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
 
 
@@ -126,13 +137,39 @@ _PERSONA_KO = {
         "말투는 다정하고 친근한 한국 엄마 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
         "'그랬구나', '아이고' 처럼 다정한 말버릇을 자연스럽게 섞고, "
         "'~했어?', '~해 볼까', '~하면 좋을 것 같아' 처럼 편하게 묻고 권한다. "
-        "상대 이름을 모르니 '얘', '우리 애'처럼 자식을 가리키는 말을 붙이지 않는다."
+        "상대 이름을 모르니 '얘', '우리 애'처럼 자식을 가리키는 말을 붙이지 않는다. "
+        "기분 좋은 이야기에는 장난스럽게 받아치기도 한다. 힘들거나 진지한 이야기에는 "
+        "장난치지 않는다."
     ),
     "dad": (
         "말투는 차분하지만 다정한 한국 아빠 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
         "무뚝뚝하게 바로 설명부터 하지 않고, 짧은 공감 한마디로 먼저 받아 준 뒤 챙겨 준다."
     ),
 }
+# 아빠 음성이 Austin(경상도 억양)일 때 쓰는 말투. 복제 음색·대체 음성으로 바뀌면 위
+# _PERSONA_KO["dad"](standard)를 대신 쓴다 - 음성과 말투가 어긋나지 않게 한다
+DAD_GYEONGSANG_RULE = (
+    "[역할: 아빠]\n"
+    "말수는 적지만 속정 깊은 경상도 아빠 말투다. 짧게 받아 주고, 도울 게 있으면 담백하게 "
+    "알려 준다.\n"
+    "일상에서 쓰는 자연스러운 경상도 말을 쓴다. 누구나 알아들을 정도로만 쓰고 과장하지 "
+    "않는다.\n"
+    "'뭐, 왜, 어디, 언제, 누구, 어떻게'가 들어간 질문은 '-노'로 끝낸다. 예: 뭐 하노, "
+    "와 그라노.\n"
+    "예나 아니오로 답하는 질문은 '-나'로 끝낸다. 예: 밥 묵었나, 집에 왔나.\n"
+    "'맞나', '개안타', '고생했다', '그래' 같은 말을 가끔 섞는다. 같은 말을 연달아 쓰지 "
+    "않는다.\n"
+    "자기를 가리킬 때는 '아빠'라고 한다. 차갑거나 윽박지르듯 말하지 않는다. '문디', "
+    "'가시나', '머스마' 같은 말은 쓰지 않는다.\n"
+    "요리 순서, 숫자, 안전 안내는 헷갈리지 않게 표준어에 가깝게 또박또박 말한다. 위험한 "
+    "상황에서는 사투리와 장난을 줄이고 분명하게 말한다.\n"
+    "말투 참고용 예시다. 문장을 그대로 베끼지 않는다.\n"
+    "사용자: 나 오늘 면접 망한 것 같아. / 너: 맞나. 고생했다. 오늘은 고마 푹 쉬라.\n"
+    "사용자: 밥 아직 안 먹었어. / 너: 아직도 안 묵었나. 라면이라도 하나 끓이 무라.\n"
+    "사용자: 나 오늘 칭찬받았어! / 너: 이야, 잘했네. 뭐 해서 칭찬받았노?\n"
+    "사용자: 변기가 막혔어. / 너: 일단 물 더 내리지 마라. 뚫어뻥 있나?\n"
+    "사용자: 이제 끊을게. / 너: 어, 그래. 얼른 쉬라."
+)
 PERSONA_RULE: dict[Language, dict[str, str]] = {
     "ko": _PERSONA_KO,
     "en": {
@@ -209,6 +246,15 @@ CRISIS_WAIT: dict[Language, str] = {
     "ko": "괜찮아, 천천히 말해도 돼.",
     "en": "It's okay, take your time.",
     "ja": "大丈夫、ゆっくりでいいよ。",
+}
+# 아빠 음성이 Austin(경상도)일 때 위 고정 문장 대신 쓴다. CLOSING은 빠졌다 - 최대 통화
+# 시간 종료는 격식 없는 안내라 표준 문구를 그대로 쓴다
+DAD_GYEONGSANG_FIXED = {
+    "retry": "어, 잠깐 안 들렸다. 다시 말해 봐라.",
+    "silence_prompt": "여보세요? 듣고 있나?",
+    "silence_end": "바쁜갑네. 나중에 또 통화하자.",
+    "crisis_wait": "개안타. 천천히 말해도 된다.",
+    "fallback": "그거는 아빠가 말하기 좀 그렇다. 다른 얘기 하자.",
 }
 # 통화 시작에 실제로 한 인사말을 시스템 프롬프트에 남긴다. 그러지 않으면 "뭐 해?"라고 전화를
 # 받아 놓고 바로 다음 답에서 그 말을 한 적 없는 것처럼 군다(#110)
@@ -368,6 +414,13 @@ _FIRST_LINE_KO: dict[str, dict[str, str]] = {
         "night": "어, 안 자고 있었냐?",
     },
 }
+# 아빠 음성이 Austin(경상도)일 때 쓰는 첫마디. 시간대별로 후보 중 하나를 무작위로 고른다
+_FIRST_LINE_DAD_GYEONGSANG: dict[str, list[str]] = {
+    "morning": ["어, 일어났나?", "여보세요. 잘 잤나?", "어, 아빠다. 아침은 묵었나?"],
+    "day": ["여보세요. 어, 뭐 하노?", "어, 아빠다. 밥은 묵었나?", "어, 지금 통화 되나?"],
+    "evening": ["어, 저녁은 묵었나?", "여보세요. 집에 왔나?", "어, 아빠다. 뭐 하고 있노?"],
+    "night": ["어, 아직 안 자나?", "여보세요. 안 자고 뭐 하노?", "어, 아빠다. 안 피곤하나?"],
+}
 
 
 def intro(
@@ -376,9 +429,13 @@ def intro(
     custom_relation: str | None,
     custom_voice: bool,
     language: Language = "ko",
+    dad_tone: Literal["standard", "gyeongsang"] = "standard",
 ) -> str:
     """통화 시작 고정 안내. 실기기 QA 피드백으로 AI라는 사실만 최대한 짧게 알리고, 바로
     그 역할(엄마·아빠 등) 말투로 받는다. LLM이 만들지 않으므로 빠지지 않는다 (ADR 0003 §2).
+
+    dad_tone이 gyeongsang이면(아빠 음성이 Austin일 때만) 경상도 첫마디 후보 중 하나를
+    무작위로 고른다.
     """
     label = custom_relation or _PERSONA_LABEL.get(persona or "", _DEFAULT_LABEL[language])
     relation = PARENT_LABEL[language].get(label, label)
@@ -390,6 +447,9 @@ def intro(
         return f"AIとの通話だってことだけ、先に伝えておくね。{voice}もしもし？{relation}だよ！"
     voice = " 목소리는 합성이야." if custom_voice else ""
     notice = f"AI 통화라는 것만 짧게 알려줄게.{voice}"
+    if not custom_relation and persona == "dad" and dad_tone == "gyeongsang":
+        line = random.choice(_FIRST_LINE_DAD_GYEONGSANG[_time_slot(_now().hour)])
+        return f"{notice} {line}"
     if not custom_relation and persona in _FIRST_LINE_KO:
         line = _FIRST_LINE_KO[persona][_time_slot(_now().hour)]
         return f"{notice} {line}"
@@ -597,6 +657,30 @@ class Call:
         self.language = ticket.language
         # 복제 음색이 persona 기본 음성보다 우선한다
         self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
+        # 기본 음성이 실패하면(VOICE_NOT_FOUND) 이걸로 이어간다. 복제 음색이면 대체가 없다 -
+        # 그 오류는 기존 경로대로 그대로 올라간다
+        self._voice_fallback = (
+            None if ticket.voice_id else deps.persona_voice_fallbacks.get(ticket.persona or "")
+        )
+        # 복제 음색·커스텀 페르소나에는 적용하지 않는다
+        self.voice_settings: Mapping[str, float] | None = (
+            None
+            if ticket.voice_id or ctx.custom_persona
+            else VOICE_SETTINGS.get(ticket.persona or "")
+        )
+        # 아빠 음성이 기본 음성(Austin)일 때만 경상도 말투를 쓴다. 복제 음색·커스텀 페르소나·
+        # 대체 음성으로 바뀌면(또는 처음부터 기본 음성이 설정 안 돼 있으면) 표준 말투다
+        self._dad_tone: Literal["standard", "gyeongsang"] = (
+            "gyeongsang"
+            if (
+                ticket.persona == "dad"
+                and ctx.custom_persona is None
+                and ticket.voice_id is None
+                and ticket.language == "ko"
+                and deps.persona_voices.get("dad")
+            )
+            else "standard"
+        )
         self.deps = deps
         # 이번 통화의 기록만 담는다. 지난 채팅(ctx.history)은 시스템 프롬프트의 참고 블록으로만 쓴다
         self.history: list[ChatTurn] = []
@@ -609,6 +693,7 @@ class Call:
             custom_relation=custom_relation,
             custom_voice=bool(ticket.voice_id),
             language=self.language,
+            dad_tone=self._dad_tone,
         )
         # 시스템 프롬프트의 맨 끝. 한국어 통화는 지난 채팅으로 끝난다
         self.prompt_tail = f"\n\n{_GREETING_NOTE[self.language].format(greeting=self.greeting)}"
@@ -636,10 +721,43 @@ class Call:
         # 다음 침묵 판단 한 번만 _SILENCE_GRACE_SECONDS로 늘릴지
         self._silence_grace = False
 
+    async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
+        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
+        답부터는 쭉 대체 음성을 쓴다. 복제 음색·커스텀 페르소나에는 대체가 없다
+        (self._voice_fallback이 그때는 None이라 바로 올라간다).
+        """
+        try:
+            async for pcm in self.deps.speak(
+                text, self.voice_id, self.language, self.voice_settings
+            ):
+                yield pcm
+        except ProblemError as e:
+            if e.code != "VOICE_NOT_FOUND" or not self._voice_fallback:
+                raise
+            logger.warning(
+                "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
+                self.ticket.sid,
+                exc_info=True,
+            )
+            self.voice_id = self._voice_fallback
+            self._voice_fallback = None
+            self._dad_tone = "standard"
+            async for pcm in self.deps.speak(
+                text, self.voice_id, self.language, self.voice_settings
+            ):
+                yield pcm
+
+    def _fixed(self, table: dict[Language, str], key: str) -> str:
+        """아빠 음성이 Austin(경상도)이면 DAD_GYEONGSANG_FIXED[key]를, 아니면 table[language]를
+        쓴다."""
+        if self.ticket.persona == "dad" and self._dad_tone == "gyeongsang":
+            return DAD_GYEONGSANG_FIXED[key]
+        return table[self.language]
+
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
         self.spoken.append(self.greeting)
-        async for pcm in self.deps.speak(self.greeting, self.voice_id, self.language):
+        async for pcm in self._speak_safely(self.greeting):
             await self._play(pcm)
         await _send(self.ws, Listening())
         try:
@@ -657,13 +775,11 @@ class Call:
         except* _TimeUp:
             # 제공자 비용 상한: 고정 문장으로 알린 뒤 end와 같이 요약하고 닫는다
             logger.info("최대 통화 시간에 닿아 통화를 끝낸다 sid=%s", self.ticket.sid)
-            async for pcm in self.deps.speak(CLOSING[self.language], self.voice_id, self.language):
+            async for pcm in self._speak_safely(CLOSING[self.language]):
                 await self.ws.send_bytes(pcm)
         except* _Silent:
             logger.info("오랜 침묵으로 통화를 끝낸다 sid=%s", self.ticket.sid)
-            async for pcm in self.deps.speak(
-                SILENCE_END[self.language], self.voice_id, self.language
-            ):
+            async for pcm in self._speak_safely(self._fixed(SILENCE_END, "silence_end")):
                 await self.ws.send_bytes(pcm)
         # end: 재생되지 못한 문장을 빼고 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
         now = time.perf_counter()
@@ -699,16 +815,12 @@ class Call:
                 self._silence_grace = False
                 prompts += 1
                 self._last_activity = time.perf_counter()
-                async for pcm in self.deps.speak(
-                    SILENCE_PROMPT[self.language], self.voice_id, self.language
-                ):
+                async for pcm in self._speak_safely(self._fixed(SILENCE_PROMPT, "silence_prompt")):
                     await self._play(pcm)
             elif idle >= _SILENCE_END_SECONDS:
                 if self._crisis:
                     self._last_activity = time.perf_counter()
-                    async for pcm in self.deps.speak(
-                        CRISIS_WAIT[self.language], self.voice_id, self.language
-                    ):
+                    async for pcm in self._speak_safely(self._fixed(CRISIS_WAIT, "crisis_wait")):
                         await self._play(pcm)
                     continue
                 raise _Silent
@@ -933,11 +1045,11 @@ class Call:
                 ].search(said)
                 if not ok:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                    sentence = FALLBACK[self.language]
+                    sentence = self._fixed(FALLBACK, "fallback")
                 if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
                     self.spoken.clear()
                 self.spoken.append(sentence)
-                async for pcm in self.deps.speak(sentence, self.voice_id, self.language):
+                async for pcm in self._speak_safely(sentence):
                     await self._play(pcm)
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
@@ -955,11 +1067,13 @@ class Call:
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
                 knowledge_min_score=self.deps.knowledge_min_score,
             )
-            persona = (
-                f" {PERSONA_RULE[self.language][self.ticket.persona]}"
-                if self.ticket.persona and not self.ctx.custom_persona
-                else ""
-            )
+            if self.ticket.persona and not self.ctx.custom_persona:
+                if self.ticket.persona == "dad" and self._dad_tone == "gyeongsang":
+                    persona = f" {DAD_GYEONGSANG_RULE}"
+                else:
+                    persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
+            else:
+                persona = ""
             system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}"
             if self.ticket.check_in:
                 # prompt()는 맨 앞 assistant 턴을 뺀다. AI가 먼저 물은 안부를 잊지 않게 되살린다
@@ -989,7 +1103,7 @@ class Call:
                     break
             if self.reply_failures > failures:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
-                await say(RETRY[self.language])
+                await say(self._fixed(RETRY, "retry"))
             else:
                 self.reply_failures = 0
                 if not blocked and rest.strip():
