@@ -45,7 +45,10 @@ class Settings(BaseSettings):
     task_model: str = ""
     # 부모 클론 인터뷰만 따로 정한다. 부모의 말 원문이 나가므로 task_model을 따라가지 않는다
     clone_model: str = ""
-    # reply_model, task_model, clone_model, call_turn_end가 함께 쓴다
+    # 냉장고 사진만 OpenGateway의 이 모델이 본다 (#169). 비우면 main_model이 본다. 집 안
+    # 사진이 나가므로 task_model을 따라가지 않는다. 켜는 절차는 docs/bench/fridge-models.md
+    vision_model: str = ""
+    # reply_model, task_model, clone_model, vision_model, call_turn_end가 함께 쓴다
     opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
@@ -130,11 +133,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _gateway_models_need_key(self) -> Self:
-        if (self.reply_model or self.task_model or self.clone_model) and not (
-            self.opengateway_api_key
-        ):
+        models = (self.reply_model, self.task_model, self.clone_model, self.vision_model)
+        if any(models) and not self.opengateway_api_key:
             raise ValueError(
-                "REPLY_MODEL, TASK_MODEL, CLONE_MODEL을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다"
+                "REPLY_MODEL, TASK_MODEL, CLONE_MODEL, VISION_MODEL을 쓰려면 "
+                "OPENGATEWAY_API_KEY가 필요합니다"
             )
         return self
 

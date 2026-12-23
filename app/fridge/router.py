@@ -1,9 +1,11 @@
+import logging
+
 from fastapi import APIRouter, Depends, Request
 from starlette.concurrency import run_in_threadpool
 
 from app import llm
 from app.auth import require_service_token
-from app.config import SettingsDep
+from app.config import Settings, SettingsDep
 from app.fridge.schemas import (
     FridgeDraft,
     FridgeResponse,
@@ -17,8 +19,12 @@ from app.fridge.service import (
     recognize_ingredients,
     recommend_dishes,
 )
-from app.language import FORM_PROPERTY
+from app.image_metadata import strip_metadata
+from app.language import FORM_PROPERTY, Language
+from app.llm import Image
 from app.upload import read_body
+
+logger = logging.getLogger(__name__)
 
 _auth = [Depends(require_service_token)]
 router = APIRouter(prefix="/fridge", tags=["fridge"], dependencies=_auth)
@@ -58,6 +64,18 @@ async def recognize(request: Request, settings: SettingsDep) -> FridgeResponse:
         request.headers.get("content-type", ""),
         await read_body(request, label="사진", max_bytes=MAX_IMAGE_BYTES),
     )
+    return await run_in_threadpool(recognize_photo, image, language, settings)
+
+
+def recognize_photo(image: Image, language: Language, settings: Settings) -> FridgeResponse:
+    """VISION_MODEL이 있으면 메타데이터를 지운 사진을 보낸다. 넘어간 지금 모델도 그 사진을 본다."""
+    vision_model = settings.vision_model
+    if vision_model:
+        try:
+            image = image[0], strip_metadata(*image)
+        except ValueError:  # 위치가 남았을 수 있는 사진은 새로 보내는 곳에 주지 않는다
+            logger.warning("사진의 메타데이터를 지울 수 없어 지금 모델이 본다")
+            vision_model = ""
 
     def call(system: str, prompt: str) -> FridgeDraft | None:
         return llm.complete_json(
@@ -68,9 +86,10 @@ async def recognize(request: Request, settings: SettingsDep) -> FridgeResponse:
             output=FridgeDraft,
             image=image,
             timeout=_TIMEOUT_SECONDS,
+            gateway_model=vision_model,
         )
 
-    return await run_in_threadpool(recognize_ingredients, call, language)
+    return recognize_ingredients(call, language)
 
 
 @recipes_router.post("", summary="확인된 재료로 요리·부족 재료·조리 단계 추천")
