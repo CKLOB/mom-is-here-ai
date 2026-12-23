@@ -1,6 +1,6 @@
 import pytest
 
-from app.calls.fragments import has_english_or_code, remove_fragments
+from app.fragments import has_english_or_code, remove_fragments
 
 
 @pytest.mark.parametrize(
