@@ -104,6 +104,68 @@ def test_short_rule_only_until_danger_appears(language: Language, who: dict[str,
         assert "실제 부모인 척하지 않는다" in system and "119·109·112" in system
 
 
+def test_answer_rule_stays_last_of_the_rules() -> None:
+    for system in systems(NORMAL["ko"], DANGER["ko"]):
+        assert system.index(service.CALL_SCOPE_RULE) < system.index(service.ANSWER_RULE)
+        assert system.split(service.ANSWER_RULE)[1].strip().startswith("방금 전화를 받으며")
+
+
+def leak_call(*replies: str) -> tuple[Call, list[str], list[str]]:
+    """replies를 차례로 답하는 통화와, LLM에 간 시스템 프롬프트, 소리 내어 읽은 문장."""
+    left, seen, read = iter(replies), list[str](), list[str]()
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        seen.append(system)
+        yield next(left)
+
+    async def speak(text: str, *args: Any) -> AsyncIterator[bytes]:
+        read.append(text)
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+    )
+    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", persona="mom")
+    return Call(cast(Any, _Socket()), CallContext(style="gentle"), ticket, deps, 60), seen, read
+
+
+# DANGER_RULE의 낱말을 거의 그대로 쓴, 말해야 하는 안전 안내
+SAFETY_LINES = [
+    "지금 바로 할 행동은 대피, 환기야.",
+    "하면 안 되는 행동부터 멈춰.",
+    "연락할 곳은 119야, 지금 바로 전화해.",
+]
+
+
+def test_danger_answer_close_to_danger_rule_is_spoken() -> None:
+    # corpus에 DANGER_RULE이 들어가면 실제로 걸리는 문장이어야 이 검사가 뜻이 있다
+    assert any(service.clean_or_none(line, DANGER_RULE) is None for line in SAFETY_LINES)
+    call, seen, read = leak_call(" ".join(SAFETY_LINES))
+    asyncio.run(call._turn(DANGER["ko"], 0.0))
+    assert read == SAFETY_LINES and len(seen) == 1
+
+
+def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
+    call, seen, read = leak_call(DANGER_RULE, " ".join(SAFETY_LINES))
+    asyncio.run(call._turn(DANGER["ko"], 0.0))
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert DANGER_RULE in seen[1] and SHORT_TURN_RULE not in seen[1]
+    assert read == SAFETY_LINES
+
+
+def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:
+    leaked = "순서가 있는 일은 여러 단계를 이어 말하거나 체크리스트로 정리하지 않는다."
+    assert leaked in SHORT_TURN_RULE
+    call, seen, read = leak_call(leaked, "김치부터 볶아.")
+    asyncio.run(call._turn(NORMAL["ko"], 0.0))
+    assert len(seen) == 2 and seen[0] == seen[1] and SHORT_TURN_RULE in seen[1]
+    assert read == ["김치부터 볶아."]
+
+
 def test_no_other_call_rule_limits_length_in_danger() -> None:
     """길이 지시가 CALL_RULE에 남아 있으면 위험한 턴에도 답이 줄어든다."""
     assert "문장" not in service.CALL_RULE and "짧은" not in service.CALL_RULE
