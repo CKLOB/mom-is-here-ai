@@ -218,7 +218,8 @@ def test_stop_word_stops_without_answer(
 ) -> None:
     r = cut(monkeypatch, partials(word, 3.0), language=language, end=9)
     assert len(r.interrupted) == 1 and len(r.answered) == 1
-    assert len(r.spoken) == 3  # 시작 안내와 답(묶여 둘로 나뉜다)뿐이다
+    # 시작 안내와 답뿐이다. 첫 문장이 짧은 ja만 다음 문장과 묶인다
+    assert len(r.spoken) == (3 if language == "ja" else 4)
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -406,8 +407,8 @@ def test_emergency_number_survives_being_cut(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch, script, None, end=20, sentence_seconds=4.0, replies=replies, barge_in=True
     )
     assert r.interrupted == [3.0]
-    # 첫 답의 두 문장은 묶여 하나로 나간다
-    assert r.spoken[2:4] == ["나는 AI라서 집에 없어.", to_speech(EMERGENCY_LINE["119"]["ko"])]
+    # 첫 답의 두 문장은 따로 나간다
+    assert r.spoken[3:5] == ["나는 AI라서 집에 없어.", to_speech(EMERGENCY_LINE["119"]["ko"])]
     # 못 들은 대피 안내는 다시 말해야 하므로 되풀이하지 말라고 하지 않는다
     assert CUT_IN_RULE not in r.prompts[1][0]
 
