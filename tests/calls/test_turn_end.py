@@ -103,6 +103,7 @@ def talk(
     search_seconds: float = 0.0,
     failures: tuple[int, ...] = (),
     tail_seconds: float = 0.0,
+    chunk_seconds: float = 0.0,
     context: CallContext | None = None,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
@@ -110,7 +111,7 @@ def talk(
     judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다. cut_ins는 끼어든 말인지 물을 때마다
     (걸리는 초, 판단)이고 None이면 묻지 않는다. interrupt_seconds는 앱에 멈춤을 보내는 시간이다.
     failures는 재시도 가능한 오류로 실패할 답변 생성의 차례(0부터)이고, tail_seconds는 답을 다 준 뒤
-    스트림이 끝나기까지의 시간이다."""
+    스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -156,7 +157,11 @@ def talk(
                 await asyncio.sleep(reply_seconds)
                 if len(result.answered) - 1 in failures:
                     raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "down", retryable=True)
-                yield next(answers, "그래.")
+                first, *more = next(answers, "그래.").split("|")
+                yield first
+                for chunk in more:
+                    await asyncio.sleep(chunk_seconds)
+                    yield chunk
                 await asyncio.sleep(tail_seconds)
             finally:
                 result.open_streams -= 1
