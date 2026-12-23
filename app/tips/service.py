@@ -99,16 +99,36 @@ class TipJudgement(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
-def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
+def generate[T](call: Callable[[], T | None], usable: Callable[[T], bool]) -> T | None:
+    """쓸 수 있는 출력이 나올 때까지 _ATTEMPTS번 만든다. 끝내 없거나 LLM 오류면 None이다."""
     try:
         for _ in range(_ATTEMPTS):
-            judgement = llm(in_language(_TASK, language), prompt)
-            if judgement and judgement.reason.strip():
-                return judgement
+            output = call()
+            if output is not None and usable(output):
+                return output
             logger.warning("노하우 검토 출력이 스키마와 맞지 않아 다시 생성한다")
     except ProblemError as e:
         logger.warning("노하우 검토 LLM 호출 실패: %s", e.code)
-    return TipJudgement(reliability="needs_check", safety_related=False, reason=_FALLBACK)
+    return None
+
+
+def safety_topics(text: str, *languages: Language) -> list[SafetyTopic]:
+    """한국어 목록에 languages의 목록을 더해 안전 관련 주제를 찾는다."""
+    extras = [_SAFETY_BY_LANGUAGE.get(language, {}) for language in languages]
+    return [
+        topic
+        for topic, pattern in _SAFETY.items()
+        if pattern.search(text) or any(topic in e and e[topic].search(text) for e in extras)
+    ]
+
+
+def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
+    judgement = generate(
+        lambda: llm(in_language(_TASK, language), prompt), lambda j: bool(j.reason.strip())
+    )
+    return judgement or TipJudgement(
+        reliability="needs_check", safety_related=False, reason=_FALLBACK
+    )
 
 
 def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
@@ -119,13 +139,7 @@ def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
         for field, found in (("title", title_pii), ("body", body_pii))
         for p in found
     ]
-    text = f"{req.title}\n{req.body}"
-    extra = _SAFETY_BY_LANGUAGE.get(req.language, {})
-    topics = [
-        topic
-        for topic, pattern in _SAFETY.items()
-        if pattern.search(text) or (topic in extra and extra[topic].search(text))
-    ]
+    topics = safety_topics(f"{req.title}\n{req.body}", req.language)
 
     # LLM에는 가린 글만 보낸다
     body = untagged(f"제목: {masked_title}\n본문: {masked_body}")
