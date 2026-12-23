@@ -189,3 +189,22 @@ def test_long_result_does_not_reject_the_request() -> None:
     text, _ = Chat("응").ask(ADDED | {"text": "가" * 1500, "undoable": True, "newField": 1})
 
     assert text
+
+
+def test_undo_answer_does_not_wait_for_the_model() -> None:
+    chat = Chat("우유를 장보기에서 지웠어.")
+    undone = {"kind": "UNDO", "status": "DONE", "text": "'우유' 장보기 항목 삭제를 되돌렸어요."}
+
+    text, _ = chat.ask(undone, message="방금 거 취소해줘")
+
+    assert text == undone["text"]
+    assert chat.system == ""  # 답변 모델을 부르지 않았다
+
+
+def test_undo_answer_keeps_the_emergency_notice() -> None:
+    chat = Chat("119에 바로 전화하고 밖으로 나가.")
+    undone = {"kind": "UNDO", "status": "DONE", "text": "'우유' 장보기 항목 삭제를 되돌렸어요."}
+
+    text, _ = chat.ask(undone, message="방금 거 취소해줘. 가스 냄새가 심하게 나")
+
+    assert "119" in text

@@ -3,7 +3,14 @@ from typing import Any
 
 import pytest
 
-from app.actions.results import ActionResult, agrees, fixed_answer, is_done, results_prompt
+from app.actions.results import (
+    ActionResult,
+    agrees,
+    direct_answer,
+    fixed_answer,
+    is_done,
+    results_prompt,
+)
 
 TODAY = date(2026, 12, 23)
 
@@ -239,3 +246,24 @@ def test_fixed_answer_and_prompt_tell_what_was_cut_off(language: Any) -> None:
     rule, tag = results_prompt([MILK], truncated=True)
     assert tag.count("\n") == 3 and "안 함" in tag and "나머지" in rule
     assert "나머지" not in "".join(results_prompt([MILK]))
+
+
+UNDONE = result("DONE", "'우유' 장보기 항목 삭제를 되돌렸어요.", kind="UNDO")
+
+
+def test_undo_is_answered_without_the_model() -> None:
+    """실제 모델은 되돌린 일을 반대로 말했다. 낱말로는 그 거짓을 가리지 못한다."""
+    assert direct_answer([UNDONE], "ko") == UNDONE.text
+    assert direct_answer([UNDONE], "en") == "Undone: 우유."
+    nothing = result("NOT_FOUND", "되돌릴 일이 없어요.", kind="UNDO")
+    assert "되돌릴 일이 없어요." in (direct_answer([nothing], "ko") or "")
+    assert direct_answer([MILK], "ko") is None
+    assert direct_answer([MILK, UNDONE], "ko") == f"{MILK.text}. {UNDONE.text}"
+
+
+def test_answer_rule_does_not_bring_up_being_an_ai_unasked() -> None:
+    rule, _ = results_prompt([MILK])
+
+    assert "먼저 꺼내지 않는다" in rule
+    # 사람인지 물으면 밝히는 규칙은 그대로다
+    assert "물으면" in rule and "AI라고" in rule
