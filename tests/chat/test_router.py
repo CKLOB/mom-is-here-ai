@@ -314,3 +314,20 @@ def test_knowledge_min_score_setting_filters_common_sources(
     name, done = events(res.text)[-1]
     assert name == "done" and done["sources"] == []
     assert "<참고자료>" not in seen["system"]
+
+
+@pytest.mark.parametrize(
+    ("message", "kept"),
+    [("나 원룸에 살아", ["원룸"]), ("가스 냄새가 나. 나 원룸에 살아", [])],
+    ids=["plain", "danger"],
+)
+def test_nothing_is_remembered_from_a_dangerous_chat(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, message: str, kept: list[str]
+) -> None:
+    monkeypatch.setattr(llm, "stream", fake_stream("그래. 위급하면 119에 전화해."))
+    monkeypatch.setattr(llm, "complete_json", lambda *a, **k: None)
+
+    res = client.post("/v1/chat", json=BODY | {"message": message, "remember": True}, headers=AUTH)
+
+    _, done = events(res.text)[-1]
+    assert [m["value"] for m in done.get("memories", [])] == kept

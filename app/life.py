@@ -91,6 +91,18 @@ class LifeCall(CamelModel):
     decisions: list[Text] = Field(default=[], max_length=5, description="통화에서 정한 일")
 
 
+class MemoryFact(CamelModel):
+    """사용자가 자기 이야기로 직접 말한 오래가는 생활 사실 하나 (ADR 0010). server가 저장한다."""
+
+    kind: str = Field(
+        description=(
+            "FOOD_AVOID(못 먹거나 안 먹는 음식), FOOD_LIKE(좋아하는 음식), HOME_TYPE(사는 집), "
+            "WASHER(세탁기), COOKTOP(조리기구). 늘어날 수 있으니 모르는 값은 버린다"
+        )
+    )
+    value: str = Field(description="음식이나 물건 이름. 15자 안팎의 낱말이고 문장이 아니다")
+
+
 class LifeContext(CamelModel):
     """요청한 회원 본인의 생활 정보. 목록이 null이면 확인하지 못한 것, 비어 있으면 없는 것이다."""
 
@@ -117,6 +129,11 @@ class LifeContext(CamelModel):
     )
     recent_calls: list[LifeCall] | None = Field(
         default=None, max_length=5, description="지난 AI 통화 요약. 최근 것부터"
+    )
+    memories: list[Text] | None = Field(
+        default=None,
+        max_length=50,
+        description="사용자가 전에 직접 말해 기억해 둔 것 (예: 못 먹거나 안 먹는 음식: 오이)",
     )
 
 
@@ -145,6 +162,13 @@ _CALENDAR_OFF = (
     " 캘린더는 아직 연결되지 않았다. 일정을 물으면 볼 수 없다고만 하지 말고, 앱에서 캘린더를 "
     "연결하면 일정을 보고 챙겨 줄 수 있다고 말한다."
 )
+_MEMORIES = (
+    " '기억해 둔 것'은 사용자가 전에 자기 이야기로 직접 말한 것이다. 답에 맞춰 쓰고, 이번 대화에서 "
+    "다르게 말하면 이번 말을 따른다. 못 먹거나 안 먹는 음식이 적혀 있으면 그 음식이나 그것이 든 "
+    "것을 권하지 않는다. 적힌 것이 전부는 아니므로 어떤 음식이 이 사람에게 안전하다고 장담하지 "
+    "않는다. 기억을 지워 달라고 하면 앱의 기억 목록에서 지울 수 있다고 말하고, 네가 지웠다고 "
+    "말하지 않는다."
+)
 
 
 def life_rule(life: LifeContext) -> str:
@@ -153,6 +177,7 @@ def life_rule(life: LifeContext) -> str:
         _RULE
         + (_LOOKUP_RULE if life.lookup else "")
         + (_CALENDAR_OFF if life.calendar_connected is False else "")
+        + (_MEMORIES if life.memories else "")
     )
 
 
@@ -267,6 +292,8 @@ def life_tag(life: LifeContext, today: dt.date) -> str:
     parts.append(f"오늘 날씨: {now}")
     if life.recent_calls:
         parts.append(_section("지난 AI 통화", lines(life.recent_calls, _call)))
+    if life.memories:
+        parts.append(_section("기억해 둔 것", lines(life.memories, _clean)))
     if life.lookup:
         parts += _lookup(life.lookup)
     return "<생활정보>\n" + "\n".join(parts) + "\n</생활정보>"
