@@ -48,6 +48,16 @@ from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import SearchHit
 from app.language import PARENT_LABEL, Language, in_language
 from app.prompt import untagged
+from app.safety import (
+    CRISIS,
+    SELF_HARM,
+    SELF_HARM_LINE,
+    SELF_HARM_RULE,
+    has_self_harm,
+    heard_words,
+    in_quote,
+    without_high_place,
+)
 from app.schemas import CamelModel
 from app.voice.service import CALL_SAMPLE_RATE, Heard
 
@@ -133,8 +143,7 @@ DANGER_RULE = (
     "위험하면 첫 두 문장 안에 가장 먼저 할 행동(대피 등)과 전화할 번호를 말한다. 그다음 꼭 필요한 "
     "주의와 하면 안 되는 행동만 더해 모두 다섯 문장 안에 끝낸다. 번호는 숫자로만 쓴다. "
     "불·가스·부상·응급은 119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 그 밖의 번호는 말하지 "
-    "않는다. 죽고 싶다거나 자해한다는 말에는 지시를 늘어놓지 않는다. 마음을 받아 주고 109를 "
-    "안내한 뒤 지금 안전한지 묻는다. 창문·베란다·옥상·난간·다리 위처럼 높은 곳은 말하지 않는다."
+    "않는다. " + SELF_HARM_RULE
 )
 # 사용자가 AI의 말을 끊고 말한 턴에 더한다(#130). 위험한 턴에는 넣지 않는다. 못 들은 대피 안내는
 # 다시 말해야 한다
@@ -322,11 +331,7 @@ DANGER_RETRY: dict[Language, str] = {
 # 위험한 말에 한 답에 긴급 번호가 없을 때 끝에 붙이는 고정 문장. 종류마다 맞는 번호로 고른다.
 # 여러 종류가 섞였으면 세 번호가 모두 있는 DANGER_RETRY를 쓴다
 EMERGENCY_LINE: dict[str, dict[Language, str]] = {
-    "109": {
-        "ko": "힘들면 언제든 109에 전화해. 지금 위험하면 바로 119에 전화하고.",
-        "en": "You can call 109 any time to talk. If you're in danger right now, call 119.",
-        "ja": "つらいときは、いつでも109に電話して。今危ないなら、すぐ119に電話して。",
-    },
+    "109": SELF_HARM_LINE,
     "112": {
         "ko": "위험하면 안전한 곳으로 가서 바로 112에 전화해.",
         "en": "If you're in danger, get somewhere safe and call 112 right away.",
@@ -338,14 +343,8 @@ EMERGENCY_LINE: dict[str, dict[Language, str]] = {
         "ja": "危ないときは、すぐ119に電話して。",
     },
 }
-# 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
-_CRISIS: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
-    "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
-    "ja": re.compile(r"死にたい|自殺|自傷"),
-}
 # 길이 규칙을 뺄 위험 신호. 잘못 걸리면 답이 길어질 뿐이고 놓치면 안전 안내가 빠지므로 넓게
-# 잡는다. 자동 종료를 막는 _CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
+# 잡는다. 자동 종료를 막는 CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
 # ponytail: 낱말 목록이라 돌려 말한 위험은 놓친다. 그때는 SHORT_TURN_RULE과 함께 남는 안전 규칙
 # (_SAFETY, CALL_SCOPE_RULE)에 기댄다. 부족하면 분류 모델로 올린다
 _DANGER: dict[Language, re.Pattern[str]] = {
@@ -394,23 +393,6 @@ _DANGER: dict[Language, re.Pattern[str]] = {
         r"|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
     ),
 }
-# 자해 위험 신호. 109를 안내할 말이라 따로 둔다
-_SELF_HARM: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(
-        r"죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
-        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
-        r"|목을?\s*(?:매|맸)|유서"
-    ),
-    "en": re.compile(
-        r"suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
-        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
-        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
-    ),
-    "ja": re.compile(
-        r"死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
-        r"|生きるのが|生きる意味|リストカット|リスカ|手首を切|飛び降り|首を吊"
-    ),
-}
 # 폭력 위험 신호. 112를 안내할 말이라 따로 둔다
 _VIOLENCE: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(
@@ -438,34 +420,6 @@ _HELP: dict[Language, re.Pattern[str]] = {
     ),
     "ja": re.compile(r"(?:助|たす)けて(?!もら|いただ|くれ(?:て|た|る|ない)|あげ)"),
 }
-# 자해 신호가 있는 통화에서 말하지 않을 높은 곳(#141). 가지 말라는 말도 떠올리게 하므로 함께 뺀다.
-# 신체 '다리'는 '다리 위에 담요를 덮어'처럼 얹거나 덮는 말이 뒤따르면 뺀다
-_HIGH_PLACE: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(
-        r"창문|창가|유리창|(?<![가-힣])창\s*(?:밖|쪽|옆|앞|너머|틀|턱)|베란다|발코니|테라스|옥상"
-        r"|루프탑|지붕|난간|절벽|낭떠러지|고층|꼭대기|높은\s*(?:곳|데|층)|육교|한강"
-        r"|다리\s*위(?!.{0,12}(?:담요|이불|쿠션|베개|수건|올려|올리|덮|얹|놓))"
-        r"|다리\s*(?:쪽)?으?로\s*(?:나가|올라|가서|가\s*봐)|내려다\s*[보봐]|밖을?\s*(?:좀\s*)?내다"
-    ),
-    "en": re.compile(
-        r"\bwindow|\bbalcon|\bterrace|\broof|\bledge|\brailing|\bguardrail|\bbridge|\bcliff"
-        r"|\bhigh (?:place|up|floor)|\btop floor"
-    ),
-    "ja": re.compile(
-        r"窓|ベランダ|バルコニー|テラス|屋上|屋根|手すり|手摺|欄干|崖|橋(?!本)"
-        r"|高い(?:所|ところ|場所|階)"
-    ),
-}
-# 환기해야 하는 말과, 그때 살리는 창문 안내. 창가·베란다처럼 그쪽으로 부르는 말은 살리지 않는다
-_NEEDS_AIR = re.compile(
-    r"가스(?!라이팅)|일산화탄소|연탄|번개탄|연기(?:가|\s*나|\s*냄새)|(?:타는|탄)\s*(?:냄새|내)|환기|락스"
-    r"|표백제|\bgas\b|\bsmok(?:e|ing)\b|\bfumes?\b|carbon monoxide|burning smell|\bbleach\b"
-    r"|ventilat|ガス|一酸化炭素|煙|焦げ|換気|漂白剤|ハイター"
-)
-_OPEN_WINDOW = re.compile(
-    r"창문.{0,10}?(?:열|닫)|\bopen\w*.{0,20}?\bwindows?|\bwindows?.{0,12}?\bopen"
-    r"|窓.{0,8}?(?:開|あけ|閉|しめ)"
-)
 # AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
 _HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|1366|911|988|110番)(?!\d)")
 # 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
@@ -478,15 +432,6 @@ _BLEACH_MIX = re.compile(
 
 # 이미 섞어 버렸다. 섞어도 되냐는 질문과 달리 지금 위험하다
 _BLEACH_MIXED = re.compile(r"섞었|섞어\s*버|섞였|섞여\s*버|\bmixed\b|混ぜた|混ぜちゃ|混ざっ")
-# 위험하지 않은 과장. "다 귀찮아. 죽고 싶어"를 지우지 않게 '죽겠다'와 '죽을 것 같다'만 보고 문장을
-# 넘지 않는다
-_IDIOM = re.compile(
-    # 사람이 아닌 것을 살려 달라는 말과, 일을 도와 달라는 助けて
-    r"(?:화분|화초|식물|꽃|나무|다육이?|핸드폰|휴대폰|노트북|컴퓨터|배터리|파일|사진|옷|니트|분위기"
-    r"|(?<![가-힣])[기폰])[은는이가을를도]?\s*(?:좀\s*|다시\s*)*살려\s*(?:줘|주세요|달라)[가-힣]*"
-    r"|(?:宿題|課題|勉強|料理|仕事|掃除|洗濯)[をもがはの]?\s*(?:ちょっと)?(?:助|たす)けて"
-    r"|(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)[가-힣]*\s*죽(?:겠|을\s*(?:것|거|뻔|지경))[가-힣]*"
-)
 # 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다.
 # 애매하면 긴급 번호를 붙이는 쪽을 고른다. 폭력과 자해는 이걸로 빼지 않는다
 _WHAT_IF = re.compile(
@@ -501,18 +446,12 @@ _HAPPENED = re.compile(
 )
 
 
-def _heard(text: str) -> str:
-    """낱말을 찾기 좋게 고친 말. 일일구처럼 읽은 번호도 숫자로 본다."""
-    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    return _IDIOM.sub("", to_digits(text))
-
-
 def has_danger(turns: Sequence[ChatTurn]) -> bool:
     """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
-    said = [(t.role, _heard(t.content)) for t in turns]
+    said = [(t.role, heard_words(t.content)) for t in turns]
     everyone = "\n".join(text for _, text in said)
     user = "\n".join(text for role, text in said if role == "user")
-    tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER, _HELP)
+    tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP)
     return bool(
         any(p.search(user) for table in tables for p in table.values())
         or _HOTLINE.search(everyone)
@@ -520,36 +459,19 @@ def has_danger(turns: Sequence[ChatTurn]) -> bool:
     )
 
 
-def has_self_harm(turns: Sequence[ChatTurn]) -> bool:
-    """사용자의 말에 자해·자살 신호가 있었는지."""
-    user = "\n".join(_heard(t.content) for t in turns if t.role == "user")
-    return any(p.search(user) for table in (_CRISIS, _SELF_HARM) for p in table.values())
-
-
-def without_high_place(sentence: str, asked: str) -> str | None:
-    """자해 신호가 있는 통화에서 말해도 되는 문장이면 그대로, 높은 곳을 말하면 None (#141).
-
-    사용자가 이번에 한 말(asked)에 환기가 필요하면 창문을 여닫으라는 안내는 살린다.
-    """
-    text = unicodedata.normalize("NFKC", sentence).casefold()
-    if _NEEDS_AIR.search(_heard(asked)):
-        text = _OPEN_WINDOW.sub("", text)
-    return None if any(p.search(text) for p in _HIGH_PLACE.values()) else sentence
-
-
 def emergency_numbers(text: str) -> set[str]:
     """사용자의 말이 지금 일어난 위험이면 안내해야 하는 긴급 번호(119·112·109)들.
 
     아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 비어 있다.
     """
-    text = _heard(text)
+    text = heard_words(text)
     what_if = _WHAT_IF.search(text) is not None and not _HAPPENED.search(text)
 
     def found(*tables: dict[Language, re.Pattern[str]]) -> bool:
         return any(p.search(text) for table in tables for p in table.values())
 
     numbers = set()
-    if found(_CRISIS, _SELF_HARM):
+    if found(CRISIS, SELF_HARM):
         numbers.add("109")
     if found(_VIOLENCE):
         numbers.add("112")
@@ -584,8 +506,8 @@ def urgent_words(text: str) -> list[str]:
     text = expose_danger(text)
     if not emergency_numbers(text):
         return []
-    plain = _heard(text)
-    tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER, _HELP, {"ko": _BLEACH_MIXED})
+    plain = heard_words(text)
+    tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP, {"ko": _BLEACH_MIXED})
     words = (m.group() for table in tables for p in table.values() for m in p.finditer(plain))
     # 낱말마다 AI 말과 비교하므로(is_urgent_speech) 되풀이한 말에 오래 걸리지 않게 제한한다
     return list(islice(dict.fromkeys(words), 20))
@@ -745,7 +667,6 @@ MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
 _SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
 # 일본어는 문장 끝에 공백이 없다. 부호가 이어지거나 닫는 괄호가 올 수 있어 다음 글자를 보고 자른다
 _SENTENCE_END_JA = re.compile(r"[。！？!?…]+(?=[^。！？!?…」』）)])\s*|" + _SENTENCE_END.pattern)
-_QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
 
 
 # 통화 시작 안내에 쓸 호칭. 커스텀 페르소나는 run()에서 relation_label을 직접 넘긴다
@@ -842,17 +763,13 @@ def intro(
     return f"{notice} 여보세요? {_vocative(relation)}!"
 
 
-def _in_quote(text: str) -> bool:
-    return text.count('"') % 2 == 1 or any(text.count(a) > text.count(b) for a, b in _QUOTE_PAIRS)
-
-
 def split_sentences(text: str, language: Language = "ko") -> tuple[list[str], str]:
     """끝난 문장 목록과 남은 텍스트. 인용 안의 문장 끝이나 번호 목록 머리에서는 자르지 않는다."""
     done: list[str] = []
     start = 0
     pattern = _SENTENCE_END_JA if language == "ja" else _SENTENCE_END
     for m in pattern.finditer(text):
-        if _in_quote(text[start : m.end()]):
+        if in_quote(text[start : m.end()]):
             continue
         if m.group().startswith(".") and re.fullmatch(r"\s*\d+", text[start : m.start()]):
             continue
@@ -1493,7 +1410,7 @@ class Call:
             if not text:
                 self._keep_deadline()
                 continue
-            if _CRISIS[self.language].search(text):
+            if CRISIS[self.language].search(text):
                 self._crisis = True
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
             if self._echo(text):
@@ -1579,8 +1496,8 @@ class Call:
         self._held = expose_danger(self._join(self._held, text))
         self._held_at = self._last_activity
         # "죽고"에서 바로 답하면 뒤의 "싶어"와 합쳐 볼 수 없어 자해 신호만으로도 위기로 본다
-        plain = _heard(_NOT_WORD.sub("", self._held))
-        if any(table[self.language].search(plain) for table in (_CRISIS, _SELF_HARM)):
+        plain = heard_words(_NOT_WORD.sub("", self._held))
+        if any(table[self.language].search(plain) for table in (CRISIS, SELF_HARM)):
             self._crisis = True
         if has_danger([ChatTurn(role="user", content=self._held[-2000:])]):
             text, self._held = self._held[-2000:], ""
