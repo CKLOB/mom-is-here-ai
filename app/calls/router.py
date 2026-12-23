@@ -112,6 +112,15 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 output=service.CallSummary,
             )
 
+        def summarize_memo(system: str, prompt: str) -> service.CallMemoDraft | None:
+            return llm.complete_json(
+                settings,
+                model=settings.light_model,
+                system=system,
+                prompt=prompt,
+                output=service.CallMemoDraft,
+            )
+
         yield service.CallDeps(
             transcribe=lambda audio, language: voice.transcribe_stream(
                 stt_settings, audio, language
@@ -120,6 +129,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             reply=reply,
             retrieve=retrieve,
             summarize=summarize,
+            summarize_memo=summarize_memo,
             persona_voices={
                 "mom": settings.call_mom_voice_id,
                 "dad": settings.call_dad_voice_id,

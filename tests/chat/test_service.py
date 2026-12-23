@@ -310,7 +310,7 @@ def test_profile_goes_into_system_prompt_with_attribution_rules() -> None:
     system, _ = f.stream_calls[0]
     assert "<부모프로필>" in system and "[p1]" in system
     assert "수건은 삶아서 햇볕에 말린다" in system and '"수건은 꼭 삶아서 널어라"' in system
-    assert "엄마 프로필에 따르면" in system and "글자 그대로" in system
+    assert "엄마 프로필 보니까" in system and "글자 그대로" in system
     assert "AI" in system and "실제 부모" in system
     assert "알 수 없다" not in system
 
@@ -454,7 +454,7 @@ def test_family_hits_are_grounded_labelled_and_listed_as_family_sources() -> Non
 
     system, _ = f.stream_calls[0]
     assert "<가족지식>" in system and "[fam-tip-1]" in system and "찬물로 돌린다" in system
-    assert "가족 지식에 따르면" in system and "<참고자료>" in system
+    assert "가족이 알려 준 방법인데" in system and "<참고자료>" in system
     assert isinstance(done, ChatDone)
     assert [(s.origin, s.id) for s in done.sources] == [("common", HIT.id), ("family", "fam-tip-1")]
 
@@ -645,7 +645,7 @@ def test_custom_persona_overrides_parent_profile_and_keeps_knowledge_and_safety(
 
     system, _ = f.stream_calls[0]
     assert "<페르소나>" in system and "영희" in system
-    assert "<부모프로필>" not in system and "엄마 프로필에 따르면" not in system
+    assert "<부모프로필>" not in system and "엄마 프로필 보니까" not in system
     assert "<참고자료>" in system and "<가족지식>" in system
     assert "실제 부모인 척하지 않는다" in system and "119·109·112" in system
     assert isinstance(done, ChatDone)

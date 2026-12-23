@@ -97,3 +97,30 @@ def test_recipes_accepts_manual_ingredients_and_returns_camel_case(
     assert res.json()["dishes"][0]["missingIngredients"] == [
         {"name": "쪽파", "quantity": None, "unit": None}
     ]
+    assert res.json()["dishes"][0]["cookMinutes"] is None
+
+
+def test_recipes_accepts_time_limit_and_excluded_titles(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dishes = [
+        DishDraft(
+            family_recipe=None,
+            name=name,
+            ingredients=[],
+            missing_ingredients=[],
+            steps=["익힌다"],
+            cook_minutes=minutes,
+        )
+        for name, minutes in [("달걀말이", 8), ("달걀찜", 20), ("달걀국", 10)]
+    ]
+    monkeypatch.setattr(llm, "complete_json", lambda settings, **kwargs: RecipeDraft(dishes=dishes))
+    body = {"ingredients": [{"name": "달걀"}], "maxCookMinutes": 10, "excludeTitles": ["달걀 국"]}
+
+    res = client.post("/v1/recipes", json=body, headers=AUTH)
+
+    assert [(d["name"], d["cookMinutes"]) for d in res.json()["dishes"]] == [("달걀말이", 10)]
+
+    res = client.post("/v1/recipes", json=body | {"maxCookMinutes": 1}, headers=AUTH)
+
+    assert (res.status_code, res.json()["code"]) == (422, "INVALID_INPUT")

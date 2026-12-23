@@ -8,6 +8,7 @@ from starlette.responses import Response
 
 from app import ai_hub, health
 from app.briefings import router as briefings
+from app.calls import memo as call_memo
 from app.calls import router as calls
 from app.chat import router as chat
 from app.clone import router as clone
@@ -62,3 +63,4 @@ app.include_router(fridge.recipes_router, prefix="/v1")
 app.include_router(tips.router, prefix="/v1")
 app.include_router(voice.router, prefix="/v1")
 app.include_router(calls.router, prefix="/v1")
+app.include_router(call_memo.router, prefix="/v1")

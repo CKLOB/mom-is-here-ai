@@ -37,7 +37,7 @@ def test_comparison_rules_excludes_safety_scope_and_materials() -> None:
 
     assert "119" not in rules
     assert "[대답하는 범위]" not in rules and "대화한다" not in rules  # CALL_SCOPE_RULE 내용
-    assert "<부모프로필>" not in rules and "프로필에 따르면" not in rules
+    assert "<부모프로필>" not in rules and "프로필 보니까" not in rules
 
 
 @pytest.mark.parametrize(

@@ -40,7 +40,12 @@ class Settings(BaseSettings):
     # 통화·채팅·가이드의 스트리밍 답변만 OpenGateway의 이 모델로 만든다 (#140). 비우면 꺼진다.
     # 대화가 OpenGateway와 모델 제공자로 나간다. 켜기 전에 docs/policy/reply-model-data.md
     reply_model: str = ""
-    # reply_model과 call_turn_end가 함께 쓴다
+    # 구조화 출력과 짧은 문구(브리핑, 잔소리, 요리, 팁, 요약 등)를 OpenGateway의 이 모델로 만든다
+    # (#168). 비우면 꺼진다. 사진은 보내지 않는다. 나가는 내용은 위 문서에 있다
+    task_model: str = ""
+    # 부모 클론 인터뷰만 따로 정한다. 부모의 말 원문이 나가므로 task_model을 따라가지 않는다
+    clone_model: str = ""
+    # reply_model, task_model, clone_model, call_turn_end가 함께 쓴다
     opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
@@ -124,10 +129,13 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _reply_model_needs_key(self) -> Self:
-        key = self.opengateway_api_key
-        if self.reply_model and not (key and key.get_secret_value()):
-            raise ValueError("REPLY_MODEL을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다")
+    def _gateway_models_need_key(self) -> Self:
+        if (self.reply_model or self.task_model or self.clone_model) and not (
+            self.opengateway_api_key
+        ):
+            raise ValueError(
+                "REPLY_MODEL, TASK_MODEL, CLONE_MODEL을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다"
+            )
         return self
 
 

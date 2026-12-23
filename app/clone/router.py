@@ -26,6 +26,7 @@ def interview_next(body: InterviewNextRequest, settings: SettingsDep) -> Intervi
             system=system,
             prompt=prompt,
             output=InterviewNextResponse,
+            gateway_model=settings.clone_model,
             timeout=_TIMEOUT_SECONDS,
         )
 
@@ -41,6 +42,7 @@ def profile_draft(body: ProfileDraftRequest, settings: SettingsDep) -> ProfileDr
             system=system,
             prompt=prompt,
             output=ProfileDraft,
+            gateway_model=settings.clone_model,
             max_tokens=4096,
             timeout=_TIMEOUT_SECONDS,
         )

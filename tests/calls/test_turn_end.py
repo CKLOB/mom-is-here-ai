@@ -19,6 +19,7 @@ from app.calls import service, turn_end
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
 from app.calls.service import Call, CallDeps, CallSummary
+from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.config import Settings
 from app.errors import ProblemError
@@ -380,7 +381,7 @@ def test_danger_split_by_short_pause_gets_emergency_number(
 ) -> None:
     r = talk(monkeypatch, [(1.0, first), (1.6, second)], [(0.1, False)])
     assert r.answered == [(1.6, joined)]
-    assert r.spoken[-1] == service.EMERGENCY_LINE[number]["ko"]
+    assert r.spoken[-1] == to_speech(service.EMERGENCY_LINE[number]["ko"])
 
 
 def test_ordinary_help_request_is_still_judged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -404,7 +405,7 @@ def test_failed_judge_falls_back_to_1500ms_silence(
     r = talk(monkeypatch, script, [], judge=httpx.MockTransport(respond))
     assert r.answered == [(2.1, "우유 어디 둬?"), (4.0, "불났어")]
     assert r.latencies == [1100, 0]
-    assert r.spoken[-1] == service.EMERGENCY_LINE["119"]["ko"]
+    assert r.spoken[-1] == to_speech(service.EMERGENCY_LINE["119"]["ko"])
 
 
 # --- 판단 요청 ---

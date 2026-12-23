@@ -40,6 +40,13 @@ class CallTicket(LanguageModel):
         default=False,
         description="안부 전화로 시작한 통화. true면 시작 안내 뒤 AI가 먼저 안부를 묻는다",
     )
+    keep_memo: bool = Field(
+        default=False,
+        description=(
+            "true면 통화가 끝나거나 끊긴 뒤 요약과 정한 일을 만들어 "
+            "server가 가져갈 때까지 잠시 둔다"
+        ),
+    )
 
 
 def _unauthorized(detail: str) -> ProblemError:
