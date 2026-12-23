@@ -168,6 +168,8 @@ def start(
     greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
     assert ws.receive_bytes() == f"<{greeting}>".encode()
     assert ws.receive_json() == {"type": "listening"}
+    # 가짜 인사 오디오의 재생 길이는 몇 ms다. 다음 질문을 재생 중 발화로 오인하지 않게 기다린다.
+    time.sleep(0.02)
     return greeting
 
 
