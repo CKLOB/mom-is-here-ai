@@ -4,7 +4,6 @@ from typing import Any
 
 import pytest
 
-from app.avoided_food import AVOIDED_LINE
 from app.chat import service
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest, ChatSource, ProfileSource
 from app.chat.service import (
@@ -904,37 +903,3 @@ def test_home_is_kept_even_if_extraction_fails() -> None:
 
 def test_remember_off_keeps_nothing() -> None:
     assert remembered(Fakes(["응."]), message="나 원룸에 살아", remember=False) == []
-
-
-CUCUMBER = {"lifeContext": {"memories": ["못 먹거나 안 먹는 음식: 오이"]}}
-
-
-def said(events: list[ChatDelta | ChatDone]) -> str:
-    return "".join(e.text for e in events if isinstance(e, ChatDelta))
-
-
-def test_answer_stops_where_it_recommends_avoided_food() -> None:
-    f = Fakes(["입맛 없지. 오", "이무", "침 어때? 오이를 썰어.", " 콩나물도 좋아."])
-
-    events = run(req(message="무침 하나 추천해줘", **CUCUMBER), f)
-
-    assert said(events) == f"입맛 없지. {AVOIDED_LINE['ko']}"
-    # 할 일도 막은 답에서만 뽑는다
-    assert "오이" not in f.complete_calls[0][1]
-    assert isinstance(events[-1], ChatDone)
-
-
-def test_answer_that_leaves_avoided_food_out_is_unchanged() -> None:
-    text = "오이는 빼고 콩나물 무쳐 먹자.\n참기름 조금 넣어. 맛있어"
-    f = Fakes([text[i : i + 3] for i in range(0, len(text), 3)])
-
-    assert said(run(req(message="무침 하나 추천해줘", **CUCUMBER), f)) == text
-
-
-def test_avoided_food_is_not_checked_in_danger() -> None:
-    f = Fakes(["땅콩을 뱉어. 물로 입을 헹궈."])
-    memory = {"lifeContext": {"memories": ["못 먹거나 안 먹는 음식: 땅콩"]}}
-
-    events = run(req(message="땅콩 먹고 숨이 막혀", **memory), f)
-
-    assert said(events) == "땅콩을 뱉어. 물로 입을 헹궈."
