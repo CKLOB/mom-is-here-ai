@@ -123,7 +123,7 @@ class ModerationJudgement(BaseModel):
 
 def _normalized(text: str, blank: str = "") -> str:
     """전각 숫자나 보이지 않는 문자로 규칙을 피하지 못하게 모양을 맞추고 꺾쇠를 바꾼다."""
-    text = unicodedata.normalize("NFKC", replace_invisible(text, blank))
+    text = unicodedata.normalize("NFKC", replace_invisible(text, blank)[0])
     text = clean_user_text(text, max_length=len(text), multiline=True)
     return _DASH.sub("-", text)
 
@@ -214,8 +214,8 @@ def _fields(req: TipModerationRequest, blank: str) -> list[tuple[str, str]]:
 
 
 def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
-    # 보이지 않는 문자를 지운 글과 빈칸으로 바꾼 글을 모두 본다. 지우기만 하면 빈칸처럼 보이는
-    # 문자(U+3164)로 띄운 낱말이 붙어 놓친다
+    # 폭 없는 문자는 늘 지우고, 빈칸처럼 보이는 문자(U+3164)는 지운 글과 빈칸으로 바꾼 글을 모두
+    # 본다. 지우기만 하면 그 문자로 띄운 낱말이 붙어 놓친다
     copies = [_fields(req, blank) for blank in ("", " ")]
     texts = ["\n".join(value for _, value in fields) for fields in copies]
     # 해외 형식을 켜면 종류가 바뀔 수 있어 확실한지는 국내 형식만으로 본다
