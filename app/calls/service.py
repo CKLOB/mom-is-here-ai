@@ -2191,7 +2191,10 @@ class Call:
         if rest := [r for r in results if r.status != "NEEDS_CONFIRM"]:
             self._untold.append(self._fixed(rest))
         if asks:
-            self._unasked = self._fixed(asks)
+            if (text := self._fixed(asks)) == CHECK_APP_LINE[self.language]:
+                self._untold.append(text)  # 무엇인지 말할 수 없어 묻지 않는다
+            else:
+                self._unasked = text
         self._did += [n for r in results if is_done(r) for n in names(r)]
 
     async def finish_acting(self) -> None:
@@ -2448,11 +2451,12 @@ class Call:
                     await flush(force=False)
                 return True
 
-            async def say_all(text: str) -> None:
+            async def say_all(text: str) -> bool:
+                """모두 말한다. 가드가 바꾼 문장이 있으면 False."""
                 done, rest = split_sentences(text, self.language)
-                for sentence in [*done, rest]:
-                    await say(sentence)
+                kept = [await say(sentence) for sentence in [*done, rest]]
                 await flush(force=True)
+                return all(kept)
 
             async def unless_quiet[T](work: Awaitable[T], since: float = heard_at) -> T:
                 """work를 기다린다. 아직 소리를 내지 않았고 너무 오래 조용하면 FILLER를 낸다."""
@@ -2690,7 +2694,7 @@ class Call:
             if calm and self._untold:
                 told = [*self._untold]
                 mine = self._fixed([r for r in results if r.status != "NEEDS_CONFIRM"])
-                await say_all(" ".join(t for t in told if not answer or t != mine))
+                await say_all(" ".join(t for t in told if not answer or t not in (mine, answer)))
             try:
                 said_any, leaked_before, _leaked_after, had_failure = (
                     (True, False, False, False)
@@ -2716,14 +2720,15 @@ class Call:
                 await say(self._retry_line(danger))
                 said_any = True
                 had_failure = False
+            asked = True  # 확인을 묻는 말이 바뀌지 않고 그대로 나갔는지
             if answer:
-                await say_all(answer)
+                asked = await say_all(answer) and answer != CHECK_APP_LINE[self.language]
             elif calm and not acted:
                 # 답하는 사이에 저장된 결과를 잇고, 끝까지 묻지 못한 확인은 한 번만 다시 묻는다
                 late = [t for t in self._untold if t not in told]
                 told += late
                 question, self._unasked = self._unasked, ""
-                await say_all(" ".join([*late, question]))
+                asked = await say_all(" ".join([*late, question]))
             if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
                 await say(self._retry_line(danger))
@@ -2753,7 +2758,7 @@ class Call:
             self._untold = [t for t in self._untold if t not in told]
             if question:
                 self._unasked = ""
-            if not line and not self._pending_text:
+            if asked and not line and not self._pending_text:
                 self._asked, self._asked_until = question, self.playing_until
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None

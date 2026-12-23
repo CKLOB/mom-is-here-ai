@@ -20,6 +20,7 @@ from app.calls import service
 from app.calls.act import NOT_DONE, open_server
 from app.calls.router import get_call_deps
 from app.calls.speech_text import to_speech
+from app.chat import service as chat
 from app.chat.schemas import ChatTurn
 from app.config import Settings
 from app.errors import ProblemError
@@ -322,6 +323,52 @@ def test_yes_to_the_silence_prompt_is_not_a_confirmation(monkeypatch: pytest.Mon
     )
     assert service.SILENCE_PROMPT["ko"] in r.spoken
     assert kinds(r) == [["DELETE_SHOPPING"]]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [[ASK], [MILK, result("DELETE_TASK", "NEEDS_CONFIRM", "'빨래' 할 일을 지울까요?")]],
+    ids=["question", "other-result"],
+)
+def test_yes_is_not_a_confirmation_when_the_question_was_replaced(
+    monkeypatch: pytest.MonkeyPatch, outcome: list[ActionResult]
+) -> None:
+    """금지 표현 때문에 무엇을 지울지 묻지 못했다. 듣지 못한 일을 "응"으로 확정하지 않는다."""
+    blocked = chat.blocked
+    monkeypatch.setattr(
+        chat, "blocked", lambda text, *a, **k: "'우유'" in text or blocked(text, *a, **k)
+    )
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (4.0, "…응"), (4.5, "응")],
+        acts=[(0.0, outcome), (0.0, [DELETED])],
+        replies=["", "글쎄."],
+    )
+    assert r.spoken[1] == CHECK_APP_LINE["ko"] and r.spoken.count(CHECK_APP_LINE["ko"]) == 1
+    assert kinds(r) == [["DELETE_SHOPPING"]] and r.planned[-1][1].pending is None
+
+
+def test_yes_is_not_a_confirmation_when_the_guard_swallowed_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """앞서 말한 결과와 이어 붙여 보면 가드에 걸려, 묻는 문장이 대체 문장으로 바뀌었다."""
+    blocked = chat.blocked
+    monkeypatch.setattr(
+        chat,
+        "blocked",
+        lambda text, *a, **k: MILK.text in text and "지울까" in text or blocked(text, *a, **k),
+    )
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.0, "아니 계란은 이제 지워줘"), (12.0, "…응"), (12.5, "응")],
+        acts=[(0.0, [MILK]), (0.0, [ASK]), (0.0, [DELETED])],
+        barge_in=True,
+        replies=["", "우유 장보기에 넣어 뒀어.", "", "우유 장보기에서 지울까?"],
+        sentence_seconds=3.0,
+        end=20,
+    )
+    assert service.FALLBACK["ko"] in r.spoken
+    assert kinds(r) == [["ADD_SHOPPING"], ["DELETE_SHOPPING"]]
 
 
 def test_undo_right_after(monkeypatch: pytest.MonkeyPatch) -> None:
