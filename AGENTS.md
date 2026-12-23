@@ -12,6 +12,7 @@
 - 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 id를 순위대로 돌려주는 함수의 hit@k·MRR을 `evals/questions.jsonl`의 정답 청크(`chunks`) 기준으로 잰다.
 - 임베딩 모델 비교: `VOYAGE_API_KEY=<키> uv run python -m evals.compare_embeddings [--models ...] [--k 5]` — Voyage 후보 모델들의 hit@k·MRR·지연을 DB 없이 한 번에 비교해 마크다운 표로 출력한다 (ADR 0005).
 - 통화 답변 길이·안전 안내 평가: `uv run python - < evals/call_turns.py` — 지어낸 통화 말을 실제 통화 경로로 답해 길이와 119·대피 안내 누락을 잰다. LLM 키가 필요하고 60초에 멈춘다.
+- 채팅 답변 길이·외국어 평가: `uv run python - < evals/chat_length.py` — 지어낸 질문 10개를 실제 채팅 경로로 답해 글자 수·문장 수와 섞인 외국어 비율을 잰다. 지식 검색은 하지 않는다. LLM 키가 필요하고 질문마다 모델을 한 번 부르며 120초에 멈춘다.
 - 공유 팁 판정 평가: `uv run python - < evals/tip_moderation.py` — 지어낸 팁을 실제 판정 경로로 재서 위험·욕설·개인정보·지시 주입이 APPROVE된 수와 정상 팁이 막힌 비율을 보여 준다. LLM 키가 필요하고 60초에 멈춘다. `--only block|normal`로 나눠 잰다.
 - 음성 평가(STT CER · 통화 지연 · TTS 샘플): `evals.stt_cer`, `evals.call_latency`, `evals.tts_samples` — 측정 절차와 실행 예시는 `docs/bench/voice-listening-and-latency.md` 참고. 키가 없으면 건너뛴다.
 
