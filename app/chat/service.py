@@ -33,6 +33,14 @@ from app.errors import ProblemError
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
 from app.prompt import clean_user_text, untagged
+from app.safety import (
+    SELF_HARM_LINE,
+    SELF_HARM_RULE,
+    has_self_harm,
+    heard_words,
+    in_quote,
+    without_high_place,
+)
 from app.schemas import CamelModel
 from app.style import find_forbidden_expressions, style_prompt
 
@@ -357,20 +365,33 @@ class Quotes:
         return False
 
 
-def _blocked(text: str, quotes: Quotes | None = None, language: Language = "ko") -> bool:
-    """quotes가 None이면(프로필 없음) 부모 인용 검사를 하지 않는다."""
+def _blocked(
+    text: str,
+    quotes: Quotes | None = None,
+    language: Language = "ko",
+    harmed: str | None = None,
+) -> bool:
+    """quotes가 None이면(프로필 없음) 부모 인용 검사를, harmed가 None이면(자해 신호 없음) 높은 곳
+    검사를 하지 않는다."""
     impersonation = _IMPERSONATION_BY_LANGUAGE.get(language)
     return bool(
         find_forbidden_expressions(text, language)
         or _IMPERSONATION.search(text)
         or (impersonation is not None and impersonation.search(text))
         or (quotes is not None and quotes.fabricated(text))
+        or (harmed is not None and without_high_place(text, harmed) is None)
     )
 
 
-def blocked(text: str, quotes: Quotes | None = None, language: Language = "ko") -> bool:
-    """출력 검사. 금지 표현, 실제 부모 사칭, (quotes가 있으면) 지어낸 부모 인용이면 True."""
-    return _blocked(text, quotes, language)
+def blocked(
+    text: str,
+    quotes: Quotes | None = None,
+    language: Language = "ko",
+    harmed: str | None = None,
+) -> bool:
+    """출력 검사. 금지 표현, 실제 부모 사칭, (quotes가 있으면) 지어낸 부모 인용, (harmed가 있으면)
+    높은 곳을 말하면 True."""
+    return _blocked(text, quotes, language, harmed)
 
 
 def _family_doc(h: FamilyKnowledgeHit) -> str:
@@ -433,6 +454,12 @@ def _messages(req: ChatRequest) -> list[MessageParam]:
     return messages
 
 
+def _harmed(req: ChatRequest) -> str | None:
+    """이번 메시지나 최근 대화의 사용자 말에 자해 신호가 있으면 이번 메시지, 없으면 None (#149)."""
+    turns = [*req.history, ChatTurn(role="user", content=req.message)]
+    return req.message if has_self_harm(turns) else None
+
+
 def _parent_name(req: ChatRequest, profile: ParentProfile | None) -> str:
     if profile:
         return PARENT_LABEL[req.language][profile.label]
@@ -472,7 +499,12 @@ def _extract(
     if out is None:
         logger.warning("답변 뒤 추출의 구조화 출력이 없어 부가 정보를 비운다")
         return [], [], None
-    tasks = [t for t in out.tasks if t.title.strip() and not _blocked(t.title, language=language)]
+    harmed = _harmed(req)
+    tasks = [
+        t
+        for t in out.tasks
+        if t.title.strip() and not _blocked(t.title, language=language, harmed=harmed)
+    ]
     ids = out.profile_item_ids if isinstance(out, ProfileTaskList) else []
     question = out.parent_question if isinstance(out, AskTaskList) else None
     return tasks, ids, question
@@ -496,7 +528,7 @@ def _ask_parent(
     question = (question or "").strip()
     if not question:
         return None
-    if _blocked(question, language=req.language):
+    if _blocked(question, language=req.language, harmed=_harmed(req)):
         logger.warning("부모 질문이 가드에 걸려 제안을 뺀다")
         return None
     text = _ASK_REASON[req.language]
@@ -625,6 +657,85 @@ class _LocalNumbers:
         return self._WRONG.sub(lambda m: "119" if m[1] else "109", text)
 
 
+# 줄바꿈이나 문장부호 묶음. 부호가 더 이어질 수 있어 다음 글자를 보고 자른다. 닫는 따옴표나 괄호가
+# 오면 뒷말("…해." 하고)까지 한 문장이다
+_SENTENCE_END = re.compile(r"\n|(?P<mark>[.!?…~。！？]+)(?=[^.!?…~。！？\"'”’」』)）])")
+
+
+def _split_sentences(text: str) -> tuple[list[str], str]:
+    """끝난 문장 목록과 남은 텍스트. 이어 붙이면 원래 글이다. 공백과 줄바꿈은 뒤 문장에 붙는다.
+
+    공백 없이 이어진 문장도 자르고, 소수점과 번호 목록 머리, 한 줄 안의 인용은 자르지 않는다.
+    """
+    done: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        mark = m["mark"]
+        end = m.end() if mark else m.start()
+        sentence = text[start:end]
+        if mark:
+            after = text[end]
+            decimal = text[: m.start()][-1:].isdigit() and after.isdigit()
+            ends = after.isspace() or re.search("[!?。！？]", mark) or (mark == "." and not decimal)
+            if not ends or in_quote(sentence) or re.fullmatch(r"\s*\d+\.", sentence):
+                continue
+        elif not sentence.strip():
+            continue
+        done.append(sentence)
+        start = end
+    return done, text[start:]
+
+
+_SAYS_AI = re.compile(r"(?<![A-Za-z])AI(?![A-Za-z])|인공지능|人工知能|artificial intelligence")
+# 뺀 문장에만 AI라는 고지가 있었을 때 그 자리에 넣는 문장 (ADR 0003 §2)
+_AI_LINE: dict[Language, str] = {
+    "ko": "나는 사람이 아니라 AI야.",
+    "en": "I'm an AI, not a person.",
+    "ja": "私は人間じゃなくてAIだよ。",
+}
+
+
+class _HighPlaces:
+    """자해 신호가 있는 대화의 답에서 높은 곳을 말하는 문장을 뺀다 (#149).
+
+    보낸 글자는 되돌릴 수 없어 문장이 끝날 때까지 모은다. 뺀 문장에만 109 안내가 있었거나 남은
+    문장이 없으면 끝에 109 안내를 붙인다.
+    """
+
+    def __init__(self, asked: str, language: Language) -> None:
+        self._asked = asked
+        self._language = language
+        self._held = self._shown = ""
+        self._answered = self._lost_109 = False
+
+    def feed(self, chunk: str) -> str:
+        done, self._held = _split_sentences(self._held + chunk)
+        return self._keep(done)
+
+    def flush(self) -> str:
+        rest, self._held = self._held, ""
+        out = self._keep([rest])
+        if not self._answered or (self._lost_109 and "109" not in heard_words(self._shown)):
+            gap = " " if self._shown and not self._shown[-1].isspace() else ""
+            out += gap + SELF_HARM_LINE[self._language]
+        return out
+
+    def _keep(self, sentences: list[str]) -> str:
+        before = len(self._shown)
+        for sentence in sentences:
+            if without_high_place(sentence, self._asked) is not None:
+                self._answered = self._answered or bool(sentence.strip())
+            else:
+                logger.warning("높은 곳을 말하는 문장을 뺀다")
+                self._lost_109 = self._lost_109 or "109" in heard_words(sentence)
+                if not _SAYS_AI.search(sentence) or _SAYS_AI.search(self._shown):
+                    continue
+                space = sentence[: len(sentence) - len(sentence.lstrip())]
+                sentence = space + _AI_LINE[self._language]
+            self._shown += sentence if self._shown else sentence.lstrip()
+        return self._shown[before:]
+
+
 def sources(hits: list[KnowledgeHit]) -> list[ChatSource]:
     """검색해 넘긴 공통 지식 청크를 근거로 바꾼다."""
     return [ChatSource.model_validate(h, from_attributes=True) for h in hits]
@@ -637,7 +748,10 @@ _GUARD_LOOKAHEAD = 24
 
 
 def guarded_deltas(
-    chunks: Iterator[str], quotes: Quotes | None = None, language: Language = "ko"
+    chunks: Iterator[str],
+    quotes: Quotes | None = None,
+    language: Language = "ko",
+    harmed: str | None = None,
 ) -> Generator[ChatDelta, None, str]:
     """조각의 마크다운을 제거하고 긴급 번호를 한국 번호로 고쳐 ChatDelta로 내보낸다.
 
@@ -646,10 +760,14 @@ def guarded_deltas(
     지금까지의 텍스트가 가드(_blocked)에 걸리면 그 조각을 내보내지 않고 몇 글자를 더 보고,
     그래도 걸리면 CONTENT_BLOCKED를 던진다. 이미 받은 조각은 server가 버린다. 스트림 도중이라
     다시 생성하지 않는다.
+
+    harmed는 자해 신호가 있는 대화에서 사용자가 이번에 한 말이다. 있으면 문장이 끝날 때까지 모아
+    높은 곳을 말하는 문장을 빼고 내보낸다 (_HighPlaces).
     """
     text = held = ""
     waited = 0  # 가드에 걸린 조각 뒤로 더 받은 글자 수
     sanitizer, numbers = _MarkdownStream(), _LocalNumbers()
+    places = None if harmed is None else _HighPlaces(harmed, language)
 
     def emit(piece: str, *, last: bool = False) -> ChatDelta | None:
         nonlocal text, held, waited
@@ -669,9 +787,11 @@ def guarded_deltas(
         return delta
 
     for chunk in chunks:
-        if delta := emit(numbers.feed(sanitizer.feed(chunk))):
+        piece = numbers.feed(sanitizer.feed(chunk))
+        if delta := emit(places.feed(piece) if places else piece):
             yield delta
-    if delta := emit(numbers.feed(sanitizer.flush()) + numbers.flush(), last=True):
+    piece = numbers.feed(sanitizer.flush()) + numbers.flush()
+    if delta := emit(places.feed(piece) + places.flush() if places else piece, last=True):
         yield delta
     return text
 
@@ -730,7 +850,10 @@ def chat(
     )
     profile = None if req.custom_persona else req.parent_profile
     quotes = Quotes(profile, req.language) if profile else None
-    answer = yield from guarded_deltas(stream(system, messages), quotes, req.language)
+    harmed = _harmed(req)
+    if harmed is not None:
+        system = f"{system}\n\n{SELF_HARM_RULE}"
+    answer = yield from guarded_deltas(stream(system, messages), quotes, req.language, harmed)
     # 부모 질문 제안은 규칙으로 정한다. 부모 연결이 있고 하한 이상 가족 지식이 없을 때만 묻는다.
     # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
     connected = req.family_id is not None or profile is not None
