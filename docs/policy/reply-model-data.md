@@ -42,10 +42,10 @@
 
 ## 말로 앱 바꾸기의 빠른 판단 (#225)
 
-server가 `/v1/actions/plan`을 부르고 `OPENGATEWAY_API_KEY`가 있으면 쓴다. `TASK_MODEL`이 꺼져 있어도 나간다. server의 `AI_ACTIONS_ENABLED`가 꺼져 있으면 plan을 부르지 않으므로 나가지 않는다.
+server가 `/v1/actions/plan`을 부르거나 티켓 `canAct`가 켜진 통화이고, `OPENGATEWAY_API_KEY`가 있으면 쓴다. `TASK_MODEL`이 꺼져 있어도 나간다. server의 `AI_ACTIONS_ENABLED`가 꺼져 있으면 plan을 부르지 않으므로 채팅에서는 나가지 않는다. 통화는 `canAct`가 없거나 `SERVER_BASE_URL`과 `AI_ACTION_TOKEN` 중 하나라도 비면 나가지 않는다.
 
 - 받는 곳: OpenGateway(Sionic AI Inc.)의 `sionic-ai/jev-omni`.
-- 보내는 내용: 이번 메시지(통화에서는 방금 한 말의 전사)와 고정된 질문 문구. 지난 대화, 확인을 기다리는 일, 이름, 식별자는 보내지 않는다. 말에 직접 넣은 내용은 그대로 나간다.
+- 보내는 내용: 이번 메시지(통화에서는 방금 한 말의 전사. 말이 끝났는지 판단하는 동안 미리 보내기도 한다)와 고정된 질문 문구. 지난 대화, 확인을 기다리는 일, 이름, 식별자는 보내지 않는다. 말에 직접 넣은 내용은 그대로 나간다.
 - 보내지 않는 말: 규칙이 바로 명령으로 보거나 명령이 아닌 게 분명한 말, 위급하거나 자해를 말한 대화.
 
 ## 부모 클론 인터뷰(`CLONE_MODEL`)가 보내는 내용
