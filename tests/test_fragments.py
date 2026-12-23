@@ -173,7 +173,7 @@ def _streamed(text: str, size: int, user_text: str = "") -> str:
                 "네이버.com이나 https://example.com/빨래=time?q=세탁$file 에서 봐.",
                 "불이 나면 밖으로 나가서 119에 전화해. 힘들면 109야.",
                 "번호=tel119 로 전화해.",
-                "I have\u3000it. 今日は寒い。  \n\n끝",
+                "I have\u3000it. 오늘은 추워。  \n\n끝",
                 "",
             )
         ),
@@ -193,3 +193,75 @@ def test_stream_holds_only_a_possible_fragment() -> None:
 
 def test_stream_keeps_english_the_user_said() -> None:
     assert _streamed("저녁=time쯤 됐네", 2, "time이 무슨 뜻이야?") == "저녁=time쯤 됐네"
+
+
+FOREIGN_WORDS = [
+    # 운영 모델에서 나온 통화 답 (#184)
+    ("아니, 나는 AI야. адам", "아니, 나는 AI야. "),
+    ("오늘은 очень 추워. 119에 전화해.", "오늘은 추워. 119에 전화해."),
+    ("밥은 먹었어? 东西 とても как-то 푹 쉬어.", "밥은 먹었어? 푹 쉬어."),
+    ("адам. 푹 쉬어.", "푹 쉬어."),
+    ("푹 쉬어 (Доброе утро) 알았지?", "푹 쉬어 알았지?"),
+    ("푹 쉬어. я\n\n잘 자.", "푹 쉬어. \n\n잘 자."),
+    ("สวัสดี 푹 쉬어.", "푹 쉬어."),
+    # 애매하면 그대로 둔다: 한글·로마자에 붙은 말, 조사가 이어지는 말, 한 글자 한자·기호, 따옴표
+    *(
+        (text, text)
+        for text in (
+            "김치(辛奇)랑 산성东西을 봐.",
+            "Tシャツ 입고 café 가자. PT 끝나면 KTX 타.",
+            "그 말은 спасибо 라고 해.",
+            "спасибо 는 고맙다는 뜻이야.",
+            "中 사이즈로 사. 원주율은 π 야. β 차단제야.",
+            "'спасибо' 이렇게 써.",
+            "최저 -3℃, ① 빨래 ½만 해. ㅎㅎ ☂️",
+        )
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "read"), FOREIGN_WORDS)
+def test_separate_foreign_word_is_removed(text: str, read: str) -> None:
+    assert remove_fragments(text) == read
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 100])
+@pytest.mark.parametrize(("text", "read"), FOREIGN_WORDS)
+def test_stream_removes_separate_foreign_word(text: str, read: str, size: int) -> None:
+    assert _streamed(text, size) == read
+
+
+@pytest.mark.parametrize(
+    ("text", "user_text"),
+    [
+        ("ありがとう 이렇게 말하면 돼.", "고마워가 일본어로 뭐야?"),
+        ("Спасибо 이렇게 말하면 돼.", "외국어로 인사하고 싶어"),
+        ("謝謝 이렇게 말하면 돼.", "이거 번역해 줘"),
+        ("京東 가는 길이야.", "東京駅 어떻게 가?"),
+        ("さくら 가자.", "桜 보러 갈래"),
+    ],
+)
+def test_foreign_word_is_kept_when_the_user_asked_or_wrote_the_script(
+    text: str, user_text: str
+) -> None:
+    assert remove_fragments(text, user_text) == text
+    assert _streamed(text, 2, user_text) == text
+
+
+def test_user_script_does_not_keep_another_script() -> None:
+    assert remove_fragments("東京 가자. адам", "東京駅 어떻게 가?") == "東京 가자. "
+
+
+def test_foreign_word_in_the_reference_is_kept() -> None:
+    # 참고자료의 "외국어" 지시나 다른 낱말 때문에 섞인 말까지 남기지는 않는다
+    reference = "외국어를 섞지 않는다. 신김치 酸泡菜"
+    text = "신김치 酸泡菜 볶아. адам"
+    assert remove_fragments(text, "", reference) == "신김치 酸泡菜 볶아. "
+    assert "".join(remove_fragments_from_stream([text], "", reference)) == "신김치 酸泡菜 볶아. "
+
+
+def test_stream_does_not_hold_korean_and_never_ends_empty() -> None:
+    chunks = ["밥은 ", "먹었어? ", "ад", "ам", " 푹 ", "쉬어"]
+    assert list(remove_fragments_from_stream(chunks)) == ["밥은 ", "먹었어? ", "푹 ", "쉬어"]
+    # 지우면 빈 답이 되면 받은 그대로 보낸다
+    assert list(remove_fragments_from_stream(["ад", "ам"])) == ["адам"]
