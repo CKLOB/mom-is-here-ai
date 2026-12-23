@@ -47,7 +47,7 @@ uv run python -m evals.turn_end --judges jev-vercel llm --max-calls 60 --max-sec
 - 5번 연속 실패한 판정기는 중단하고 종료 코드 1로 끝낸다.
 - 단가는 `--price jev-omni=0.126`처럼 덮어쓴다. 단위는 입력 100만 토큰당 USD다.
 - 모델 버전은 `--vercel-model`, `--cloudflare-model`로 바꾼다. 별칭이 가리키는 버전은 바뀔 수 있으므로 문턱값을 정할 때는 버전이 붙은 ID를 쓴다.
-- `out/`은 아직 `.gitignore`에 없다. 결과 파일을 커밋하지 않는다.
+- 결과는 `.gitignore`에 있는 `out/`에 저장한다. 결과 파일을 커밋하지 않는다.
 
 ## 시험 문장
 
