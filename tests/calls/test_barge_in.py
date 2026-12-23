@@ -14,6 +14,7 @@ from app.calls.service import (
     is_new_speech,
     is_urgent_speech,
 )
+from app.calls.speech_text import to_speech
 from app.config import Settings
 from app.language import Language
 from tests.calls.test_turn_end import LANGUAGES, Talk, talk
@@ -318,7 +319,7 @@ def test_greeting_is_never_cut(monkeypatch: pytest.MonkeyPatch, text: str) -> No
 def test_fixed_safety_line_is_not_cut_and_speech_is_answered_after(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
-    line = EMERGENCY_LINE["119"]["ko"]
+    line = to_speech(EMERGENCY_LINE["119"]["ko"])
     # 답 한 문장(1~5초) 뒤에 안전 문장(5~9초)이 나온다
     script = [(1.0, "가스 냄새가 나"), *partials(text, 6.0), (8.6, "잠깐만")]
     r = talk(
@@ -353,7 +354,10 @@ def test_urgent_speech_stops_ai_regardless_of_setting(
     r = cut(monkeypatch, script, language=language, barge_in=barge_in)
     assert r.interrupted == [3.3]
     assert r.answered[1] == (4.5, text)
-    assert r.spoken[-1] == EMERGENCY_LINE["119"][language]
+    expected = (
+        to_speech(EMERGENCY_LINE["119"][language]) if language == "ko" else EMERGENCY_LINE["119"][language]
+    )
+    assert r.spoken[-1] == expected
 
 
 def test_repeated_cry_does_not_delay_the_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,7 +374,7 @@ def test_emergency_number_survives_being_cut(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch, script, None, end=20, sentence_seconds=4.0, replies=replies, barge_in=True
     )
     assert r.interrupted == [3.0]
-    assert r.spoken[3:5] == ["나는 AI라서 집에 없어.", EMERGENCY_LINE["119"]["ko"]]
+    assert r.spoken[3:5] == ["나는 AI라서 집에 없어.", to_speech(EMERGENCY_LINE["119"]["ko"])]
     # 못 들은 대피 안내는 다시 말해야 하므로 되풀이하지 말라고 하지 않는다
     assert CUT_IN_RULE not in r.prompts[1][0]
 
@@ -398,7 +402,7 @@ def test_only_numbers_not_heard_before_the_cut_are_owed(
         barge_in=True,
     )
     assert r.interrupted == [4.0]
-    added = [EMERGENCY_LINE[number]["ko"]] if number else []
+    added = [to_speech(EMERGENCY_LINE[number]["ko"])] if number else []
     # 답 뒤에 오래 조용하면 읽는 안내는 뺀다
     spoken = [t for t in r.spoken if t != service.SILENCE_PROMPT["ko"]]
     after = spoken[spoken.index("나는 AI라서 집에 없어.") :]
@@ -418,7 +422,7 @@ def test_owed_number_is_added_with_the_new_one(monkeypatch: pytest.MonkeyPatch) 
     )
     assert r.interrupted == [3.0]
     after = r.spoken.index("많이 무서웠겠다.") + 1
-    assert r.spoken[after] == DANGER_RETRY["ko"]
+    assert r.spoken[after] == to_speech(DANGER_RETRY["ko"])
 
 
 def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,4 +441,4 @@ def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatc
         replies=["창문 열어."],
         barge_in=True,
     )
-    assert r.interrupted == [3.3] and r.spoken[-1] == DANGER_RETRY["ko"]
+    assert r.interrupted == [3.3] and r.spoken[-1] == to_speech(DANGER_RETRY["ko"])

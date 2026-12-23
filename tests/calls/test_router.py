@@ -20,6 +20,7 @@ from starlette.testclient import WebSocketTestSession
 from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.service import CallSummary
+from app.calls.speech_text import to_speech
 from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
 from app.errors import ProblemError
@@ -351,7 +352,7 @@ def test_sexual_violence_counseling_guidance_is_not_blocked(client: TestClient) 
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:성폭력을 당했어".encode())
-        assert ws.receive_bytes() == f"<{answer}>".encode()
+        assert ws.receive_bytes() == f"<{to_speech(answer)}>".encode()
         end(ws)
     assert fakes.spoken[-1][0] != service.FALLBACK["ko"]
 
@@ -762,12 +763,12 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:너무 힘들어".encode())
-        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
+        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == "<혼자 있지 마.>".encode()
         end(ws)
 
-    assert [t for t, _ in fakes.spoken[1:]] == ["109에 전화해 봐.", "혼자 있지 마."]
+    assert [t for t, _ in fakes.spoken[1:]] == [to_speech("109에 전화해 봐."), "혼자 있지 마."]
 
 
 @pytest.mark.parametrize(
@@ -1148,22 +1149,21 @@ def test_short_urgent_word_while_speaking_stops_ai_and_is_answered(client: TestC
         assert ws.receive_json() == {"type": "interrupt"}
         assert ws.receive_bytes() == "<괜찮아?>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.EMERGENCY_LINE['119']['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{to_speech(service.EMERGENCY_LINE['119']['ko'])}>".encode()
         end(ws)
     assert questions(fakes) == ["q1", "살려줘"]
     assert fakes.cancelled == 1
 
 
-def test_silence_prompts_twice_then_ends_call(
+def test_silence_prompts_once_then_ends_call(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    """오래 조용하면 한 번만 묻고, 그래도 조용하면 인사하고 끊는다."""
     monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
     monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
     use(Fakes())
     with connect(client, ticket()) as ws:
         start(ws)
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_END['ko']}>".encode()
         summary = json.loads(ws.receive()["text"])
@@ -1181,9 +1181,8 @@ def test_silence_does_not_end_call_after_crisis_signal(
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:나 자살하고 싶어".encode())
-        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
+        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
         ws.send_json({"type": "end"})

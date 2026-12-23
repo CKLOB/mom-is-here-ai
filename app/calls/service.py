@@ -39,6 +39,7 @@ from app.calls.schemas import (
     Latency,
     Listening,
 )
+from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.calls.turn_end import Finished
 from app.chat import service as chat
@@ -601,7 +602,7 @@ def turn_rule(
     return DANGER_RULE if has_danger([*past_chat, *history]) else SHORT_TURN_RULE
 
 
-# 오래 조용할 때 안내. "최대 두 번"까지만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
+# 오래 조용할 때 안내. 한 번만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
 SILENCE_PROMPT: dict[Language, str] = {
     "ko": "여보세요? 듣고 있어?",
     "en": "Hello? Are you still there?",
@@ -714,12 +715,14 @@ _ECHO_LETTERS_PER_ERROR = 10
 # 더 긴 전사는 그대로 들어 있을 때만 에코로 본다
 _ECHO_MAX_LETTERS = 300
 _ECHO_MAX_SPOKEN = 1000
-# 오래 조용할 때. "최대 두 번" 안내 후에도 조용하면 끝낸다
-_SILENCE_PROMPT_SECONDS = 8.0
-_SILENCE_END_SECONDS = 20.0
-_MAX_SILENCE_PROMPTS = 2
-# 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등)
-_SILENCE_GRACE_SECONDS = 60.0
+# 오래 조용할 때. 2분 30초 조용하면 한 번만 묻고, 그래도 30초 더 조용하면 끝낸다. 단계 안내
+# 직후처럼 안내가 있었으면 더 빨리 묻지 않는다(_SILENCE_GRACE_SECONDS)
+_SILENCE_PROMPT_SECONDS = 150.0
+_SILENCE_END_SECONDS = 30.0
+_MAX_SILENCE_PROMPTS = 1
+# 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등).
+# 기본 침묵 허용(_SILENCE_PROMPT_SECONDS)보다 넉넉해야 실제로 "늘어난" 시간이 된다
+_SILENCE_GRACE_SECONDS = 210.0
 _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:하고|되면|끝나면|마치면)\s*(?:말해|알려|불러)"),
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
@@ -1204,10 +1207,14 @@ class Call:
         """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
         답부터는 쭉 대체 음성을 쓴다. 복제 음색·커스텀 페르소나에는 대체가 없다
         (self._voice_fallback이 그때는 None이라 바로 올라간다).
+
+        말하기 바로 직전에 숫자를 자연스러운 한국어로 읽는다(to_speech). history·self.said·
+        self.spoken에는 원문을 그대로 남긴다 - 숫자 읽기는 음성 합성에만 쓴다.
         """
+        spoken = to_speech(text) if self.language == "ko" else text
         try:
             async for pcm in self.deps.speak(
-                text, self.voice_id, self.language, self.voice_settings
+                spoken, self.voice_id, self.language, self.voice_settings
             ):
                 yield pcm
         except ProblemError as e:
@@ -1222,7 +1229,7 @@ class Call:
             self._voice_fallback = None
             self._dad_tone = "standard"
             async for pcm in self.deps.speak(
-                text, self.voice_id, self.language, self.voice_settings
+                spoken, self.voice_id, self.language, self.voice_settings
             ):
                 yield pcm
 
@@ -1282,7 +1289,7 @@ class Call:
         return time.perf_counter() - max(self._last_activity, self.playing_until)
 
     async def _silence_watch(self) -> None:
-        """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다.
+        """오래 조용하면 한 번만 묻고, 그래도 조용하면 인사하고 끊는다.
 
         위기 신호(self._crisis)가 있었으면 끊지 않고 안내만 하고 계속 듣는다.
         """
@@ -1702,32 +1709,62 @@ class Call:
             self._question, self._audible = "" if check_in else req.message, False
             was_cut, self._was_cut = self._was_cut, False
 
-            async def say(sentence: str) -> bool:
-                """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
-                문장을 읽는다."""
-                nonlocal heard_at
-                sentence = chat.strip_markdown(sentence).strip()
-                if self.language == "ko":
-                    sentence = remove_fragments(sentence, self._user_text())
-                if not sentence:
-                    return True
-                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
-                said = " ".join([*(t for t, _ in self.said), sentence])
-                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
-                    self.language
-                ].search(said)
-                if not ok:
-                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                    sentence = self._fixed(FALLBACK, "fallback")
+            batch = ""
+
+            async def flush() -> None:
+                """배치된 문장을 묶어 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
+                스트림에서 한 번에 읽은 조각에 짧은 문장이 여럿 끝나 있으면 그만큼 묶이고, 더
+                읽을 조각을 기다려야 하면(네트워크 대기) 그 전에 반드시 불러 밀리지 않는다 -
+                그래야 생성이 중간에 멎어도(HANG) 이미 받은 문장은 그대로 들린다."""
+                nonlocal heard_at, batch
+                if not batch:
+                    return
+                sentence, batch = batch, ""
                 async for _ in self._utter(sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
+
+            async def say(sentence: str) -> bool:
+                """마크다운과 영어·코드 조각 제거 뒤 가드를 거친다. 통과하면 스트림에서 한 번에
+                읽은 조각 안의 다음 문장과 묶일 수 있게 배치에 더한다 - 호출한 쪽이 조각 처리가
+                끝날 때마다 flush()를 불러 합성한다. 걸리면 쌓여 있던 배치는 그대로 보내고,
+                대체 문장을 뒷 문장과 묶이지 않게 따로 바로 합성한다. 고정 안전 문장
+                (SAFETY_LINES)도 끼어들기 가드가 정확한 문장으로만 맞춰보게 묶지 않고 따로
+                바로 합성한다."""
+                nonlocal batch
+                sentence = chat.strip_markdown(sentence).strip()
+                if self.language == "ko":
+                    sentence = remove_fragments(sentence, self._user_text())
+                if not sentence:
+                    return True
+                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장·아직 안 보낸
+                # 배치와 이어서 검사한다
+                parts = [t for t, _ in self.said]
+                if batch:
+                    parts.append(batch)
+                parts.append(sentence)
+                said = " ".join(parts)
+                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
+                    self.language
+                ].search(said)
+                if not ok:
+                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                    await flush()
+                    batch = self._fixed(FALLBACK, "fallback")
+                    await flush()
+                    return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
                     self._silence_grace = True
-                return ok
+                if sentence in SAFETY_LINES:
+                    await flush()
+                    batch = sentence
+                    await flush()
+                else:
+                    batch = f"{batch} {sentence}" if batch else sentence
+                return True
 
             system, messages, hits, family, _ = await asyncio.to_thread(
                 chat.prompt,
@@ -1861,6 +1898,9 @@ class Call:
                             guard_blocked = True
                             stop = True
                             break
+                    # 이번에 읽은 조각에서 끝난 문장은 다 묶었다. 다음 조각을 더 기다려야(네트워크
+                    # 대기) 하니 그 전에 반드시 들려준다
+                    await flush()
                     if stop:
                         break
                 had_failure = self.reply_failures > failures_before
@@ -1911,6 +1951,7 @@ class Call:
                 self.reply_failures = 0
             else:
                 self.reply_failures = 0
+            await flush()
 
             # 위험한 말에 필요한 긴급 번호를 이번 답과 최근 답에서 말하지 않았으면 고정 문장으로
             # 채운다. 틀린 번호를 뺀 답도 그렇다. 뺀 109 안내는 최근에 말했어도 채운다
