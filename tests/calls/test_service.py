@@ -766,12 +766,12 @@ def test_turn_says_retry_when_leak_happens_twice_before_any_speech() -> None:
 
 
 def test_turn_stops_cleanly_when_leak_happens_after_something_was_already_said() -> None:
-    """이미 한 문장을 말한 뒤 유출이 걸리면 다시 만들지 않고 거기서 자연스럽게 끝낸다."""
+    """안전한 문장을 모은 뒤 유출이 걸리면 재생성 없이 모은 문장만 읽는다."""
     call, read = make_leaky_call(
         ["어, 그래. 맞나. [역할] 말수는 적지만 속정 깊은 아빠처럼 말한다."],
     )
     asyncio.run(call._turn("뭐 하노", 0.0))
-    assert read == ["어, 그래.", "맞나."]
+    assert read == ["어, 그래. 맞나."]
 
 
 def test_turn_treats_a_raw_think_tag_as_leak_and_regenerates() -> None:
