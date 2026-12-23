@@ -303,6 +303,22 @@ class FakeSocket:
     async def send_text(self, data: str) -> None: ...
 
 
+def batched(sentences: list[str]) -> list[str]:
+    """say()/flush()가 문장을 묶는 방식 그대로 묶는다: 쌓인 글자(공백·부호 제외)가
+    _TTS_BATCH_MIN_LETTERS 이상이면 그 묶음을 내보내고, 마지막 남은 묶음은 길이와
+    상관없이 내보낸다."""
+    groups: list[str] = []
+    batch = ""
+    for sentence in sentences:
+        batch = f"{batch} {sentence}" if batch else sentence
+        if service._speakable_length(batch) >= service._TTS_BATCH_MIN_LETTERS:
+            groups.append(batch)
+            batch = ""
+    if batch:
+        groups.append(batch)
+    return groups
+
+
 def make_call(
     *replies: list[str | float], language: Language = "ko", history: list[ChatTurn] | None = None
 ) -> tuple[Call, list[str]]:
@@ -376,9 +392,10 @@ def test_check_in_keeps_word_the_user_wrote_in_chat() -> None:
 def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
     call, read = make_call(["속fully 답답했", "겠네. 저녁=time쯤 USB로 충전해."])
     asyncio.run(call._turn("힘들어", 0.0))
-    assert read == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
+    assert read == ["속 답답했겠네. 저녁쯤 USB로 충전해."]
     assert list(call.spoken) == read
-    assert [text for text, _ in call.said] == read
+    # 합성은 묶여 나가도, 기록은 실제로 들은 문장 단위로 남는다
+    assert [text for text, _ in call.said] == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
 
 
 @pytest.mark.parametrize(
@@ -398,7 +415,8 @@ def test_reply_does_not_read_separate_foreign_word(
     call, spoken = make_call(chunks)
     asyncio.run(call._turn(said, 0.0))
     assert [text for text, _ in call.said] == read
-    assert len(spoken) == len(read)
+    # 기록은 문장마다 남아도, 합성은 묶여서 나가므로 TTS 호출 수는 더 적을 수 있다
+    assert len(spoken) == len(batched(read))
 
 
 def test_guard_checks_sentence_after_fragment_is_removed() -> None:
@@ -410,8 +428,8 @@ def test_guard_checks_sentence_after_fragment_is_removed() -> None:
 @pytest.mark.parametrize(
     ("language", "chunks", "said"),
     [
-        ("ko", ["네 탓", "이 아니", "야. 좀 쉬자."], ["네 탓이 아니야.", "좀 쉬자."]),
-        ("ko", ["네 탓이 아니야. ", "밥은 먹었어?"], ["네 탓이 아니야.", "밥은 먹었어?"]),
+        ("ko", ["네 탓", "이 아니", "야. 좀 쉬자."], ["네 탓이 아니야. 좀 쉬자."]),
+        ("ko", ["네 탓이 아니야. ", "밥은 먹었어?"], ["네 탓이 아니야. 밥은 먹었어?"]),
         ("ko", ["네 탓", "이 아니야?"], [FALLBACK["ko"]]),
         ("ko", ["네 탓이 아니면 ", "누구 탓이야."], [FALLBACK["ko"]]),
         ("ko", ["네 탓", "이잖아."], [FALLBACK["ko"]]),
@@ -719,7 +737,7 @@ def test_turn_stops_cleanly_when_leak_happens_after_something_was_already_said()
         ["어, 그래. 맞나. [역할] 말수는 적지만 속정 깊은 아빠처럼 말한다."],
     )
     asyncio.run(call._turn("뭐 하노", 0.0))
-    assert read == ["어, 그래.", "맞나."]
+    assert read == ["어, 그래. 맞나."]
 
 
 def test_turn_treats_a_raw_think_tag_as_leak_and_regenerates() -> None:

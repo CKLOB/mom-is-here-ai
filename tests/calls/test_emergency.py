@@ -36,7 +36,8 @@ def spoken(text: str, language: Language = "ko") -> str:
 
 def test_wrong_number_sentence_is_dropped_and_right_one_is_added() -> None:
     read = turn("요즘 그냥 죽고 싶어", "많이 힘들었구나. 자살예방상담전화 열공공번. 지금 혼자야?")
-    assert read == ["많이 힘들었구나.", "지금 혼자야?", spoken(EMERGENCY_LINE["109"]["ko"])]
+    # 틀린 번호 문장은 빠지고, 남은 두 문장은 묶여 하나로 나간다
+    assert read == ["많이 힘들었구나. 지금 혼자야?", spoken(EMERGENCY_LINE["109"]["ko"])]
 
 
 @pytest.mark.parametrize(
@@ -58,10 +59,7 @@ def test_answer_with_only_a_wrong_number_becomes_safety_line(
 
 def test_wrong_number_is_dropped_without_danger_words() -> None:
     """위험 낱말을 못 알아챈 턴에서도 검사한다. 마크다운에 가려져도 본다."""
-    assert turn("몸이 이상해", "누워 있어. 1**2**9에 전화해. 물 마셔.") == [
-        "누워 있어.",
-        "물 마셔.",
-    ]
+    assert turn("몸이 이상해", "누워 있어. 1**2**9에 전화해. 물 마셔.") == ["누워 있어. 물 마셔."]
 
 
 def test_read_out_number_is_spoken_and_counted_as_digits() -> None:

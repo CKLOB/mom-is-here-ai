@@ -649,6 +649,11 @@ _HOLD_SILENCE_SECONDS = 1.5
 # 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
 _RESUME_SECONDS = 3.0
 _NOT_WORD = re.compile(r"[^\w\s]")
+# 문장 가드는 문장마다 거치지만 TTS는 묶어서 부른다. 공백·부호를 뺀 글자가 이보다 적으면 다음
+# 문장과 더 묶는다
+_TTS_BATCH_MIN_LETTERS = 20
+# 다음 조각이 이 시간 안에 안 오면(생성이 느리거나 멎어도) 모인 만큼 먼저 들려준다
+_TTS_BATCH_GAP_SECONDS = 0.3
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -762,6 +767,14 @@ def split_sentences(text: str, language: Language = "ko") -> tuple[list[str], st
 
 def _letters(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+_NON_SPEAKABLE = re.compile(r"\W")
+
+
+def _speakable_length(text: str) -> int:
+    """공백과 부호를 뺀 글자 수. 문장을 묶어 TTS로 보낼지 기준(_TTS_BATCH_MIN_LETTERS)이다."""
+    return len(_NON_SPEAKABLE.sub("", text))
 
 
 def is_echo(heard: str, spoken: str, language: Language) -> bool:
@@ -1682,30 +1695,75 @@ class Call:
             self._question, self._audible = "" if check_in else req.message, False
             was_cut, self._was_cut = self._was_cut, False
 
-            async def say(sentence: str) -> bool:
-                """마크다운 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체 문장을 읽는다."""
-                nonlocal heard_at
-                sentence = chat.strip_markdown(sentence).strip()
-                if not sentence:
-                    return True
-                sentence = chat.as_ai(sentence, self.language)
-                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
-                said = " ".join([*(t for t, _ in self.said), sentence])
-                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
-                    self.language
-                ].search(said)
-                if not ok:
-                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                    sentence = FALLBACK[self.language]
+            batch = ""
+            # batch를 이루는 원래 문장들. 끼어들기로 중간에 잘려도 실제로 들은 문장만
+            # self.said에 남게, 묶음의 재생 시간을 문장 글자 수 비례로 나눠 되돌린다
+            pieces: list[str] = []
+
+            async def flush(*, force: bool) -> None:
+                """배치된 문장을 묶어 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
+                공백·부호를 뺀 글자가 _TTS_BATCH_MIN_LETTERS보다 적으면(force가 아니면) 다음
+                문장과 더 묶는다."""
+                nonlocal heard_at, batch, pieces
+                if not batch or (not force and _speakable_length(batch) < _TTS_BATCH_MIN_LETTERS):
+                    return
+                sentence, said_pieces, batch, pieces = batch, pieces, "", []
+                before = self.playing_until
                 async for _ in self._utter(sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
+                last_said = (sentence, self.playing_until)
+                if len(said_pieces) > 1 and self.said and self.said[-1] == last_said:
+                    total = sum(_speakable_length(p) for p in said_pieces) or 1
+                    span = self.playing_until - before
+                    done = 0
+                    entries = []
+                    for piece in said_pieces:
+                        done += _speakable_length(piece)
+                        entries.append((piece, before + span * done / total))
+                    self.said[-1:] = entries
+
+            async def say(sentence: str) -> bool:
+                """마크다운 제거 뒤 가드를 거친다. 통과하면 다음 문장과 묶일 수 있게 배치에
+                더한다(_TTS_BATCH_MIN_LETTERS 이상 모이거나, 스트림 조각이 늦게 오거나, 답이
+                끝나면 flush가 합성한다). 걸리면 쌓여 있던 배치는 그대로 들려주고, 대체 문장은
+                뒷 문장과 묶이지 않게 따로 바로 합성한다. 고정 안전 문장(SAFETY_LINES)도
+                끼어들기 가드가 정확한 문자열로만 맞춰보게 묶지 않고 따로 바로 합성한다."""
+                nonlocal batch, pieces
+                sentence = chat.strip_markdown(sentence).strip()
+                if not sentence:
+                    return True
+                sentence = chat.as_ai(sentence, self.language)
+                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장·아직 안 보낸
+                # 배치와 이어서 검사한다
+                corpus = [t for t, _ in self.said]
+                if batch:
+                    corpus.append(batch)
+                corpus.append(sentence)
+                said = " ".join(corpus)
+                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
+                    self.language
+                ].search(said)
+                if not ok:
+                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                    await flush(force=True)
+                    batch, pieces = FALLBACK[self.language], [FALLBACK[self.language]]
+                    await flush(force=True)
+                    return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
                     self._silence_grace = True
-                return ok
+                if sentence in SAFETY_LINES:
+                    await flush(force=True)
+                    batch, pieces = sentence, [sentence]
+                    await flush(force=True)
+                else:
+                    batch = f"{batch} {sentence}" if batch else sentence
+                    pieces.append(sentence)
+                    await flush(force=False)
+                return True
 
             system, messages, hits, family, _ = await asyncio.to_thread(
                 chat.prompt,
@@ -1821,32 +1879,54 @@ class Call:
                         return candidate
                     return clean_or_none(candidate, rules_text)
 
-                async for chunk in stream:
-                    done, rest_local = split_sentences(rest_local + chunk, self.language)
-                    stop = False
-                    for sentence in done:
-                        # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는 안내가
-                        # 올 수 있다
-                        if (numbered := vetted(sentence)) is None:
+                aiter_stream = stream.__aiter__()
+                next_chunk: asyncio.Task[str] | None = None
+                try:
+                    while True:
+                        if next_chunk is None:
+                            next_chunk = asyncio.ensure_future(anext(aiter_stream))
+                        waited, _ = await asyncio.wait({next_chunk}, timeout=_TTS_BATCH_GAP_SECONDS)
+                        if not waited:
+                            # 다음 조각이 늦는다(생성이 느리거나 멎었다) - 모인 만큼 먼저
+                            # 들려준다. 태스크는 취소하지 않고 다음 바퀴에 계속 기다린다
+                            await flush(force=True)
                             continue
-                        cleaned = filtered(numbered)
-                        if cleaned is None:
-                            logger.warning(
-                                "통화 답변이 시스템 프롬프트를 그대로 옮겨 걸러낸다 sid=%s",
-                                self.ticket.sid,
-                            )
-                            leaked_after = leaked_after or said_any
-                            leaked_before = leaked_before or not said_any
-                            stop = True
+                        next_chunk = None
+                        try:
+                            chunk = waited.pop().result()
+                        except StopAsyncIteration:
                             break
-                        # say()는 가드에 걸려도(ok=False) 대체 문장을 실제로 말한다
-                        said_any = True
-                        if not await say(cleaned):
-                            guard_blocked = True
-                            stop = True
+                        done, rest_local = split_sentences(rest_local + chunk, self.language)
+                        stop = False
+                        for sentence in done:
+                            # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는
+                            # 안내가 올 수 있다
+                            if (numbered := vetted(sentence)) is None:
+                                continue
+                            cleaned = filtered(numbered)
+                            if cleaned is None:
+                                logger.warning(
+                                    "통화 답변이 시스템 프롬프트를 그대로 옮겨 걸러낸다 sid=%s",
+                                    self.ticket.sid,
+                                )
+                                leaked_after = leaked_after or said_any
+                                leaked_before = leaked_before or not said_any
+                                stop = True
+                                break
+                            # say()는 가드에 걸려도(ok=False) 대체 문장을 실제로 말한다
+                            said_any = True
+                            if not await say(cleaned):
+                                guard_blocked = True
+                                stop = True
+                                break
+                        if stop:
                             break
-                    if stop:
-                        break
+                finally:
+                    # 통화가 끝나거나 끊겨 이 코루틴이 취소돼도 기다리던 태스크를 흘리지 않는다
+                    if next_chunk is not None and not next_chunk.done():
+                        next_chunk.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await next_chunk
                 had_failure = self.reply_failures > failures_before
                 # 생성 자체가 실패했으면 말하다 만 조각은 버린다 - 이미 말한 문장은 said에
                 # 남아 기록이 들린 말과 같다
@@ -1864,6 +1944,8 @@ class Call:
                         said_any = True
                         if not await say(cleaned):
                             guard_blocked = True
+                # 답(이번 시도)이 끝났으니 20자가 안 돼도 남은 배치를 들려준다
+                await flush(force=True)
                 return said_any, leaked_before, leaked_after, had_failure
 
             try:
