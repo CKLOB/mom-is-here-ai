@@ -11,7 +11,18 @@
 
 HS256 JWT. 서명 키는 AI 서비스의 `CALL_TICKET_SECRET`과 같은 값이고, 서비스 토큰과 다른 값이다. 헤더 `alg`는 `HS256`만 받는다. 클레임은 `CallTicket` 스키마다. `exp`는 발급 후 60초, `jti`는 만료 전까지 한 번만 받는다.
 
-`persona`(`mom` | `dad`, 선택)는 통화 페르소나다. AI는 그 페르소나의 기본 음성(`CALL_MOM_VOICE_ID`·`CALL_DAD_VOICE_ID`, 비어 있으면 `TTS_VOICE_ID`)으로 말하고 시스템 프롬프트에 엄마·아빠 말투 지시를 더한다. 기본 음성은 복제 음색이 아니므로 "합성 음성" 안내를 하지 않는다. `voiceId`는 동의받은 복제 음색 전용이다. 있으면 `persona` 기본 음성보다 우선하고 "합성 음성" 안내를 한다. `persona`가 없으면 기본 합성 음성을 쓴다 (하위 호환). `CallContext.customPersona`가 있으면 말투·캐릭터 설정은 `customPersona`가 티켓 `persona`와 `parentProfile`보다 우선한다.
+`persona`(`mom` | `dad`, 선택)는 통화 페르소나다. AI는 그 페르소나의 기본 음성(`CALL_MOM_VOICE_ID`·`CALL_DAD_VOICE_ID`, 비어 있으면 `TTS_VOICE_ID`)으로 말하고 시스템 프롬프트에 엄마·아빠 말투 지시를 더한다. 기본 음성은 복제 음색이 아니므로 "합성 음성" 안내를 하지 않는다. `voiceId`가 있으면 `persona` 기본 음성보다 우선한다. 무슨 음성인지는 `voiceSource`가 정한다. `persona`가 없으면 기본 합성 음성을 쓴다 (하위 호환). `CallContext.customPersona`가 있으면 말투·캐릭터 설정은 `customPersona`가 티켓 `persona`와 `parentProfile`보다 우선한다.
+
+`voiceSource`(`cloned` | `default`, 선택)는 `voiceId`의 출처다. 다른 값이면 티켓을 거부한다.
+
+| `voiceId` | `voiceSource` | 음성 | "합성 음성" 안내 | 음성이 없을 때(`VOICE_NOT_FOUND`) |
+|---|---|---|---|---|
+| 있음 | `cloned` | 동의받고 등록한 복제 음색 | 한다 | 통화를 4404로 닫는다 |
+| 있음 | 없음 (옛 티켓) | 복제 음색으로 본다 | 한다 | 통화를 4404로 닫는다 |
+| 있음 | `default` | 사용자가 고른 기본 음성 | 하지 않는다 | `persona` 기본 음성, 그다음 `CALL_MOM_VOICE_ID_FALLBACK`·`CALL_DAD_VOICE_ID_FALLBACK`으로 이어간다 |
+| 없음 | 상관없음 | `persona` 기본 음성 | 하지 않는다 | `CALL_MOM_VOICE_ID_FALLBACK`·`CALL_DAD_VOICE_ID_FALLBACK`으로 이어간다 |
+
+AI 통화임을 밝히는 안내는 어느 경우에나 한다. server는 복제 음색에 `default`를 넣지 않는다. AI는 음성 ID만 보고 출처를 알 수 없다.
 
 `language`(`ko` | `en` | `ja`, 선택, 기본 `ko`)는 통화 언어다. STT·TTS의 `language_code`, 시작 안내·마무리·대체 고정 문구, 답변과 요약의 언어를 정한다. 시작 안내는 모든 언어에서 AI 통화임을 밝힌다. 다른 값이면 티켓을 거부한다.
 

@@ -51,6 +51,21 @@ def test_verify_returns_claims_of_valid_ticket() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("claims", "cloned"),
+    [
+        ({"voiceId": "abc123", "voiceSource": "cloned"}, True),
+        ({"voiceId": "abc123", "voiceSource": "default"}, False),
+        # 구분값이 없는 옛 티켓의 voiceId는 전부 복제 음색이다
+        ({"voiceId": "abc123"}, True),
+        ({"voiceId": "abc123", "voiceSource": None}, True),
+        ({}, False),
+    ],
+)
+def test_voice_is_cloned_unless_ticket_says_default(claims: dict[str, Any], cloned: bool) -> None:
+    assert ticket.verify(make_token(claims), SECRET, NOW).cloned_voice is cloned
+
+
 def test_persona_is_optional_and_read_from_ticket() -> None:
     assert ticket.verify(make_token(), SECRET, NOW).persona is None
     assert ticket.verify(make_token({"persona": "dad"}), SECRET, NOW).persona == "dad"
@@ -67,6 +82,7 @@ def test_persona_is_optional_and_read_from_ticket() -> None:
         make_token({"jti": ""}),
         make_token({"voiceId": "../x"}),
         make_token({"persona": "uncle"}),
+        make_token({"voiceId": "abc123", "voiceSource": "Default"}),
         "not.a.jwt.at-all",
         "garbage",
         "",
@@ -80,6 +96,7 @@ def test_persona_is_optional_and_read_from_ticket() -> None:
         "empty-jti",
         "bad-voice-id",
         "unknown-persona",
+        "unknown-voice-source",
         "four-parts",
         "one-part",
         "empty",

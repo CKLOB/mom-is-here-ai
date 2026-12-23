@@ -463,12 +463,14 @@ def test_other_languages_keep_fragment_like_text(language: Language) -> None:
 AUSTIN_ID = "AustinVoiceId"
 CLONE_ID = "ClonedVoiceId"
 FALLBACK_ID = "FallbackVoiceId"
+PICKED_ID = "PickedVoiceId"
 
 
 def make_persona_call(
     *,
     persona: Any = None,
     voice_id: str | None = None,
+    voice_source: Any = None,
     persona_voices: dict[str, str | None] | None = None,
     persona_voice_fallbacks: dict[str, str | None] | None = None,
     custom_persona: CustomPersona | None = None,
@@ -508,6 +510,7 @@ def make_persona_call(
         language="ko",
         persona=persona,
         voice_id=voice_id,
+        voice_source=voice_source,
     )
     return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), spoken
 
@@ -572,10 +575,48 @@ def test_voice_fallback_keeps_call_alive() -> None:
     assert call.voice_id == FALLBACK_ID
 
 
+@pytest.mark.parametrize(
+    ("persona_voices", "fallbacks", "failing", "expected"),
+    [
+        ({"dad": AUSTIN_ID}, {"dad": FALLBACK_ID}, {PICKED_ID}, AUSTIN_ID),
+        ({"dad": AUSTIN_ID}, {"dad": FALLBACK_ID}, {PICKED_ID, AUSTIN_ID}, FALLBACK_ID),
+        # 페르소나 음성을 정하지 않았으면 TTS_VOICE_ID(None)로 말한다
+        ({}, {}, {PICKED_ID}, None),
+    ],
+)
+def test_missing_picked_voice_falls_back_to_persona_voice(
+    persona_voices: dict[str, str | None],
+    fallbacks: dict[str, str | None],
+    failing: set[str],
+    expected: str | None,
+) -> None:
+    """고른 기본 음성이 제공자에서 사라져도 고르기 전 음성으로 통화를 이어간다."""
+    call, spoken = make_persona_call(
+        persona="dad",
+        voice_id=PICKED_ID,
+        voice_source="default",
+        persona_voices=persona_voices,
+        persona_voice_fallbacks=fallbacks,
+        fail_voice_ids=frozenset(failing),
+    )
+    assert call.voice_id == PICKED_ID
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("안녕")]
+
+    assert asyncio.run(run()) == [b"\x00\x00"]
+    assert spoken == [("안녕", expected)]
+    assert call.voice_id == expected
+
+
 def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
     """복제 음색처럼 대체가 없는 경우에는 VOICE_NOT_FOUND가 그대로 올라간다."""
     call, _ = make_persona_call(
-        persona="dad", voice_id=CLONE_ID, fail_voice_ids=frozenset({CLONE_ID})
+        persona="dad",
+        voice_id=CLONE_ID,
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+        fail_voice_ids=frozenset({CLONE_ID}),
     )
 
     async def run() -> None:

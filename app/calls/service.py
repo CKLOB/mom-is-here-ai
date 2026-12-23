@@ -1033,17 +1033,21 @@ class Call:
         self.ctx = ctx
         self.ticket = ticket
         self.language = ticket.language
-        # 복제 음색이 persona 기본 음성보다 우선한다
-        self.voice_id = ticket.voice_id or deps.persona_voices.get(ticket.persona or "")
-        # 기본 음성이 실패하면(VOICE_NOT_FOUND) 이걸로 이어간다. 복제 음색이면 대체가 없다 -
-        # 그 오류는 기존 경로대로 그대로 올라간다
-        self._voice_fallback = (
-            None if ticket.voice_id else deps.persona_voice_fallbacks.get(ticket.persona or "")
-        )
+        # 티켓의 음성(복제 음색이나 고른 기본 음성)이 persona 기본 음성보다 우선한다
+        persona_voice = deps.persona_voices.get(ticket.persona or "")
+        self.voice_id = ticket.voice_id or persona_voice
+        # 기본 음성이 실패하면(VOICE_NOT_FOUND) 차례로 이걸로 이어간다. None은 TTS_VOICE_ID다.
+        # 복제 음색이면 대체가 없다 - 그 오류는 기존 경로대로 그대로 올라간다
+        self._voice_fallbacks: list[str | None] = []
+        if not ticket.cloned_voice:
+            if ticket.voice_id:
+                self._voice_fallbacks.append(persona_voice)
+            if fallback := deps.persona_voice_fallbacks.get(ticket.persona or ""):
+                self._voice_fallbacks.append(fallback)
         # 복제 음색·커스텀 페르소나에는 적용하지 않는다
         self.voice_settings: Mapping[str, float] | None = (
             None
-            if ticket.voice_id or ctx.custom_persona
+            if ticket.cloned_voice or ctx.custom_persona
             else VOICE_SETTINGS.get(ticket.persona or "")
         )
         # 부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투와 섞지 않는다
@@ -1064,7 +1068,7 @@ class Call:
         self.greeting = intro(
             persona=ticket.persona,
             custom_relation=custom_relation,
-            custom_voice=bool(ticket.voice_id),
+            custom_voice=ticket.cloned_voice,
             language=self.language,
         )
         # 시스템 프롬프트의 맨 끝. 한국어 통화는 지난 채팅으로 끝난다
@@ -1119,33 +1123,29 @@ class Call:
         self._silence_prompts = 0
 
     async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
-        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
-        답부터는 쭉 대체 음성을 쓴다. 복제 음색·커스텀 페르소나에는 대체가 없다
-        (self._voice_fallback이 그때는 None이라 바로 올라간다).
+        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 다시 시도하고, 이어지는 답부터는
+        쭉 대체 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다.
 
         말하기 바로 직전에 숫자를 자연스러운 한국어로 읽는다(to_speech). history·self.said·
         self.spoken에는 원문을 그대로 남긴다 - 숫자 읽기는 음성 합성에만 쓴다.
         """
         spoken = to_speech(text) if self.language == "ko" else text
-        try:
-            async for pcm in self.deps.speak(
-                spoken, self.voice_id, self.language, self.voice_settings
-            ):
-                yield pcm
-        except ProblemError as e:
-            if e.code != "VOICE_NOT_FOUND" or not self._voice_fallback:
-                raise
-            logger.warning(
-                "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
-                self.ticket.sid,
-                exc_info=True,
-            )
-            self.voice_id = self._voice_fallback
-            self._voice_fallback = None
-            async for pcm in self.deps.speak(
-                spoken, self.voice_id, self.language, self.voice_settings
-            ):
-                yield pcm
+        while True:
+            try:
+                async for pcm in self.deps.speak(
+                    spoken, self.voice_id, self.language, self.voice_settings
+                ):
+                    yield pcm
+                return
+            except ProblemError as e:
+                if e.code != "VOICE_NOT_FOUND" or not self._voice_fallbacks:
+                    raise
+                logger.warning(
+                    "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
+                    self.ticket.sid,
+                    exc_info=True,
+                )
+                self.voice_id = self._voice_fallbacks.pop(0)
 
     def _retry_line(self, danger: bool) -> str:
         """답을 만들지 못했을 때 읽는 문장."""
