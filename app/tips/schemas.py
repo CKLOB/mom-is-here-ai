@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.language import LanguageModel
 from app.schemas import CamelModel
@@ -8,6 +8,10 @@ from app.tips.pii import PiiType
 
 Reliability = Literal["verified", "needs_check", "risky"]
 SafetyTopic = Literal["gas", "electricity", "chemicals", "food"]
+Verdict = Literal["APPROVE", "REJECT", "UNSURE"]
+ModerationCategory = Literal[
+    "PROFANITY", "HATE", "SEXUAL", "SPAM", "DANGEROUS", "PERSONAL_INFO", "NOT_A_TIP"
+]
 
 
 class TipReviewRequest(LanguageModel):
@@ -41,3 +45,32 @@ class TipReviewResponse(CamelModel):
         description="권고일 뿐이다. 게시·반려는 server와 운영자가 정한다"
     )
     reasons: list[str] = Field(description="권고 근거 (운영자용)")
+
+
+class TipModerationRequest(LanguageModel):
+    title: str = Field(min_length=1, max_length=200, description="팁 제목")
+    body: str = Field(min_length=1, max_length=5000, description="팁 본문")
+    source: str | None = Field(
+        default=None, max_length=500, description="글쓴이가 적은 출처. 없으면 null"
+    )
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _lower_language(cls, value: Any) -> Any:
+        # 이슈 #138의 계약은 KO·EN·JA이고 server가 보내는 값은 ko·en·ja라 둘 다 받는다
+        return value.lower() if isinstance(value, str) else value
+
+
+class TipModerationResponse(CamelModel):
+    verdict: Verdict = Field(
+        description="APPROVE: 바로 게시, REJECT: 거절 사유가 분명해 숨김, "
+        "UNSURE: 사람이 검토. AI 판정에 실패해도 UNSURE다"
+    )
+    reason: str | None = Field(
+        description="글쓴이에게 그대로 보여줄 한 문장. 요청한 language로 쓴다. APPROVE면 null"
+    )
+    categories: list[ModerationCategory] = Field(
+        description="걸린 사유. APPROVE면 빈 배열. PROFANITY: 욕설, HATE: 비하·혐오, "
+        "SEXUAL: 성적인 내용, SPAM: 광고·홍보·링크 도배, DANGEROUS: 다치거나 위험해질 수 있는 "
+        "방법, PERSONAL_INFO: 개인정보, NOT_A_TIP: 장난이나 생활 팁이 아닌 글"
+    )

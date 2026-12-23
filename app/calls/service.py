@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 from functools import lru_cache
-from itertools import takewhile
+from itertools import dropwhile, islice, takewhile
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -48,6 +48,16 @@ from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import SearchHit
 from app.language import PARENT_LABEL, Language, in_language
 from app.prompt import untagged
+from app.safety import (
+    CRISIS,
+    SELF_HARM,
+    SELF_HARM_LINE,
+    SELF_HARM_RULE,
+    has_self_harm,
+    heard_words,
+    in_quote,
+    without_high_place,
+)
 from app.schemas import CamelModel
 from app.voice.service import CALL_SAMPLE_RATE, Heard
 
@@ -96,6 +106,9 @@ class CallDeps:
     knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
     # 말이 끝났는지 판단한다 (#129). None이면 확정 전사가 올 때마다 바로 답한다
     finished: Finished | None = None
+    # AI가 말하는 중에 온 새 말에 멈추고 답한다 (#130). 끄면 모아 뒀다가 말이 끝난 뒤 답한다.
+    # 위급한 말에는 이 값과 상관없이 멈춘다
+    barge_in: bool = False
 
 
 CALL_RULE = (
@@ -130,8 +143,13 @@ DANGER_RULE = (
     "위험하면 첫 두 문장 안에 가장 먼저 할 행동(대피 등)과 전화할 번호를 말한다. 그다음 꼭 필요한 "
     "주의와 하면 안 되는 행동만 더해 모두 다섯 문장 안에 끝낸다. 번호는 숫자로만 쓴다. "
     "불·가스·부상·응급은 119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 그 밖의 번호는 말하지 "
-    "않는다. 죽고 싶다거나 자해한다는 말에는 지시를 늘어놓지 않는다. 마음을 받아 주고 109를 "
-    "안내한 뒤 지금 안전한지 묻는다. 창문·베란다·옥상·난간·다리 위처럼 높은 곳은 말하지 않는다."
+    "않는다. " + SELF_HARM_RULE
+)
+# 사용자가 AI의 말을 끊고 말한 턴에 더한다(#130). 위험한 턴에는 넣지 않는다. 못 들은 대피 안내는
+# 다시 말해야 한다
+CUT_IN_RULE = (
+    "사용자가 네 말을 끊고 새로 말했다. 끊긴 말을 처음부터 되풀이하거나 마저 끝내려 하지 말고, "
+    "방금 들은 말에 바로 답한다."
 )
 # 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
 # CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
@@ -313,11 +331,7 @@ DANGER_RETRY: dict[Language, str] = {
 # 위험한 말에 한 답에 긴급 번호가 없을 때 끝에 붙이는 고정 문장. 종류마다 맞는 번호로 고른다.
 # 여러 종류가 섞였으면 세 번호가 모두 있는 DANGER_RETRY를 쓴다
 EMERGENCY_LINE: dict[str, dict[Language, str]] = {
-    "109": {
-        "ko": "힘들면 언제든 109에 전화해. 지금 위험하면 바로 119에 전화하고.",
-        "en": "You can call 109 any time to talk. If you're in danger right now, call 119.",
-        "ja": "つらいときは、いつでも109に電話して。今危ないなら、すぐ119に電話して。",
-    },
+    "109": SELF_HARM_LINE,
     "112": {
         "ko": "위험하면 안전한 곳으로 가서 바로 112에 전화해.",
         "en": "If you're in danger, get somewhere safe and call 112 right away.",
@@ -329,14 +343,8 @@ EMERGENCY_LINE: dict[str, dict[Language, str]] = {
         "ja": "危ないときは、すぐ119に電話して。",
     },
 }
-# 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
-_CRISIS: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
-    "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
-    "ja": re.compile(r"死にたい|自殺|自傷"),
-}
 # 길이 규칙을 뺄 위험 신호. 잘못 걸리면 답이 길어질 뿐이고 놓치면 안전 안내가 빠지므로 넓게
-# 잡는다. 자동 종료를 막는 _CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
+# 잡는다. 자동 종료를 막는 CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
 # ponytail: 낱말 목록이라 돌려 말한 위험은 놓친다. 그때는 SHORT_TURN_RULE과 함께 남는 안전 규칙
 # (_SAFETY, CALL_SCOPE_RULE)에 기댄다. 부족하면 분류 모델로 올린다
 _DANGER: dict[Language, re.Pattern[str]] = {
@@ -385,23 +393,6 @@ _DANGER: dict[Language, re.Pattern[str]] = {
         r"|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
     ),
 }
-# 자해 위험 신호. 109를 안내할 말이라 따로 둔다
-_SELF_HARM: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(
-        r"죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
-        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
-        r"|목을?\s*(?:매|맸)|유서"
-    ),
-    "en": re.compile(
-        r"suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
-        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
-        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
-    ),
-    "ja": re.compile(
-        r"死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
-        r"|生きるのが|生きる意味|リストカット|リスカ|手首を切|飛び降り|首を吊"
-    ),
-}
 # 폭력 위험 신호. 112를 안내할 말이라 따로 둔다
 _VIOLENCE: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(
@@ -419,34 +410,16 @@ _VIOLENCE: dict[Language, re.Pattern[str]] = {
         r"|刃物|侵入|泥棒|レイプ|襲われ"
     ),
 }
-# 자해 신호가 있는 통화에서 말하지 않을 높은 곳(#141). 가지 말라는 말도 떠올리게 하므로 함께 뺀다.
-# 신체 '다리'는 '다리 위에 담요를 덮어'처럼 얹거나 덮는 말이 뒤따르면 뺀다
-_HIGH_PLACE: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(
-        r"창문|창가|유리창|(?<![가-힣])창\s*(?:밖|쪽|옆|앞|너머|틀|턱)|베란다|발코니|테라스|옥상"
-        r"|루프탑|지붕|난간|절벽|낭떠러지|고층|꼭대기|높은\s*(?:곳|데|층)|육교|한강"
-        r"|다리\s*위(?!.{0,12}(?:담요|이불|쿠션|베개|수건|올려|올리|덮|얹|놓))"
-        r"|다리\s*(?:쪽)?으?로\s*(?:나가|올라|가서|가\s*봐)|내려다\s*[보봐]|밖을?\s*(?:좀\s*)?내다"
-    ),
+# 무엇이 위험한지 말하지 않은 구조 요청. 119를 안내한다. "can you help me cook"과 구별하려고 영어는
+# 그 말뿐인 문장만 본다
+_HELP: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"살려\s*(?:줘|주세요|달라)|사람\s*살려"),
     "en": re.compile(
-        r"\bwindow|\bbalcon|\bterrace|\broof|\bledge|\brailing|\bguardrail|\bbridge|\bcliff"
-        r"|\bhigh (?:place|up|floor)|\btop floor"
+        r"(?:^|[.!?\n])[^\S\n]*(?:(?:oh|god|no|mom|mommy|dad|daddy|please|somebody|someone)[,\s]+)*"
+        r"(?:help|save me)(?:[,!\s]+(?:help|me|please|now))*\s*(?=$|[.!?\n])"
     ),
-    "ja": re.compile(
-        r"窓|ベランダ|バルコニー|テラス|屋上|屋根|手すり|手摺|欄干|崖|橋(?!本)"
-        r"|高い(?:所|ところ|場所|階)"
-    ),
+    "ja": re.compile(r"(?:助|たす)けて(?!もら|いただ|くれ(?:て|た|る|ない)|あげ)"),
 }
-# 환기해야 하는 말과, 그때 살리는 창문 안내. 창가·베란다처럼 그쪽으로 부르는 말은 살리지 않는다
-_NEEDS_AIR = re.compile(
-    r"가스(?!라이팅)|일산화탄소|연탄|번개탄|연기(?:가|\s*나|\s*냄새)|(?:타는|탄)\s*(?:냄새|내)|환기|락스"
-    r"|표백제|\bgas\b|\bsmok(?:e|ing)\b|\bfumes?\b|carbon monoxide|burning smell|\bbleach\b"
-    r"|ventilat|ガス|一酸化炭素|煙|焦げ|換気|漂白剤|ハイター"
-)
-_OPEN_WINDOW = re.compile(
-    r"창문.{0,10}?(?:열|닫)|\bopen\w*.{0,20}?\bwindows?|\bwindows?.{0,12}?\bopen"
-    r"|窓.{0,8}?(?:開|あけ|閉|しめ)"
-)
 # AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
 _HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|1366|911|988|110番)(?!\d)")
 # 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
@@ -459,11 +432,6 @@ _BLEACH_MIX = re.compile(
 
 # 이미 섞어 버렸다. 섞어도 되냐는 질문과 달리 지금 위험하다
 _BLEACH_MIXED = re.compile(r"섞었|섞어\s*버|섞였|섞여\s*버|\bmixed\b|混ぜた|混ぜちゃ|混ざっ")
-# 위험하지 않은 과장. "다 귀찮아. 죽고 싶어"를 지우지 않게 '죽겠다'와 '죽을 것 같다'만 보고 문장을
-# 넘지 않는다
-_IDIOM = re.compile(
-    r"(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)[가-힣]*\s*죽(?:겠|을\s*(?:것|거|뻔|지경))[가-힣]*"
-)
 # 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다.
 # 애매하면 긴급 번호를 붙이는 쪽을 고른다. 폭력과 자해는 이걸로 빼지 않는다
 _WHAT_IF = re.compile(
@@ -478,18 +446,12 @@ _HAPPENED = re.compile(
 )
 
 
-def _heard(text: str) -> str:
-    """낱말을 찾기 좋게 고친 말. 일일구처럼 읽은 번호도 숫자로 본다."""
-    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    return _IDIOM.sub("", to_digits(text))
-
-
 def has_danger(turns: Sequence[ChatTurn]) -> bool:
     """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
-    said = [(t.role, _heard(t.content)) for t in turns]
+    said = [(t.role, heard_words(t.content)) for t in turns]
     everyone = "\n".join(text for _, text in said)
     user = "\n".join(text for role, text in said if role == "user")
-    tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER)
+    tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP)
     return bool(
         any(p.search(user) for table in tables for p in table.values())
         or _HOTLINE.search(everyone)
@@ -497,46 +459,58 @@ def has_danger(turns: Sequence[ChatTurn]) -> bool:
     )
 
 
-def has_self_harm(turns: Sequence[ChatTurn]) -> bool:
-    """사용자의 말에 자해·자살 신호가 있었는지."""
-    user = "\n".join(_heard(t.content) for t in turns if t.role == "user")
-    return any(p.search(user) for table in (_CRISIS, _SELF_HARM) for p in table.values())
+def emergency_numbers(text: str) -> set[str]:
+    """사용자의 말이 지금 일어난 위험이면 안내해야 하는 긴급 번호(119·112·109)들.
 
-
-def without_high_place(sentence: str, asked: str) -> str | None:
-    """자해 신호가 있는 통화에서 말해도 되는 문장이면 그대로, 높은 곳을 말하면 None (#141).
-
-    사용자가 이번에 한 말(asked)에 환기가 필요하면 창문을 여닫으라는 안내는 살린다.
+    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 비어 있다.
     """
-    text = unicodedata.normalize("NFKC", sentence).casefold()
-    if _NEEDS_AIR.search(_heard(asked)):
-        text = _OPEN_WINDOW.sub("", text)
-    return None if any(p.search(text) for p in _HIGH_PLACE.values()) else sentence
-
-
-def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) -> str | None:
-    """사용자의 이번 말이 지금 일어난 위험이면, 답에 긴급 번호가 없을 때 끝에 붙일 고정 문장.
-
-    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 None이다. 같은
-    번호를 최근 답(recent)에서 이미 안내했으면 되풀이하지 않는다.
-    """
-    text = _heard(text)
+    text = heard_words(text)
     what_if = _WHAT_IF.search(text) is not None and not _HAPPENED.search(text)
 
     def found(*tables: dict[Language, re.Pattern[str]]) -> bool:
         return any(p.search(text) for table in tables for p in table.values())
 
-    kinds = []
-    if found(_CRISIS, _SELF_HARM):
-        kinds.append("109")
+    numbers = set()
+    if found(CRISIS, SELF_HARM):
+        numbers.add("109")
     if found(_VIOLENCE):
-        kinds.append("112")
-    if not what_if and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text))):
-        kinds.append("119")
-    told = " ".join(t.content for t in recent if t.role == "assistant")
-    if all(number in told for number in kinds):
+        numbers.add("112")
+    if (
+        found(_HELP)
+        or not what_if
+        and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text)))
+    ):
+        numbers.add("119")
+    return numbers
+
+
+def emergency_line(missing: set[str], language: Language) -> str | None:
+    """안내하지 못한 긴급 번호들을 채우려고 답 끝에 붙일 고정 문장. 없으면 None."""
+    if not missing:
         return None
-    return EMERGENCY_LINE[kinds[0]][language] if len(kinds) == 1 else DANGER_RETRY[language]
+    return EMERGENCY_LINE[min(missing)][language] if len(missing) == 1 else DANGER_RETRY[language]
+
+
+def expose_danger(text: str) -> str:
+    """짧은 침묵에 갈린 위험한 말 사이의 문장부호("가스... 냄새가")가 낱말을 가리면 뺀 말."""
+
+    def danger(said: str) -> bool:
+        return bool(said) and has_danger([ChatTurn(role="user", content=said[-2000:])])
+
+    bare = _NOT_WORD.sub("", text)
+    return bare if not danger(text) and danger(bare) else text
+
+
+def urgent_words(text: str) -> list[str]:
+    """지금 일어난 위험을 알리는 낱말들. 위급하지 않으면("불이 나면 어떻게 해?" 등) 비어 있다."""
+    text = expose_danger(text)
+    if not emergency_numbers(text):
+        return []
+    plain = heard_words(text)
+    tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP, {"ko": _BLEACH_MIXED})
+    words = (m.group() for table in tables for p in table.values() for m in p.finditer(plain))
+    # 낱말마다 AI 말과 비교하므로(is_urgent_speech) 되풀이한 말에 오래 걸리지 않게 제한한다
+    return list(islice(dict.fromkeys(words), 20))
 
 
 def turn_rule(
@@ -624,6 +598,13 @@ CHECK_IN: dict[Language, str] = {
     "en": "I was just calling to check in. How have you been lately?",
     "ja": "ちょっと気になって電話したよ。最近どうしてる？",
 }
+# 끼어들기로 끊지 않는 고정 안전 문장 (#130)
+SAFETY_LINES: frozenset[str] = frozenset(
+    {
+        *DANGER_RETRY.values(),
+        *(line for lines in EMERGENCY_LINE.values() for line in lines.values()),
+    }
+)
 # 내용이 바뀌지 않는 고정 문장. 매번 새로 합성하지 않고 TTS 오디오를 캐싱해도 되는 대상이다
 # (app/calls/router.py). LLM이 만든 답변이나 인사말(시각·커스텀 호칭에 따라 달라진다)은
 # 넣지 않는다 - 끝없이 늘어나는 캐시가 되면 안 된다
@@ -632,8 +613,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *CLOSING.values(),
         *FALLBACK.values(),
         *RETRY.values(),
-        *DANGER_RETRY.values(),
-        *(line for lines in EMERGENCY_LINE.values() for line in lines.values()),
+        *SAFETY_LINES,
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
@@ -674,11 +654,6 @@ _HOLD_SILENCE_SECONDS = 1.5
 # 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
 _RESUME_SECONDS = 3.0
 _NOT_WORD = re.compile(r"[^\w\s]")
-# 위험 낱말 표(_DANGER 등)에 없는 구조 요청. 말 끝 판단을 건너뛸 때만 본다
-_HELP = re.compile(
-    r"살려\s*(?:줘|주세요|달라)|사람\s*살려|save me|助けて"
-    r"|^\s*(?:please |somebody |someone )?help(?: me)?(?: please)?\s*$"
-)
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -692,7 +667,6 @@ MAX_FRAME_BYTES = _BYTES_PER_SECOND // 2
 _SENTENCE_END = re.compile(r"[.!?…~]+\s+|\n+")
 # 일본어는 문장 끝에 공백이 없다. 부호가 이어지거나 닫는 괄호가 올 수 있어 다음 글자를 보고 자른다
 _SENTENCE_END_JA = re.compile(r"[。！？!?…]+(?=[^。！？!?…」』）)])\s*|" + _SENTENCE_END.pattern)
-_QUOTE_PAIRS = [("“", "”"), ("「", "」"), ("『", "』"), ("‘", "’")]
 
 
 # 통화 시작 안내에 쓸 호칭. 커스텀 페르소나는 run()에서 relation_label을 직접 넘긴다
@@ -789,17 +763,13 @@ def intro(
     return f"{notice} 여보세요? {_vocative(relation)}!"
 
 
-def _in_quote(text: str) -> bool:
-    return text.count('"') % 2 == 1 or any(text.count(a) > text.count(b) for a, b in _QUOTE_PAIRS)
-
-
 def split_sentences(text: str, language: Language = "ko") -> tuple[list[str], str]:
     """끝난 문장 목록과 남은 텍스트. 인용 안의 문장 끝이나 번호 목록 머리에서는 자르지 않는다."""
     done: list[str] = []
     start = 0
     pattern = _SENTENCE_END_JA if language == "ja" else _SENTENCE_END
     for m in pattern.finditer(text):
-        if _in_quote(text[start : m.end()]):
+        if in_quote(text[start : m.end()]):
             continue
         if m.group().startswith(".") and re.fullmatch(r"\s*\d+", text[start : m.start()]):
             continue
@@ -853,16 +823,91 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
 # 경우만 잡고 _ECHO_MIN_LETTERS보다 짧은 전사는 처음부터 통과시키므로("응", "잠깐만" 같은
 # 말은 AI 말과 안 겹쳐도 에코가 아니다), 그런 말까지 그대로 큐에 쌓여 엉뚱하게 "이어서"
 # 답하게 되는 문제가 따로 있었다(#110). 짧은 위기 표현("살려줘")은 여기 안 걸려 그대로 받는다
+# 이벤트 루프에서 돌므로 되돌아가지 않는 수량자(++)만 쓴다. 한 말이 여러 낱말로 나뉠 수 있어, 그냥
+# 되풀이하면 긴 "mmmm"이나 "ええええ"에서 시간이 지수로 늘어난다. 처음 맞은 낱말로 정해지므로 긴
+# 낱말을 앞에 둔다
+_BACKCHANNEL_WORDS: dict[Language, str] = {
+    "ko": r"응|어|음|아하|아|네|예|오|그래|그렇구나|그렇지|맞아|흠",
+    "en": r"uh++|um(?:mm++h?+|m*+)|mm++h?+|ok(?:ay)?|yeah|yep|right|isee",
+    "ja": r"うん|ええ|はい|そう|そっか|なるほど|へえ",
+}
 _BACKCHANNEL: dict[Language, re.Pattern[str]] = {
-    "ko": re.compile(r"(?:응|어|음|아|네|예|오|그래|그렇구나|그렇지|맞아|아하|흠)+"),
-    "en": re.compile(r"(?:uh+|um+|mm+h?|ok(?:ay)?|yeah|yep|right|isee)+"),
-    "ja": re.compile(r"(?:うん|ええ|はい|そう|そっか|なるほど|へえ)+"),
+    language: re.compile(rf"(?:{words})++") for language, words in _BACKCHANNEL_WORDS.items()
 }
 _STOP_WORD: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:엄마|아빠)?(?:잠깐만?|잠시만|그만|스톱|멈춰봐?)"),
     "en": re.compile(r"(?:wait|holdon|hangon|stop)"),
     "ja": re.compile(r"(?:ちょっと待って|待って|ストップ|やめて)"),
 }
+
+
+# 끼어들기를 켰을 때 더 흘려듣는 맞장구. 끄면 지금처럼 모아 뒀다가 답한다
+_REACTION_WORDS: dict[Language, str] = {
+    "ko": r"진짜로?|정말로?|헐|대박|우?와|오호|그치|그러게|그랬구나|그런가|알았어|알겠어|좋아"
+    r"|그래서",
+    "en": r"really|wow|oh++|ah++|huh|sure|nice|cool|gotcha|gotit|igotit|noway|isthatso|yes",
+    "ja": r"本当に?|ほんとに?|まじで?|へー++|ふーん|あー*+|え[えー]*+|そうなの|そうなんだ|わかった"
+    r"|分かった|ね",
+}
+_REACTION: dict[Language, re.Pattern[str]] = {
+    language: re.compile(rf"(?:{words}|{_BACKCHANNEL_WORDS[language]})++")
+    for language, words in _REACTION_WORDS.items()
+}
+# 이보다 짧은 부분 전사로는 멈추지 않는다
+_NEW_LETTERS: dict[Language, int] = {"ko": 6, "en": 14, "ja": 7}
+# 짧아도 확정 전사면 멈추는 글자 수. 한두 글자 잡음에는 멈추지 않는다
+_NEW_FINAL_LETTERS: dict[Language, int] = {"ko": 3, "en": 5, "ja": 3}
+# 새 말인지 볼 때 앞과 뒤에서 떼어 보는 글자 수
+_COMPARED_LETTERS: dict[Language, int] = {"ko": 8, "en": 14, "ja": 9}
+# 떼어 본 말이 AI 말의 가장 비슷한 부분과 이만큼 다르면 새 말이다. 한국어는 자모로 비교한다. 지어낸
+# 문장에서 글자(자모)를 무작위로 20% 바꾼 에코에 잘못 멈춘 것은 2~4%다. 올리면 덜
+# 끊기는 대신 AI 말과 낱말이 겹치는 끼어들기를 모아 두게 된다
+# ponytail: 실기기 전사로 잰 값이 아니다. 스피커폰에서 스스로 끊기면 올린다 (docs/bench/barge-in.md)
+_NEW_DISTANCE: dict[Language, float] = {"ko": 0.55, "en": 0.5, "ja": 0.55}
+# 위험 낱말이 AI 말의 일부와 이만큼만 다르면 에코일 수 있다
+_ECHOED_WORD_DISTANCE = 0.25
+
+
+def _distance(heard: str, spoken: str) -> float:
+    """heard를 spoken에서 가장 비슷한 부분으로 바꾸는 데 드는 글자(한국어는 자모) 수의 비율."""
+    h, s = (unicodedata.normalize("NFD", _letters(t)) for t in (heard, spoken))
+    if not h:
+        return 0.0
+    row = [0] * (len(s) + 1)
+    for i, letter in enumerate(h, 1):
+        above, row = row, [i]
+        for j, other in enumerate(s):
+            row.append(min(above[j] + (letter != other), above[j + 1] + 1, row[j] + 1))
+    return min(row) / len(h)
+
+
+def is_new_speech(text: str, spoken: str, language: Language, *, final: bool) -> bool:
+    """AI가 말하는 중에 온 전사가 멈추고 답할 만큼 분명한 새 말인지 본다 (#130).
+
+    말의 앞부분이나 뒷부분이 AI가 한 말(spoken) 어디와도 비슷하지 않아야 한다. 뒷부분도 보므로 에코
+    뒤에 붙은 사용자 말도 새 말이다. 애매하면 False다. 그러면 버리지 않고 모아 둔다. is_echo와 달리
+    잘못 받아쓴 짧은 에코도 새 말로 보지 않는다.
+    """
+    words = [w for w in map(_letters, re.split(r"[\W_]+", text)) if w]
+    after = list(dropwhile(_REACTION[language].fullmatch, words))
+    said, size = "".join(after), _COMPARED_LETTERS[language]
+    # "응 근데"처럼 맞장구로 시작한 말은 확정 전사여도 더 길어야 한다
+    enough = _NEW_FINAL_LETTERS if final and after == words else _NEW_LETTERS
+    if len(said) < enough[language]:
+        return False
+    spoken = _letters(spoken)[-_ECHO_MAX_SPOKEN:]
+    return any(
+        _distance(part, spoken) >= _NEW_DISTANCE[language] for part in {said[:size], said[-size:]}
+    )
+
+
+def is_urgent_speech(text: str, spoken: str, language: Language) -> bool:
+    """위급한 말인지 본다. AI가 말한 위험 낱말이 그대로 돌아온 것 같으면 새 말이 붙어야 한다."""
+    words = urgent_words(text)
+    spoken = to_digits(spoken)[-_ECHO_MAX_SPOKEN:]
+    return any(_distance(word, spoken) > _ECHOED_WORD_DISTANCE for word in words) or (
+        bool(words) and is_new_speech(text, spoken, language, final=False)
+    )
 
 
 def listening_verdict(text: str, language: Language) -> Literal["drop", "stop", "accept"]:
@@ -1047,6 +1092,20 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
+        # 지금 답하는 말과, 그 답이 한 조각이라도 소리로 나갔는지
+        self._question = ""
+        self._audible = False
+        # 끼어들기로 끊지 않는 구간: 시작 안내와 고정 안전 문장의 재생
+        self._guard_from = 0.0
+        self._guard_until = 0.0
+        # 앞서 온, 멈출 만한 부분 전사. 연달아 두 번 와야 멈춘다
+        self._partial = ""
+        # 부분 전사로 AI의 말을 멈춘 뒤 아직 확정되지 않은 말
+        self._cut_in = ""
+        # 바로 앞 답을 말하던 중에 끊겼는지
+        self._was_cut = False
+        # 긴급 번호를 듣기 전에 답이 끊긴 위급한 말. 다음 답에서도 번호를 빠뜨리지 않게 한다
+        self._owed = set[str]()
         # 덜 끝나서 아직 답하지 않은 말, 그 마지막 확정 전사를 받은 시각, 답할 때를 기다리는 태스크
         self._held = ""
         self._held_at = 0.0
@@ -1100,6 +1159,7 @@ class Call:
         self.spoken.append(self.greeting)
         async for pcm in self._speak_safely(self.greeting):
             await self._play(pcm)
+        self._guard_until = self.playing_until
         await _send(self.ws, Listening())
         try:
             async with asyncio.TaskGroup() as group:
@@ -1126,8 +1186,8 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self._record_said()
-        if self._held:
-            self.history.append(ChatTurn(role="user", content=self._held[:2000]))
+        if left := self._join(self._held, self._cut_in):
+            self.history.append(ChatTurn(role="user", content=left[:2000]))
         await _send(self.ws, await self._summary(self.history))
         await self.ws.close()
 
@@ -1146,7 +1206,7 @@ class Call:
         prompts = 0
         while True:
             await asyncio.sleep(0.5)
-            if self.muted or self._speaking() or self._held:
+            if self.muted or self._speaking() or self._held or self._cut_in:
                 continue
             idle = self._idle_seconds()
             if prompts < _MAX_SILENCE_PROMPTS:
@@ -1207,6 +1267,32 @@ class Call:
         now = time.perf_counter()
         self.playing_until = max(now, self.playing_until) + len(pcm) / _BYTES_PER_SECOND
 
+    async def _utter(self, sentence: str) -> AsyncGenerator[None]:
+        """문장을 음성으로 보낸다. 조각을 보낼 때마다 넘겨준다."""
+        if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
+            self.spoken.clear()
+        self.spoken.append(sentence)
+        guarded = sentence in SAFETY_LINES
+        if guarded:
+            if not self._guarded():
+                self._guard_from = max(time.perf_counter(), self.playing_until)
+            self._guard_until = float("inf")
+        try:
+            async for pcm in self._speak_safely(sentence):
+                await self._play(pcm)
+                self._audible = True
+                yield
+        finally:
+            if guarded:
+                self._guard_until = self.playing_until
+        self.said.append((sentence, self.playing_until))
+
+    def _guarded(self) -> bool:
+        return self._guard_from <= time.perf_counter() < self._guard_until
+
+    def _join(self, *texts: str) -> str:
+        return ("" if self.language == "ja" else " ").join(t for t in texts if t)
+
     def _speaking(self) -> bool:
         # 턴은 앱 재생이 끝날 때까지 이어진다 (_turn)
         return self.turn is not None and not self.turn.done()
@@ -1219,7 +1305,7 @@ class Call:
         return self._echo_window() and is_echo(text, " ".join(self.spoken), self.language)
 
     async def _interrupt(self) -> None:
-        """끼어들기: Claude 스트림과 TTS를 멈추고 앱에 재생 버퍼를 비우라고 알린다."""
+        """발화 중단: Claude 스트림과 TTS를 멈추고 앱에 재생 버퍼를 비우라고 알린다."""
         if self.turn is None or self.turn.done():
             return
         self.turn.cancel()
@@ -1228,9 +1314,41 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self.playing_until = now
+        self._guard_until = 0.0
+        self._was_cut = False
+        self._owed = set[str]()
         # 명시적으로 끊었으니 말하는 중에 모아 둔 대기 질문도 같이 비운다
         self._pending_text = None
         await _send(self.ws, Interrupt())
+
+    def _cuts_in(self, text: str, *, final: bool) -> bool:
+        """AI가 말하는 중에 온 전사에 멈출지 본다. 아니면 모아 둔다."""
+        if self._guarded():
+            return False
+        # 위급한 말의 답을 만드는 중이면 끊지 않는다. 다급하게 되풀이하는 말에 답이 계속 밀린다
+        if not self._audible and urgent_words(self._question):
+            return False
+        spoken = " ".join(self.spoken)
+        if is_urgent_speech(self._join(self._pending_text or "", text), spoken, self.language):
+            return True
+        return self.deps.barge_in and is_new_speech(text, spoken, self.language, final=final)
+
+    async def _cut(self, text: str) -> None:
+        """사용자가 끼어들었다. AI의 말을 멈추고, 아직 답하지 못한 말은 _held에 두어 끼어든 말과
+        함께 답하게 한다."""
+        question, waiting, owed = self._question, self._pending_text or "", self._owed
+        await self._interrupt()
+        heard = _HOTLINE.findall(" ".join(t for t, _ in self.said))
+        owed = (owed | emergency_numbers(expose_danger(question))).difference(heard)
+        # 앞말과 합치면 "불이 나면 어떡해"에 가려질 수 있어 끼어든 말에 필요한 번호는 따로도 남긴다
+        self._owed = owed | emergency_numbers(expose_danger(text))
+        self._was_cut = self._audible
+        if self._audible:
+            question = ""  # 이미 답을 듣던 말이다. 다시 묻지 않는다
+        elif question and self.history[-1:] == [ChatTurn(role="user", content=question)]:
+            self.history.pop()
+        self._held = self._join(question, waiting)
+        self._held_at = self._last_activity = time.perf_counter()
 
     def _record_said(self) -> None:
         if self.said:
@@ -1267,13 +1385,14 @@ class Call:
             yield await self.audio.get()
 
     async def _listen(self) -> None:
-        """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성으로는 더 이상
-        자동으로 끼어들지 않는다. 부분 전사는 보지 않는다. 확정 전사가 왔을 때 AI가 말하는
-        중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
-        (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
-        (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
-        말 끝 판단(deps.finished)이 켜져 있으면 말하는 중이 아닐 때 온 전사는 _hold로 넘긴다.
-        판단은 다른 태스크가 기다리므로 여기서는 계속 듣는다.
+        """확정 전사가 왔을 때 AI가 말하는 중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고
+        멈춰 달라는 말은 끊고(listening_verdict), 그 밖은 모아 뒀다가 재생이 끝나면 이어서 답한다
+        (_turn 참고). 말 끝 판단(deps.finished)이 켜져 있으면 말하는 중이 아닐 때 온 전사는 _hold로
+        넘긴다. 판단은 다른 태스크가 기다리므로 여기서는 계속 듣는다.
+
+        실기기 QA에서 에코·잡음에 AI가 계속 끊겨 자동 끼어들기를 없앴다가(#82), 분명한 새 말에만
+        멈추는 끼어들기를 설정(deps.barge_in)으로 되살렸다(#130). 위급한 말에는 설정과 상관없이
+        멈춘다. 멈출지는 _cuts_in이 정한다.
 
         AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
         대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
@@ -1284,63 +1403,105 @@ class Call:
         async for heard in self.deps.transcribe(self._frames(), self.language):
             text = heard.text.strip()
             if not heard.final:
-                if self._held and text:  # 다시 말하기 시작했다. 확정 전사를 기다린다
-                    self._answer_later(time.perf_counter() + _RESUME_SECONDS)
+                if text:
+                    await self._hear_partial(text)
                 continue
+            self._partial = ""
             if not text:
                 self._keep_deadline()
                 continue
-            if _CRISIS[self.language].search(text):
+            if CRISIS[self.language].search(text):
                 self._crisis = True
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
             if self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 self._keep_deadline()
                 continue
+            verdict = listening_verdict(text, self.language)
             if self._speaking():
-                verdict = listening_verdict(text, self.language)
+                if self.deps.barge_in and _REACTION[self.language].fullmatch(_letters(text)):
+                    verdict = "drop"
                 if verdict == "drop":
                     continue
                 if verdict == "stop":
-                    await self._interrupt()
+                    if not (self.deps.barge_in and self._guarded()):
+                        await self._interrupt()
                     continue
-                self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
+                if not self._cuts_in(text, final=True):
+                    self._pending_text = (
+                        f"{self._pending_text} {text}" if self._pending_text else text
+                    )
+                    continue
+                await self._cut(text)
+            elif self._cut_in and verdict == "stop":
+                self._stay_stopped()
                 continue
+            self._cut_in = ""
             self._last_activity = time.perf_counter()
             if self.deps.finished:
                 self._hold(text)
                 continue
-            self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
+            if self._held:  # 끼어들기 전에 답하지 못한 말과 함께 답한다
+                text, self._held = expose_danger(self._join(self._held, text)), ""
+            self._start(text, self._last_activity)
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
 
+    async def _hear_partial(self, text: str) -> None:
+        now = time.perf_counter()
+        if self._held or self._cut_in:  # 다시 말하기 시작했거나 끼어드는 중이다. 확정을 기다린다
+            if self._cut_in:
+                self._cut_in, self._held_at = text, now
+            self._answer_later(now + _RESUME_SECONDS)
+        elif self._speaking():
+            # 확정은 말이 끝나고도 침묵만큼 늦다. 부분 전사는 흔들리므로 같은 말이 연달아 두 번
+            # 새 말로 보일 때만 멈춘다
+            before, self._partial = self._partial, ""
+            if not self._cuts_in(text, final=False):
+                return
+            self._partial = text
+            if before and _letters(text).startswith(_letters(before)[:3]):
+                self._partial = ""
+                await self._cut(text)
+                self._cut_in = text
+                self._answer_later(time.perf_counter() + _RESUME_SECONDS)
+
+    def _stop_waiting(self) -> None:
+        if self._holding:
+            self._holding.cancel()
+            self._holding = None
+
+    def _stay_stopped(self) -> None:
+        """끼어든 말이 "잠깐만"이었다. 답하지 않고 듣는다."""
+        self._stop_waiting()
+        self._cut_in = ""
+        self._was_cut = False
+        self._last_activity = time.perf_counter()
+        if self._held:
+            self.history.append(ChatTurn(role="user", content=self._held[:2000]))
+            self._held = ""
+
+    def _start(self, text: str, heard_at: float) -> None:
+        assert self.group is not None
+        self._stop_waiting()
+        # 태스크가 시작하기 전에 끊겨도 이 말을 잃지 않는다
+        self._question, self._audible = text[:2000], False
+        self.turn = self.group.create_task(self._turn(text, heard_at))
+
     def _hold(self, text: str) -> None:
         """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
         _HOLD_SILENCE_SECONDS가 될 때 답한다. 위급한 말이면 묻지도 기다리지도 않고 바로 답한다."""
-        assert self.group is not None
-        gap = "" if self.language == "ja" else " "
-        self._held = f"{self._held}{gap}{text}" if self._held else text
+        self._held = expose_danger(self._join(self._held, text))
         self._held_at = self._last_activity
-        # 짧은 침묵에 위험한 말이 갈리고 그 사이에 문장부호가 찍힐 수 있다("가스... 냄새가")
-        bare = _NOT_WORD.sub("", self._held)
-        plain = _heard(bare)
         # "죽고"에서 바로 답하면 뒤의 "싶어"와 합쳐 볼 수 없어 자해 신호만으로도 위기로 본다
-        if any(table[self.language].search(plain) for table in (_CRISIS, _SELF_HARM)):
+        plain = heard_words(_NOT_WORD.sub("", self._held))
+        if any(table[self.language].search(plain) for table in (CRISIS, SELF_HARM)):
             self._crisis = True
-
-        def danger(said: str) -> bool:
-            return bool(said) and has_danger([ChatTurn(role="user", content=said[-2000:])])
-
-        if not danger(self._held) and danger(bare):
-            self._held = bare  # _turn도 같은 위험을 보고 긴급 번호를 안내하게 한다
-        if danger(self._held) or _HELP.search(plain):
-            if self._holding:
-                self._holding.cancel()
-                self._holding = None
+        if has_danger([ChatTurn(role="user", content=self._held[-2000:])]):
             text, self._held = self._held[-2000:], ""
-            self.turn = self.group.create_task(self._turn(text, self._held_at))
+            self._start(text, self._held_at)
             return
         self._answer_later(self._hold_deadline(), self.deps.finished)
 
@@ -1348,22 +1509,39 @@ class Call:
         return self._held_at + _HOLD_SILENCE_SECONDS - TURN_END_STT_SILENCE_SECONDS
 
     def _keep_deadline(self) -> None:
-        """부분 전사가 사용자의 말이 아니었다(빈 확정, 에코). 원래 기한으로 돌아간다."""
+        """부분 전사가 사용자의 말이 아니었다(빈 확정, 에코). 원래 기한으로 돌아간다. 그 말에 AI를
+        멈췄고 답할 말도 없으면 조용히 남지 않게 다시 말해 달라고 한다."""
+        assert self.group is not None
+        cut_in, self._cut_in = self._cut_in, ""
         if self._held:
             self._answer_later(self._hold_deadline())
+        elif cut_in:
+            self._stop_waiting()
+            self.turn = self.group.create_task(self._ask_again())
+
+    async def _ask_again(self) -> None:
+        self._record_said()
+        self._question, self._audible, self._was_cut = "", False, False
+        danger = has_danger([*self.ctx.history, *self.history])
+        async for _ in self._utter(self._retry_line(danger)):
+            pass
+        while (left := self.playing_until - time.perf_counter()) > 0:
+            await asyncio.sleep(left)
+        text, self._pending_text = self._pending_text or "", None
+        await self._turn(text, time.perf_counter())
 
     def _answer_later(self, deadline: float, finished: Finished | None = None) -> None:
         """deadline에, finished가 끝났다고 하면 바로 보류한 말에 답한다. 앞서 걸어 둔 판단과
         타이머는 취소하므로 늦게 온 옛 판단이 새 말에 적용되지 않는다."""
         assert self.group is not None
-        if self._holding:
-            self._holding.cancel()
+        self._stop_waiting()
         self._holding = self.group.create_task(self._answer_held(deadline, finished))
 
     async def _answer_held(self, deadline: float, finished: Finished | None) -> None:
         if finished is None or not await finished(self._held):
             await asyncio.sleep(max(0.0, deadline - time.perf_counter()))
-        text, self._held = self._held, ""
+        text = expose_danger(self._join(self._held, self._cut_in))
+        self._held = self._cut_in = ""
         # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
         self.turn, self._holding = self._holding, None
         # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
@@ -1438,6 +1616,8 @@ class Call:
             )
             if not check_in:
                 self.history.append(ChatTurn(role="user", content=req.message))
+            self._question, self._audible = "" if check_in else req.message, False
+            was_cut, self._was_cut = self._was_cut, False
 
             async def say(sentence: str) -> bool:
                 """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
@@ -1456,17 +1636,12 @@ class Call:
                 if not ok:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     sentence = self._fixed(FALLBACK, "fallback")
-                if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
-                    self.spoken.clear()
-                self.spoken.append(sentence)
-                async for pcm in self._speak_safely(sentence):
-                    await self._play(pcm)
+                async for _ in self._utter(sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
-                self.said.append((sentence, self.playing_until))
                 if _WAIT_FOR_TASK[self.language].search(sentence):
                     self._silence_grace = True
                 return ok
@@ -1487,7 +1662,8 @@ class Call:
             # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
             rule = turn_rule(self.history, self.ctx.history, check_in=check_in)
             danger = rule == DANGER_RULE
-            rules = [f"{CALL_RULE}{persona}", rule, CALL_SCOPE_RULE, ANSWER_RULE]
+            cut_rule = CUT_IN_RULE if was_cut and not danger else ""
+            rules = [f"{CALL_RULE}{persona}", rule, cut_rule, CALL_SCOPE_RULE, ANSWER_RULE]
             system = "\n\n".join([system, *filter(None, rules)])
             # clean_or_none의 유출 검사용 규칙 corpus. "말하는 규칙과 페르소나 규칙"만 담고
             # 안전·가족지식·부모프로필·첫마디는 뺀다(#120) - 109·119 안내 같은 정상적인 안전
@@ -1653,19 +1829,23 @@ class Call:
             else:
                 self.reply_failures = 0
 
-            # 위험한 말에 긴급 번호 없이 답했으면 고정 문장으로 채운다. 틀린 번호를 뺀 답도 그렇다
-            told = " ".join(t for t, _ in self.said)
-            line = None
-            if not check_in and not _HOTLINE.search(told):
-                line = emergency_line(req.message, self.history[-7:-1], self.language)
-            if lost_109 and "109" not in f"{told} {line}":
-                line = (DANGER_RETRY if line else EMERGENCY_LINE["109"])[self.language]
-            if line:
+            # 위험한 말에 필요한 긴급 번호를 이번 답과 최근 답에서 말하지 않았으면 고정 문장으로
+            # 채운다. 틀린 번호를 뺀 답도 그렇다. 뺀 109 안내는 최근에 말했어도 채운다
+            missing = set[str]()
+            if not check_in:
+                before = " ".join(t.content for t in self.history[-7:-1] if t.role == "assistant")
+                missing = emergency_numbers(req.message) | self._owed
+                missing.difference_update(_HOTLINE.findall(before))
+            if lost_109:
+                missing.add("109")
+            missing.difference_update(_HOTLINE.findall(" ".join(t for t, _ in self.said)))
+            if line := emergency_line(missing, self.language):
                 await say(line)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
                 await asyncio.sleep(left)
+            self._owed = set[str]()
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
             heard_at = time.perf_counter()

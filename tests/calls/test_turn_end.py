@@ -57,6 +57,9 @@ class Talk:
     summarized: list[str] = field(default_factory=list)
     leftover_tasks: int = 0
     crisis: bool = False
+    # LLM에 간 (시스템 프롬프트, 메시지)와 앱에 interrupt를 보낸 시각
+    prompts: list[tuple[str, list[MessageParam]]] = field(default_factory=list)
+    interrupted: list[float] = field(default_factory=list)
 
     @property
     def latencies(self) -> list[int]:
@@ -79,8 +82,13 @@ def talk(
     check_in: bool = False,
     reply_seconds: float = 0.0,
     judge: httpx.AsyncBaseTransport | None = None,
+    barge_in: bool = False,
+    replies: list[str] | None = None,
+    sentence_seconds: float = 0.0,
+    greeting_seconds: float = 0.0,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
+    replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
     judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다."""
     result = Talk()
 
@@ -93,6 +101,7 @@ def talk(
         monkeypatch.setattr(asyncio, "to_thread", inline)
         began = loop.time()
         left = iter(verdicts or [])
+        answers = iter(replies or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -104,13 +113,15 @@ def talk(
             await until(10_000)
 
         async def speak(text: str, *_: Any) -> AsyncIterator[bytes]:
+            seconds = sentence_seconds if result.spoken else greeting_seconds
             result.spoken.append(text)
-            yield b"\x00\x00"
+            yield bytes(max(2, int(seconds * 32000)))
 
         async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             result.answered.append((round(loop.time() - began, 2), str(messages[-1]["content"])))
+            result.prompts.append((system, messages))
             await asyncio.sleep(reply_seconds)
-            yield "그래."
+            yield next(answers, "그래.")
 
         async def finished(text: str) -> bool:
             result.judged.append(text)
@@ -129,6 +140,8 @@ def talk(
 
             async def send_text(self, data: str) -> None:
                 result.sent.append(json.loads(data))
+                if result.sent[-1]["type"] == "interrupt":
+                    result.interrupted.append(round(loop.time() - began, 2))
 
             async def close(self) -> None: ...
 
@@ -156,6 +169,7 @@ def talk(
                 retrieve=lambda query, family_id: [],
                 summarize=summarize,
                 finished=None if verdicts is None else finished,
+                barge_in=barge_in,
             ),
             max_seconds,
         )

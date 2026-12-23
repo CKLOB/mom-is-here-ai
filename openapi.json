@@ -889,6 +889,52 @@
         ]
       }
     },
+    "/v1/tips/moderation": {
+      "post": {
+        "tags": [
+          "tips"
+        ],
+        "summary": "공유 팁 자동 게시 판정",
+        "operationId": "create_moderation_v1_tips_moderation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TipModerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TipModerationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/voice/transcriptions": {
       "post": {
         "tags": [
@@ -3466,6 +3512,104 @@
           "sampleSize"
         ],
         "title": "TaskPattern"
+      },
+      "TipModerationRequest": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "description": "팁 제목"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "description": "팁 본문"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "글쓴이가 적은 출처. 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "body"
+        ],
+        "title": "TipModerationRequest"
+      },
+      "TipModerationResponse": {
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "APPROVE",
+              "REJECT",
+              "UNSURE"
+            ],
+            "title": "Verdict",
+            "description": "APPROVE: 바로 게시, REJECT: 거절 사유가 분명해 숨김, UNSURE: 사람이 검토. AI 판정에 실패해도 UNSURE다"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "글쓴이에게 그대로 보여줄 한 문장. 요청한 language로 쓴다. APPROVE면 null"
+          },
+          "categories": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "PROFANITY",
+                "HATE",
+                "SEXUAL",
+                "SPAM",
+                "DANGEROUS",
+                "PERSONAL_INFO",
+                "NOT_A_TIP"
+              ]
+            },
+            "type": "array",
+            "title": "Categories",
+            "description": "걸린 사유. APPROVE면 빈 배열. PROFANITY: 욕설, HATE: 비하·혐오, SEXUAL: 성적인 내용, SPAM: 광고·홍보·링크 도배, DANGEROUS: 다치거나 위험해질 수 있는 방법, PERSONAL_INFO: 개인정보, NOT_A_TIP: 장난이나 생활 팁이 아닌 글"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verdict",
+          "reason",
+          "categories"
+        ],
+        "title": "TipModerationResponse"
       },
       "TipReviewRequest": {
         "properties": {

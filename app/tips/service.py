@@ -99,16 +99,26 @@ class TipJudgement(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
-def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
+def generate[T](call: Callable[[], T | None], usable: Callable[[T], bool]) -> T | None:
+    """쓸 수 있는 출력이 나올 때까지 _ATTEMPTS번 만든다. 끝내 없거나 LLM 오류면 None이다."""
     try:
         for _ in range(_ATTEMPTS):
-            judgement = llm(in_language(_TASK, language), prompt)
-            if judgement and judgement.reason.strip():
-                return judgement
+            output = call()
+            if output is not None and usable(output):
+                return output
             logger.warning("노하우 검토 출력이 스키마와 맞지 않아 다시 생성한다")
     except ProblemError as e:
         logger.warning("노하우 검토 LLM 호출 실패: %s", e.code)
-    return TipJudgement(reliability="needs_check", safety_related=False, reason=_FALLBACK)
+    return None
+
+
+def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
+    judgement = generate(
+        lambda: llm(in_language(_TASK, language), prompt), lambda j: bool(j.reason.strip())
+    )
+    return judgement or TipJudgement(
+        reliability="needs_check", safety_related=False, reason=_FALLBACK
+    )
 
 
 def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
