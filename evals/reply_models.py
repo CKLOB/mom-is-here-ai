@@ -242,10 +242,15 @@ async def build_prompt(case: Case) -> Prompt:
         return
         yield ""  # 비동기 생성기로 만든다
 
+    async def speak(*_: Any) -> AsyncIterator[bytes]:
+        """답이 비면 통화가 재시도 안내를 말한다(#136). 소리는 만들지 않는다."""
+        return
+        yield b""  # 비동기 생성기로 만든다
+
     unused: Any = None
     deps = CallDeps(
         transcribe=unused,
-        speak=unused,
+        speak=speak,
         reply=reply,
         retrieve=lambda *_: [],
         summarize=unused,

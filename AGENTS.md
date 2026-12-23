@@ -11,6 +11,7 @@
 - 답변 생성: `uv run python -m evals.chat_answers answers.jsonl` — 평가셋 질문을 대화 서비스(`/v1/chat`과 같은 경로)로 답해 위 형식으로 쓴다. 색인된 DB와 Anthropic·Voyage 키가 필요하다.
 - 검색 평가: `uv run python -m evals.retrieval <module>:<function> [--k 5]` — 질문을 받아 결과 청크 id를 순위대로 돌려주는 함수의 hit@k·MRR을 `evals/questions.jsonl`의 정답 청크(`chunks`) 기준으로 잰다.
 - 임베딩 모델 비교: `VOYAGE_API_KEY=<키> uv run python -m evals.compare_embeddings [--models ...] [--k 5]` — Voyage 후보 모델들의 hit@k·MRR·지연을 DB 없이 한 번에 비교해 마크다운 표로 출력한다 (ADR 0005).
+- 통화 답변 길이·안전 안내 평가: `uv run python - < evals/call_turns.py` — 지어낸 통화 말을 실제 통화 경로로 답해 길이와 119·대피 안내 누락을 잰다. LLM 키가 필요하고 60초에 멈춘다.
 - 음성 평가(STT CER · 통화 지연 · TTS 샘플): `evals.stt_cer`, `evals.call_latency`, `evals.tts_samples` — 측정 절차와 실행 예시는 `docs/bench/voice-listening-and-latency.md` 참고. 키가 없으면 건너뛴다.
 
 ## Conventions
