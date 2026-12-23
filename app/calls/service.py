@@ -28,6 +28,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.avoided_food import AVOIDED_LINE, avoided_foods, recommends_avoided
 from app.calls.memo import CallMemo, keep
 from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
 from app.calls.schemas import (
@@ -611,6 +612,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
     {
         *CLOSING.values(),
         *FALLBACK.values(),
+        *AVOIDED_LINE.values(),
         *RETRY.values(),
         *SAFETY_LINES,
         *SILENCE_PROMPT.values(),
@@ -1064,6 +1066,8 @@ class Call:
         # 제목에 든 영어(PT, KTX)를 섞인 말로 보고 안부를 다시 만들지 않게 한다
         life = ctx.life_context
         self.life_text = life_tag(life, _now().date()) if life else ""
+        # 이번 답에서 권하는지 확인할 못 먹는 음식. 턴마다 다시 고른다
+        self._avoided: tuple[str, ...] = ()
         self._closed = False
         # 통화 시작에 실제로 한 말. history에는 안 남지만("뭐 해?"라고 전화를 받아 놓고 그
         # 사실을 모르면 안 됨) 시스템 프롬프트에 기억 메모로 넣는다
@@ -1780,10 +1784,12 @@ class Call:
                 ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
                     self.language
                 ].search(said)
-                if not ok:
+                avoided = ok and recommends_avoided(sentence, self._avoided)
+                if not ok or avoided:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     await flush(force=True)
-                    batch, pieces = FALLBACK[self.language], [FALLBACK[self.language]]
+                    line = (AVOIDED_LINE if avoided else FALLBACK)[self.language]
+                    batch, pieces = line, [line]
                     await flush(force=True)
                     return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
@@ -1813,6 +1819,10 @@ class Call:
             # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
             rule = turn_rule(self.history, self.ctx.history, check_in=check_in)
             danger = rule == DANGER_RULE
+            # 못 먹는 음식을 권하는 문장에서 멈춘다 (#208). 위험할 때의 안내는 막지 않는다
+            self._avoided = (
+                () if danger else avoided_foods(self.ctx.life_context, self.history[-6:])
+            )
             cut_rule = CUT_IN_RULE if was_cut and not danger else ""
             rules = [f"{CALL_RULE}{persona}", rule, cut_rule, CALL_SCOPE_RULE, ANSWER_RULE]
             system = "\n\n".join([system, *filter(None, rules)])

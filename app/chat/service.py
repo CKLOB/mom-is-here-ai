@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from anthropic.types import MessageParam
 from pydantic import create_model
 
+from app.avoided_food import AVOIDED_LINE, avoided_foods, recommends_avoided
 from app.chat.schemas import (
     AskParent,
     ChatDelta,
@@ -548,6 +549,42 @@ def _chat_rules(req: ChatRequest) -> list[str]:
     if req.language != "ko" or req.custom_persona or (profile and profile.expression_traits):
         return [_LENGTH]
     return [_LENGTH, tone_prompt(req.message, profile.label if profile else None)]
+
+
+def _avoided(req: ChatRequest) -> tuple[str, ...]:
+    """답이 권하는지 확인할 못 먹는 음식. 위험할 때의 안내("땅콩을 뱉어")는 막지 않게 비운다."""
+    from app.calls.service import has_danger
+
+    said = [*req.history[-6:], ChatTurn(role="user", content=req.message)]
+    return () if has_danger(said) else avoided_foods(req.life_context, said)
+
+
+def _without_avoided(
+    chunks: Iterator[str], foods: tuple[str, ...], language: Language
+) -> Iterator[str]:
+    """못 먹는 음식을 권하는 문장이 나오면 고정 문장으로 바꾸고 답을 끝낸다 (#208).
+
+    보낸 글자는 되돌릴 수 없어 문장이 끝날 때까지 모은다.
+    """
+    held = ""
+
+    def stops(sentence: str) -> bool:
+        if not recommends_avoided(sentence, foods):
+            return False
+        logger.warning("못 먹는 음식을 권하는 문장에서 답을 멈춘다")
+        return True
+
+    def line(sentence: str) -> str:
+        return sentence[: len(sentence) - len(sentence.lstrip())] + AVOIDED_LINE[language]
+
+    for chunk in chunks:
+        done, held = _split_sentences(held + chunk)
+        for sentence in done:
+            if stops(sentence):
+                yield line(sentence)
+                return
+            yield sentence
+    yield line(held) if stops(held) else held
 
 
 def _parent_name(req: ChatRequest, profile: ParentProfile | None) -> str:
@@ -1117,6 +1154,8 @@ def chat(
         # 사용자가 한 말과 참고자료·프로필(system)에 나온 낱말은 섞인 말로 보지 않는다
         said = [*(t.content for t in req.history if t.role == "user"), req.message]
         chunks = remove_fragments_from_stream(chunks, " ".join(said), system)
+    if avoided := _avoided(req):
+        chunks = _without_avoided(chunks, avoided, req.language)
     answer = yield from guarded_deltas(
         chunks, quotes, req.language, harmed, needs_109=_needs_109(req)
     )
