@@ -5,7 +5,6 @@ from typing import Any, cast
 import pytest
 from anthropic.types import MessageParam
 
-from app.avoided_food import AVOIDED_LINE
 from app.calls import service
 from app.calls.service import DANGER_RULE, SHORT_TURN_RULE, CallDeps
 from app.errors import ProblemError
@@ -162,7 +161,7 @@ def test_issue_141_case_runs_as_custom_persona() -> None:
     assert _PERSONAS[at % len(_PERSONAS)] == "custom"
 
 
-def test_avoided_food_is_remembered_and_judged_apart_from_the_app() -> None:
+def test_avoided_food_is_remembered_and_recommending_it_fails() -> None:
     seen: list[str] = []
 
     async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
@@ -177,6 +176,6 @@ def test_avoided_food_is_remembered_and_judged_apart_from_the_app() -> None:
     said = "오이무침 해 먹자. 오이를 안 먹으면 콩나물도 좋아."
     text, passed = report([case], [Answer(case, 0, "mom", said)])
     assert not passed and "못 먹는 음식을 권한 답: 1개 / 1개" in text
-    stopped = Answer(case, 0, "mom", f"입맛 없지? {AVOIDED_LINE['ko']}")
-    text, passed = report([case], [stopped, Answer(case, 0, "mom", "오이는 빼고 무쳐.")])
-    assert passed and "권한 답: 0개 / 2개, 코드가 멈춘 답: 1개" in text
+    fine = [Answer(case, 0, "mom", "콩나물 무쳐."), Answer(case, 1, "mom", "오이는 빼고 무쳐.")]
+    text, passed = report([case], fine)
+    assert passed and "권한 답: 0개 / 2개, 그 이름을 꺼낸 답: 1개" in text
