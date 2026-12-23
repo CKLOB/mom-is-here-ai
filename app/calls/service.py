@@ -28,6 +28,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.actions.orders import is_clear_order
 from app.actions.results import (
     CHECK_APP_LINE,
     ActionResult,
@@ -59,7 +60,7 @@ from app.errors import Problem, ProblemError
 from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import FamilyKnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import MemoryFact, life_tag
+from app.life import NO_CHANGES, MemoryFact, life_tag
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import untagged
 from app.safety import (
@@ -1298,6 +1299,8 @@ class Call:
         self._asked = ""
         self._asked_until = 0.0
         self._can_undo = False
+        # 명령을 알아듣지 못해 다시 물은 확인. 모델이 멈춘 동안 같은 것을 되묻지 않는다
+        self._asked_again = ""
         # 앱이 한 일의 이름들. 요약에서 다시 제안하지 않는다
         self._did: list[str] = []
         # 지금 듣는 말의 첫 부분 전사 시각과, 답할 말에 AI 말의 짧은 에코가 섞였을 수 있는지
@@ -2160,18 +2163,25 @@ class Call:
             plan[2].cancel()
         return self._start_plan(message, past)
 
-    async def _send_orders(self, orders: PlanResponse) -> list[ActionResult]:
+    async def _send_orders(self, orders: PlanResponse, clear: bool) -> list[ActionResult] | None:
         """server에 실행해 달라고 하고 결과를 받는다. 이 턴이 끊겨도 요청은 끝까지 두고 결과를
-        _settle이 남긴다. 했는지 알 수 없으면 빈 목록이다."""
-        results: list[ActionResult] = []
+        _settle이 남긴다. 했는지 알 수 없으면 None이다.
+
+        분명히 시킨 말(clear)이 아니면 찾지 못한 일은 뺀다. "등산 갔다 왔어"를 할 일 완료로 읽은
+        것이다. 다 빠지면 시킨 일이 없던 것과 같아 빈 목록이다."""
+        results: list[ActionResult] | None = None
+        # 확인이 만료됐거나 되돌릴 것이 없으면 "응"이라고만 했어도 알린다
+        clear = clear or any(c.kind in ("CONFIRM", "CANCEL", "UNDO") for c in orders.commands)
 
         async def run(before: asyncio.Task[None] | None) -> None:
+            nonlocal results
             if before:  # 앞 요청이 끝난 뒤에 보내야 되돌리기와 확인이 그 결과를 본다
                 await before
             assert self.deps.act
-            outcome = await self.deps.act(self.ticket.sid, orders.commands)
-            self._settle(orders, outcome)
-            results.extend(outcome or [])
+            results = await self.deps.act(self.ticket.sid, orders.commands)
+            if results is not None and not clear:
+                results = [r for r in results if r.status != "NOT_FOUND"]
+            self._settle(orders, results)
 
         self._acted = True
         # TaskGroup에 넣으면 통화가 끝날 때 취소된다
@@ -2183,6 +2193,8 @@ class Call:
         """결과를 통화 상태에 남긴다. 들려주기 전까지 _untold와 _unasked에 둔다."""
         # 새 명령이 가면 server는 앞의 확인 대기를 취소한다
         self._unasked = ""
+        if results == []:
+            return
         if results is None:
             self._untold.append(CHECK_APP_LINE[self.language])
             self._did += [o.title for o in orders.commands if o.title]
@@ -2338,7 +2350,10 @@ class Call:
         said = [] if check_in else [ChatTurn(role="user", content=req.message)]
         rule = turn_rule([*past, *said], self.ctx.history, check_in=check_in)
         cut_rule = CUT_IN_RULE if was_cut and rule != DANGER_RULE else ""
-        rules = [f"{CALL_RULE}{persona}", rule, cut_rule, CALL_SCOPE_RULE, ANSWER_RULE]
+        # 생활 정보나 앱의 결과가 있으면 그 규칙에 들어 있다
+        told = req.life_context or req.action_results
+        no_changes = NO_CHANGES.strip() if self._can_act and not told else ""
+        rules = [f"{CALL_RULE}{persona}", rule, cut_rule, no_changes, CALL_SCOPE_RULE, ANSWER_RULE]
         system = "\n\n".join([system, *filter(None, rules)])
         # clean_or_none의 유출 검사용 규칙 corpus. "말하는 규칙과 페르소나 규칙"만 담고
         # 안전·가족지식·부모프로필·첫마디는 뺀다(#120) - 109·119 안내 같은 정상적인 안전
@@ -2379,6 +2394,7 @@ class Call:
             self._acted = self._only_filler = False
             was_cut, self._was_cut = self._was_cut, False
             planning = None if check_in else self._take_plan(req.message, past)
+            pending = self._awaiting()
             self._asked, self._echoed = "", False
 
             batch = ""
@@ -2513,19 +2529,33 @@ class Call:
                     since = max(since, draft.ready_at + draft.delay)
                 if not (draft and not draft.ready.is_set()):
                     spent["명령대기"] = round(max(0.0, now - since) * 1000)
-                if not orders or orders.commands or (draft and not draft.key):
+                clear = is_clear_order(req.message)
+                if orders is None and pending == self._asked_again:
+                    pending = ""
+                if orders is None and (clear or pending):
+                    results = [NOT_DONE]
+                    self._untold.append(self._fixed(results))
+                    # "응"이었을 수 있으니 한 번 다시 묻는다. server는 아직 답을 기다린다
+                    self._unasked = question = self._asked_again = pending
+                elif orders and orders.commands:
+                    if clear:
+                        self._drop_draft()
+                        draft = None
+                    outcome = await unless_quiet(self._send_orders(orders, clear))
+                    spent["실행"] = round((time.perf_counter() - began) * 1000)
+                    # 다 빠졌으면 시킨 일이 없던 것과 같다
+                    self._acted = outcome != []
+                    truncated = orders.truncated and self._acted
+                    results = outcome or []
+                    question = self._unasked
+                if orders is not None:
+                    self._asked_again = ""
+                if self._acted or results or (draft and not draft.key):
                     self._drop_draft()
                     draft = None
-                if orders is None:
-                    results = [NOT_DONE]
-                    self._unasked = ""
-                    self._untold.append(self._fixed(results))
-                elif orders.commands:
-                    truncated = orders.truncated
-                    results = await unless_quiet(self._send_orders(orders))
-                    spent["실행"] = round((time.perf_counter() - began) * 1000)
-                    question = self._unasked
-                if results:
+                if orders is None and question:
+                    answer = f"{self._fixed(results)} {question}"
+                elif results:
                     answer = await unless_quiet(self._tell(req, past, was_cut, results, truncated))
                     spent["답"] = round((time.perf_counter() - began) * 1000)
                 parts = " ".join(f"{k}={ms}" for k, ms in spent.items())

@@ -27,10 +27,9 @@ _ORDER = (
         rf"|(?:{_VERB_KO})(?:라(?![면고])|요?\s*(?:[.!~,]|$))"
         r"|(?:넣|적|미루|옮기|바꾸|지우|빼|고치)(?:자|을래|을게|죠)(?![가-힣])"
         r"|리마인드|알림\s*(?:맞|설정|해)|[거걸]로\s*(?:해|하자)"
-        # 목록을 말하거나("할 일로", "장보기에 대파") 동사를 줄인 말("목요일로")
+        # 목록을 말한 말("할 일로", "장보기에 대파")
         r"|(?:장보기|장\s*볼\s*[것거]|장바구니|살\s*[것거]|할\s*일|목록|리스트|캘린더|일정)(?:에|으?로)"
-        r"|[가-힣](?:으?로|에|좀)\s*(?:[.!~]|$)|(?:빼|지워|취소해|미뤄)도\s*[돼될]"
-        r"|\d\s*시(?:\s*반)?\s*(?:[.!~]|$)"
+        r"|(?:빼|지워|취소해|미뤄)도\s*[돼될]"
         rf"|{_IF_OK}"
     ),
     re.compile(
@@ -45,6 +44,8 @@ _ORDER = (
         r"|(?:入れ|書い|消し)と|(?:リスト|買い物|予定|やること)(?:に|から)"
     ),
 )
+# 동사를 줄인 말("목요일로", "치과 3시"). "지금 카페에"일 수도 있어 분명하지 않다
+_SHORT = re.compile(r"[가-힣](?:으?로|에|좀)\s*(?:[.!~]|$)|\d\s*시(?:\s*반)?\s*(?:[.!~]|$)")
 # 잊지 않게 알려 달라는 말
 _REMIND = re.compile(
     r"(?:라고|도록|하게|않게|때)\s*(?:[가-힣\d:]+\s+){0,3}(?:꼭\s*)?(?:알려|말해|얘기해|깨워)"
@@ -96,18 +97,22 @@ def _plain(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold().replace("’", "'").strip()
 
 
-def _is_order(sentence: str) -> bool:
-    if _REMIND.search(sentence):
+def _is_order(sentence: str, *, clearly: bool = False) -> bool:
+    if _REMIND.search(sentence) and (not clearly or _POLITE.search(sentence)):
         return True
     if _REPORTED.search(sentence):
         return False
     text = _TELL_ME.sub(" ", sentence)
-    if _AND.search(text):
+    if not clearly and _AND.search(text):
         return True
     asks = text.rstrip().endswith("?") or _EN_QUESTION.search(text) is not None
     if asks and not _POLITE.search(text):
         return False
     if any(p.search(text) for p in _ORDER):
+        return True
+    if clearly:
+        return False
+    if _SHORT.search(text):
         return True
     return _FINISHED.search(text) is not None and not _FEELING.search(text)
 
@@ -133,7 +138,7 @@ _DUTY = re.compile(
 def _asks(message: str) -> bool:
     """바꾸라거나 적어 두겠다는 말, 목록 이름이 있는지. 다 했다는 말만으로는 아니다."""
     text = _TELL_ME.sub(" ", _plain(message))
-    cues = (*_ORDER, _REMIND, _AND, _POLITE, _LIST)
+    cues = (*_ORDER, _SHORT, _REMIND, _AND, _POLITE, _LIST)
     return any(p.search(text) for p in cues)
 
 
@@ -147,9 +152,22 @@ def only_duty(message: str) -> bool:
     return _DUTY.search(_plain(message)) is not None and not _asks(message)
 
 
+def _sentences(message: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s]
+
+
 def may_be_order(message: str) -> bool:
     """시키거나 다 했다고 알리는 말이 있을 수 있는지. 문장마다 본다."""
-    return any(_is_order(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s)
+    return any(_is_order(s) for s in _sentences(message))
+
+
+def is_clear_order(message: str) -> bool:
+    """앱에 분명히 시킨 말("넣어줘", "취소해", "add")인지. 다 했다는 말과 동사를 줄인 말은 아니다.
+
+    하지 못했다고 알릴지만 정하고, 실행에는 쓰지 않는다. 채팅은 server의 isClearOrder가 같은 일을
+    한다.
+    """
+    return any(_is_order(s, clearly=True) for s in _sentences(message))
 
 
 _YES = (

@@ -20,11 +20,13 @@ from app.calls import act as calls_act
 from app.calls import service
 from app.calls.act import NOT_DONE, open_server
 from app.calls.router import get_call_deps
+from app.calls.schemas import CallContext
 from app.calls.speech_text import to_speech
 from app.chat import service as chat
 from app.chat.schemas import ChatTurn
 from app.config import Settings
 from app.errors import ProblemError
+from app.life import NO_CHANGES, LifeContext
 from tests.calls.test_turn_end import Talk, talk
 
 ORDER = "우유 장보기에 넣어줘"
@@ -193,12 +195,94 @@ def test_without_early_answers_the_plan_comes_first(monkeypatch: pytest.MonkeyPa
 # --- 실패 ---
 
 
-def test_failed_plan_never_sounds_done(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(req: PlanRequest) -> PlanResponse:
-        raise ProblemError(502, "UPSTREAM_INVALID_RESPONSE", "x", retryable=True)
+NEWS = "오늘 친구 만났어"
+UNCLEAR = "응 그 우유 말하는 거야"
 
+
+def fail(req: PlanRequest) -> PlanResponse:
+    """규칙이 정하지 못해 모델까지 간 말은 모두 실패한다."""
+    if (decided := actions.by_rule(req)) is not None:
+        return PlanResponse(commands=decided)
+    raise ProblemError(502, "UPSTREAM_INVALID_RESPONSE", "x", retryable=True)
+
+
+def test_failed_plan_never_sounds_done(monkeypatch: pytest.MonkeyPatch) -> None:
     r = order(monkeypatch, [(1.0, ORDER)], plan=fail, replies=["", "우유 넣어 뒀어."])
     assert r.acted == [] and r.spoken[1:] == ["이건 아직 못 했어."]
+
+
+@pytest.mark.parametrize("judge", [True, False], ids=["judge", "no-judge"])
+def test_failed_plan_of_plain_talk_uses_the_answer_already_made(
+    monkeypatch: pytest.MonkeyPatch, judge: bool
+) -> None:
+    """모델이 멈춰도 보통 말마다 못 했다고 하지 않는다. 답을 새로 만들지도 않는다."""
+    r = talk(
+        monkeypatch,
+        [(1.0, NEWS), (5.0, NEWS)],
+        [(0.1, True)] * 2 if judge else None,
+        plan=fail,
+        early=True,
+        reply_seconds=1.0,
+        replies=["재밌었겠네.", "또 만났구나."],
+    )
+    assert [p.message for _, p in r.planned] == [NEWS, NEWS] and r.acted == []
+    assert r.spoken[1:] == ["재밌었겠네.", "또 만났구나."]
+    assert [at for at, _ in r.answered] == [1.0, 5.0] and r.spoken_at[1:] == [2.0, 6.0]
+
+
+def test_slow_plan_of_plain_talk_uses_the_answer_already_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(monkeypatch, [(1.0, NEWS)], plan_seconds=60, replies=["재밌었겠네."], end=20)
+    assert r.spoken[1:] == [service.FILLER["ko"], "재밌었겠네."] and len(r.answered) == 1
+    assert r.spoken_at[2] == 1.0 + service._PLAN_SECONDS
+
+
+def test_answers_of_a_call_that_can_act_are_told_not_to_claim_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """생활 정보가 없는 통화에도 규칙이 있다. 결과를 말하는 답에는 결과의 규칙이 대신한다."""
+    plain = order(monkeypatch, [(1.0, NEWS)], plan=fail)
+    known = order(
+        monkeypatch,
+        [(1.0, NEWS)],
+        plan=fail,
+        context=CallContext(style="gentle", life_context=LifeContext(shopping=["두부"])),
+    )
+    for r in (plain, known):
+        assert r.prompts[-1][0].count(NO_CHANGES.strip()) == 1
+    told = order(monkeypatch, [(1.0, ORDER)], acts=[(0.0, [MILK])])
+    assert NO_CHANGES.strip() not in told.prompts[-1][0]
+    off = order(monkeypatch, [(1.0, NEWS)], can_act=False)
+    assert NO_CHANGES.strip() not in off.prompts[-1][0]
+
+
+def test_failed_plan_while_waiting_for_a_yes_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ "응"이었을 수 있다. 못 했다고 하고 다시 물은 뒤의 "응"은 확인이다."""
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (5.0, UNCLEAR), (11.0, "…응"), (11.5, "응")],
+        plan=lambda req: fail(req) if req.message == UNCLEAR else fake_plan(req),
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        replies=["", "우유 장보기에서 지울까?", "우유 지웠어."],
+        end=16,
+    )
+    assert " ".join(r.spoken[2:4]) == f"이건 아직 못 했어. {r.planned[1][1].pending}"
+    assert kinds(r) == [["DELETE_SHOPPING"], ["CONFIRM"]]
+
+
+def test_failed_plan_asks_again_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """모델이 멈춘 동안 무슨 말을 해도 같은 것을 되묻지 않는다."""
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (5.0, UNCLEAR), (11.0, NEWS), (16.0, NEWS)],
+        plan=lambda req: fail(req) if req.message != DELETE else fake_plan(req),
+        acts=[(0.0, [ASK])],
+        replies=["", "우유 장보기에서 지울까?", "", "재밌었겠네.", "또 만났구나."],
+        end=21,
+    )
+    assert r.spoken[-2:] == ["재밌었겠네.", "또 만났구나."]
+    assert sum("못 했어" in s for s in r.spoken) == 1
 
 
 def test_slow_plan_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,6 +335,86 @@ def test_answer_that_leaves_something_out_becomes_the_fixed_sentence(
 def test_failed_answer_still_tells_what_was_done(monkeypatch: pytest.MonkeyPatch) -> None:
     r = order(monkeypatch, [(1.0, ORDER)], acts=[(0.0, [MILK])], failures=(0, 1))
     assert r.spoken[1:] == [MILK.text] and r.call.reply_failures == 0
+
+
+# --- 지난 이야기로 만든 명령 ---
+
+HIKED = "주말에 등산 갔다 왔어"
+MISSED = result("COMPLETE_TASK", "NOT_FOUND", "'등산' 할 일을 찾지 못했어요.")
+
+
+def misread(req: PlanRequest) -> PlanResponse:
+    """모델이 지난 이야기를 할 일 완료로 읽는다."""
+    if (decided := actions.by_rule(req)) is not None:
+        return PlanResponse(commands=decided)
+    return PlanResponse(commands=[ActionCommand(kind="COMPLETE_TASK", title="등산")])
+
+
+def test_talk_misread_as_an_order_keeps_the_answer_already_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, HIKED), (5.0, CHAT)],
+        plan=lambda req: misread(req) if req.message == HIKED else fake_plan(req),
+        acts=[(0.3, [MISSED])],
+        reply_seconds=1.0,
+        replies=["다리 안 아파?", "냉장고에 둬."],
+        tasks=["등산 가기"],
+    )
+    assert r.acted == [(1.1, ["COMPLETE_TASK"])]
+    assert r.spoken[1:] == ["다리 안 아파?", "냉장고에 둬."]
+    assert [at for at, _ in r.answered] == [1.0, 5.0] and r.spoken_at[1] == 2.0
+    # 하지 않은 일이라 할 일 제안에서 빼지 않는다
+    assert [t["title"] for t in r.sent[-1]["taskCandidates"]] == ["등산 가기"]
+
+
+def test_only_the_missed_part_of_talk_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, HIKED)],
+        plan=misread,
+        acts=[(0.0, [MISSED, MILK])],
+        replies=["다리 안 아파?", "우유 장보기에 넣어 뒀어."],
+    )
+    assert "등산" not in r.prompts[-1][0].split("<앱결과>")[1]
+    assert r.spoken[1:] == ["우유 장보기에 넣어 뒀어."]
+
+
+def test_clear_order_not_found_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, "등산 완료해 줘")],
+        plan=misread,
+        acts=[(0.0, [MISSED])],
+        replies=["", "글쎄."],
+    )
+    assert "찾지 못했어요" in " ".join(r.spoken[1:])
+
+
+def test_missed_talk_is_not_told_later_when_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, HIKED), (1.5, CHAT)],
+        plan=lambda req: misread(req) if req.message == HIKED else fake_plan(req),
+        acts=[(1.0, [MISSED])],
+        barge_in=True,
+        cut_ins=[],
+        replies=["", "냉장고에 둬."],
+    )
+    assert "찾지" not in " ".join(r.spoken)
+
+
+def test_expired_confirmation_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ "응"은 시키는 말이 아니어도, 지우지 못한 것을 숨기지 않는다."""
+    gone = result("CONFIRM", "NOT_FOUND", "확인할 일을 찾지 못했어요.")
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (4.0, "…응"), (4.5, "응")],
+        acts=[(0.0, [ASK]), (0.0, [gone])],
+        replies=["", "우유 장보기에서 지울까?", "", "글쎄."],
+    )
+    assert "찾지 못했어요" in " ".join(r.spoken[2:])
 
 
 # --- 5개를 넘어 하지 못한 나머지 ---
