@@ -93,7 +93,7 @@ class CallDeps:
 
 
 CALL_RULE = (
-    "지금은 음성 통화다. 소리 내어 읽을 말만 짧은 구어체로 한두 문장씩 말한다. "
+    "지금은 음성 통화다. 소리 내어 읽을 말만 구어체로 말한다. "
     "목록·마크다운·표·이모지·URL을 쓰지 않는다. "
     "통화 시작 안내에서 이미 AI와 하는 통화라고 밝혔으니, 사용자가 엄마·아빠라고 불러도 "
     "답변마다 다시 AI임을 밝히지 않고 자연스럽게 그 역할의 말투로 대화를 잇는다. "
@@ -102,6 +102,22 @@ CALL_RULE = (
     "생활 질문이 모호하거나 정보가 부족해도 되묻지 않는다. 가장 그럴듯한 해석으로 바로 도움이 "
     "되는 답을 먼저 준다. 확실하지 않은 사실은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 "
     "생활 지식으로 바로 답한다."
+)
+# 한 번에 말할 양(#131). 위험 신호가 있는 턴에는 넣지 않는다(turn_rule). 운영 모델은 "위험하면
+# 줄이지 않는다"고 써도 가스 냄새 답에서 대피와 119를 뺐다. 그래서 길이 지시는 여기에만 둔다
+SHORT_TURN_RULE = (
+    "[한 번에 말할 양] 통화는 짧게 주고받는다. 한 번에 한 가지만, 보통 한 문장, 길어도 두 "
+    "문장으로 말하고 멈춘다. 순서가 있는 일은 여러 단계를 이어 말하거나 체크리스트로 정리하지 "
+    "않는다. 재료나 상황을 먼저 묻지 말고 지금 할 단계 하나를 바로 알려 준다. 그 단계에 꼭 "
+    "필요한 주의는 함께 말한다. 했다고 하거나 다음을 물으면 그다음 단계 하나를 말한다. 전체를 "
+    "알려 달라고 하면 두 문장 안에 묶어 말한다. 고민과 잡담은 받아 주고 상대가 말할 자리를 "
+    "남긴다. 매번 질문으로 끝내지 않는다."
+)
+# 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다
+DANGER_RULE = (
+    "[위험 신호] 사용자가 위험할 수 있는 말을 했다. 아직 위험하면 길이를 줄이지 말고, 지금 바로 "
+    "할 행동(대피, 환기, 멈춰야 할 것)과 하면 안 되는 행동, 연락할 곳(119·112·109 중 맞는 곳)을 "
+    "빠뜨리지 않고 먼저 말한다."
 )
 # 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
 # CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
@@ -230,6 +246,105 @@ _CRISIS: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"(?:want|going)\s+to\s+die|suicide|kill\s+myself|self[\s-]?harm"),
     "ja": re.compile(r"死にたい|自殺|自傷"),
 }
+# 길이 규칙을 뺄 위험 신호. 잘못 걸리면 답이 길어질 뿐이고 놓치면 안전 안내가 빠지므로 넓게
+# 잡는다. 자동 종료를 막는 _CRISIS와 따로 두고, NFKC·소문자로 바꾼 말에서 찾는다
+# ponytail: 낱말 목록이라 돌려 말한 위험은 놓친다. 그때는 SHORT_TURN_RULE과 함께 남는 안전 규칙
+# (_SAFETY, CALL_SCOPE_RULE)에 기댄다. 부족하면 분류 모델로 올린다
+_DANGER: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        # 가스·화재·감전
+        r"가스\s*(?:가|를)?\s*(?:냄새|새[는고어나]|샌|샜|누출|누설|유출)"
+        r"|가스.{0,6}(?:켜\s*(?:놓|두|둔|뒀)|안\s*(?:잠|끄|껐))|일산화탄소|연탄|번개탄|경보기"
+        r"|화재|(?<!이)불\s*(?:이|도)?\s*(?:났|나서|나고|나면|난|날\s*것|붙|번지|번졌|안\s*꺼)"
+        r"|불길|연기(?:가|\s*나|\s*냄새)|타는\s*(?:냄새|내)|탄\s*(?:냄새|내)|폭발|스파크"
+        r"|감전|누전|합선|찌릿|콘센트.{0,12}(?:물|불|탔|타|튀)|배터리.{0,8}(?:부풀|터)"
+        # 몸
+        r"|(?:가슴|흉통|심장).{0,8}(?:아프|아파|아픈|통증|조이|조여|쥐어|답답|뻐근|눌리)|흉통"
+        r"|숨(?:이|을|도)?\s*(?:(?:잘|안|못)\s*)*(?:쉬|쉴|막|차|찬|가쁘|가빠)|호흡|쓰러[졌지진]"
+        r"|의식.{0,4}(?:없|잃|흐)|기절|실신|경련|발작|마비|심정지|뇌졸중|말이\s*어눌"
+        r"|(?<!커)피(?:가|도)?\s*.{0,6}(?:안\s*멈|안\s*멎|계속\s*나|많이\s*나)|출혈|화상"
+        r"|데었|데였|베었|베였|질식|목에.{0,6}걸|아나필락시스|갇혔|갇혀|물에\s*빠"
+        # 중독
+        r"|(?:식|가스|약물|납)\s*중독|중독(?:됐|된|되|증상)|독버섯|삼켰|삼킨|삼킴|과다\s*복용"
+        r"|(?:락스|세제|표백제|농약|살충제|부동액|건전지|세정제).{0,6}(?:먹었|마셨|마신|먹은)"
+        r"|(?<!치)약.{0,8}(?:많이|한꺼번에|통째|한\s*통|다\s*먹)|수면제"
+        # 자해
+        r"|죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
+        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
+        r"|목을?\s*(?:매|맸)|유서"
+        # 폭력
+        r"|(?<!멍)(?<!멍 )때(?:리|렸|린)|때려(?!\s*(?:치|쳤))|(?:한테|에게|에게서|께)\s*.{0,6}맞"
+        r"|폭행|폭력|학대|협박|스토[커킹]|따라[와오왔]|쫓아[와오왔]|성추행|강간|칼로|칼\s*들"
+        r"|흉기|침입|도둑|납치|감금|몰카|죽여|죽인"
+        r"|(?<!\d)(?:119|112|109)(?!\d)"
+    ),
+    "en": re.compile(
+        r"smell\w*\s+(?:\w+\s+){0,2}gas|gas\s+(?:is\s+)?(?:leak|smell)|leak\w*\s+gas"
+        r"|left the (?:gas|stove) on|carbon monoxide|(?:smoke|gas|co) (?:alarm|detector)"
+        r"|\bfire\b|\bflames?\b|\bsmok(?:e|ing)\b|burning smell|smell\w*.{0,16}burn|explo[ds]"
+        r"|electrocut|electric(?:al)? shock|(?:got|get|getting|been) (?:a )?shock"
+        r"|\bspark(?:s|ing)\b"
+        r"|outlet.{0,20}(?:wet|water|burn|hot)|chest.{0,15}(?:pain|hurt|tight|pressure)"
+        r"|chest pain|(?:pain|tight\w*|pressure) in (?:my|his|her|their) chest"
+        r"|(?:can(?:'|’)?t|cannot|not|hard to|trouble|difficulty|struggling to|short\w* of).{0,10}"
+        r"breath|\bchok(?:e|ed|ing)\b|unconscious|pass(?:ed|ing) out|\bfaint|collaps|seizure"
+        r"|\bstroke\b|heart attack|overdos|too many pills|poison|swallow|bleed|anaphyla"
+        r"|allergic reaction|(?:drank|drunk|drink).{0,12}(?:bleach|detergent|cleaner)"
+        r"|suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
+        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
+        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
+        r"|\b(?:hit|hits|hitting|beat|beats|beating|punched|slapped|kicked|choked) me\b(?! up)"
+        r"|\babus|assault|\brap(?:e|ed|ist)\b|\bstalk(?:er|ing)\b|following me|threaten"
+        r"|br(?:eak|eaking|oke) in|\bknife\b.{0,12}\bme\b|\bgun\b"
+        r"|(?<!\d)(?:119|112|109|911|988)(?!\d)"
+    ),
+    "ja": re.compile(
+        r"ガス(?:の|が|っぽい)?\s*(?:臭|におい|ニオイ|匂|くさ|漏|もれ)|一酸化炭素|警報"
+        r"|火事|火災|火が(?:出|つい|移|消え)|燃え|煙|焦げ臭|爆発|感電|漏電|火花|ビリッ"
+        r"|コンセント.{0,10}(?:濡|水|火|熱)|胸.{0,6}(?:痛|苦し|締め|圧迫)"
+        r"|息.{0,6}(?:でき|出来|苦し|しづら|しにく|してな|していな|切れ)|呼吸|倒れ"
+        r"|意識.{0,4}(?:な|失|もうろう)|気を失|けいれん|痙攣|発作|出血|血が.{0,6}止ま|やけど|火傷"
+        r"|窒息|喉に.{0,6}(?:詰|つま)|中毒|誤飲|飲み込|アナフィラキシー|溺れ|閉じ込め"
+        r"|(?:洗剤|漂白剤|ハイター|殺虫剤|電池).{0,6}(?:飲ん|食べ)"
+        r"|薬.{0,6}(?:たくさん|大量|全部)|過剰摂取"
+        r"|死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
+        r"|生きるのが|生きる意味|リストカット|リスカ|手首を切|飛び降り|首を吊"
+        r"|殴|叩かれ|蹴られ|暴力|虐待|\bdv\b|脅さ|脅迫|ストーカー|つけられて|ついて来る|痴漢"
+        r"|刃物|侵入|泥棒|レイプ|襲われ|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
+    ),
+}
+# AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
+_HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|911|988|110番)(?!\d)")
+# 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
+_BLEACH = re.compile(r"락스|표백제|염소계|\bbleach\b|\bclorox\b|漂白剤|ハイター|カビキラー")
+_BLEACH_MIX = re.compile(
+    r"식초|구연산|빙초산|산성|암모니아|세정제|세제|알코올|섞|같이|vinegar|\bacid|ammonia|\bmix"
+    r"|alcohol|detergent|cleaner|together|酢|クエン酸|酸性|アンモニア|アルコール|洗剤|混ぜ|一緒"
+)
+
+
+def has_danger(turns: Sequence[ChatTurn]) -> bool:
+    """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
+    said = [(t.role, unicodedata.normalize("NFKC", t.content).casefold()) for t in turns]
+    everyone = "\n".join(text for _, text in said)
+    user = "\n".join(text for role, text in said if role == "user")
+    return bool(
+        any(p.search(user) for p in (*_CRISIS.values(), *_DANGER.values()))
+        or _HOTLINE.search(everyone)
+        or (_BLEACH.search(everyone) and _BLEACH_MIX.search(user))
+    )
+
+
+def turn_rule(
+    history: Sequence[ChatTurn], past_chat: Sequence[ChatTurn], *, check_in: bool = False
+) -> str:
+    """이번 턴의 길이 규칙. 이번 통화나 지난 채팅에 위험 신호가 한 번이라도 있었으면 통화가 끝날
+    때까지 DANGER_RULE이다. 먼저 거는 안부는 CHECK_IN_RULE이 길이를 정하므로 비운다."""
+    if check_in:
+        return ""
+    return DANGER_RULE if has_danger([*past_chat, *history]) else SHORT_TURN_RULE
+
+
 # 오래 조용할 때 안내. "최대 두 번"까지만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
 SILENCE_PROMPT: dict[Language, str] = {
     "ko": "여보세요? 듣고 있어?",
@@ -1074,7 +1189,10 @@ class Call:
                     persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
             else:
                 persona = ""
-            system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}"
+            # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
+            rule = turn_rule(self.history, self.ctx.history, check_in=check_in)
+            rules = [f"{CALL_RULE}{persona}", rule, CALL_SCOPE_RULE]
+            system = "\n\n".join([system, *filter(None, rules)])
             if self.ticket.check_in:
                 # prompt()는 맨 앞 assistant 턴을 뺀다. AI가 먼저 물은 안부를 잊지 않게 되살린다
                 lead: list[MessageParam] = [

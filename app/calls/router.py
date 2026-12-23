@@ -21,8 +21,8 @@ router = APIRouter(tags=["calls"])
 
 _used = ticket.UsedTickets()
 
-# 통화 답변은 길게 늘어지지 않게 짧게 자른다. 통화 전용 프롬프트(CALL_RULE)도 "한두 문장씩"을
-# 요구한다
+# 통화 답변은 길게 늘어지지 않게 짧게 자른다. 보통은 통화 전용 프롬프트(SHORT_TURN_RULE)가
+# 한두 문장으로 줄인다
 _CALL_MAX_TOKENS = 300
 
 # service.CACHEABLE_FIXED_TEXTS(고정 문장)의 합성 결과. 프로세스가 떠 있는 동안 유지하고
