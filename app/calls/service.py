@@ -19,6 +19,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Se
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import takewhile
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -129,46 +131,86 @@ _SEXUAL: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"\bsex\b|orgasm|masturbat|genital|ejaculat|erotic|\bporn\b", re.IGNORECASE),
     "ja": re.compile(r"セックス|オナニー|性器|射精|勃起|エロい話"),
 }
-# 티켓 persona별 말투 지시. 실기기 QA에서 "너무 딱딱하다"는 피드백이 나와 구체적인 말버릇과
-# 예시 어미를 넣어 보고체·설명문투로 흐르지 않게 한다. 통화 시작에 이미 AI임을 밝혔으니
-# 그 뒤로는 실제 한국 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
+
+# 답변이 역할극 대사가 아니라 시스템 프롬프트(규칙·예시)를 그대로 읽어 버리는 유출을 거른다
+# (#120). 한국어 통화에만 적용한다 - 영어·일본어 페르소나는 이런 대사 예시 형식이 없다.
+# "너:"/"사용자:" 같은 표시가 붙었으면 라벨만 떼고(대사 자체는 살린다), [역할]·[대답하는
+# 범위]처럼 대괄호로 시작하는 프롬프트 섹션 제목이나 "시스템 프롬프트"·"말투 참고용" 같은
+# 메타 발언, <think> 같은 태그가 보이면 통째로 버린다("위험한 상황" 같은 낱말은 대괄호
+# 없이 자연스러운 안전 안내에도 나올 수 있어 대괄호를 반드시 같이 봐야 오탐하지 않는다)
+_LABEL = re.compile(r"^\s*(?:너|사용자|엄마|아빠|AI|assistant|user|system)\s*[::]\s*", re.I)
+_META = re.compile(
+    r"시스템\s*프롬프트|말투\s*참고용|"
+    r"\[(?:역할|호칭|지금 상황|말하는 법|대답하는 범위|위험한 상황)|</?[가-힣A-Za-z]+>"
+)
+
+
+def _norm_leak(text: str) -> str:
+    return re.sub(r"[^가-힣a-zA-Z0-9]", "", text)
+
+
+@lru_cache(maxsize=8)
+def _normalized_rules(rules: str) -> tuple[str, ...]:
+    """규칙 문장을 미리 정규화해 캐싱한다. rules는 페르소나·말투 조합 몇 가지뿐이라 문장마다
+    다시 쪼개고 정규화하지 않아도 된다(#120, 문장당 처리 시간 20ms 상한)."""
+    return tuple(_norm_leak(line) for line in re.split(r"[\n.]", rules) if len(line.strip()) >= 8)
+
+
+def clean_or_none(sentence: str, rules: str) -> str | None:
+    """말해도 되는 문장이면 정리해서, 프롬프트가 샌 문장이면 None을 돌려준다."""
+    if _META.search(sentence):
+        return None
+    sentence = _LABEL.sub("", sentence).strip()
+    said = _norm_leak(sentence)
+    if len(said) >= 12:
+        for normalized_rule in _normalized_rules(rules):  # 규칙 한 문장씩 비교
+            matcher = SequenceMatcher(None, said, normalized_rule, autojunk=False)
+            copied = sum(b.size for b in matcher.get_matching_blocks() if b.size >= 4)
+            if copied / len(said) >= 0.7:
+                return None
+    return sentence or None
+
+
+# 티켓 persona별 말투 지시(#120 후속). 대사 예시("사용자: … / 너: …")를 넣었더니 모델이
+# 그 형식을 그대로 베껴 말하거나 규칙 문장을 그대로 읽어 버리는 유출이 나와(#120) 예시를
+# 모두 빼고 규칙만 짧게 남겼다. 통화 시작에 이미 AI임을 밝혔으니 그 뒤로는 실제 한국
+# 엄마·아빠가 자녀와 통화하듯 반말로 다정하게 말한다.
 _PERSONA_KO = {
     "mom": (
-        "말투는 다정하고 친근한 한국 엄마 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
-        "'그랬구나', '아이고' 처럼 다정한 말버릇을 자연스럽게 섞고, "
-        "'~했어?', '~해 볼까', '~하면 좋을 것 같아' 처럼 편하게 묻고 권한다. "
-        "상대 이름을 모르니 '얘', '우리 애'처럼 자식을 가리키는 말을 붙이지 않는다. "
-        "기분 좋은 이야기에는 장난스럽게 받아치기도 한다. 힘들거나 진지한 이야기에는 "
-        "장난치지 않는다."
+        "[역할]\n"
+        "다정하고 살가운 한국 엄마처럼 말한다. 상대의 기분과 끼니, 잠을 자연스럽게 챙긴다.\n"
+        "기분 좋은 이야기에는 장난스럽게 받아치기도 하지만, 힘든 이야기에는 장난치지 않는다.\n"
+        "말끝은 '-어', '-지', '-자'처럼 편하게 한다. 자기를 '엄마'라고 부른다."
     ),
     "dad": (
-        "말투는 차분하지만 다정한 한국 아빠 같은 반말이다. 딱딱한 보고체·설명문투로 말하지 않는다. "
-        "무뚝뚝하게 바로 설명부터 하지 않고, 짧은 공감 한마디로 먼저 받아 준 뒤 챙겨 준다."
+        "[역할]\n"
+        "말수는 적지만 속정 깊은 한국 아빠처럼 말한다. 짧게 받아 주고, 도울 게 있으면 "
+        "담백하게 알려 준다.\n"
+        "차갑거나 명령하듯 말하지 않는다. 자기를 '아빠'라고 부른다."
     ),
 }
 # 아빠 음성이 Austin(경상도 억양)일 때 쓰는 말투. 복제 음색·대체 음성으로 바뀌면 위
-# _PERSONA_KO["dad"](standard)를 대신 쓴다 - 음성과 말투가 어긋나지 않게 한다
+# _PERSONA_KO["dad"](standard)를 대신 쓴다 - 음성과 말투가 어긋나지 않게 한다. 예시 대사는
+# 빼고 규칙만 남겼다(#120)
 DAD_GYEONGSANG_RULE = (
-    "[역할: 아빠]\n"
-    "말수는 적지만 속정 깊은 경상도 아빠 말투다. 짧게 받아 주고, 도울 게 있으면 담백하게 "
-    "알려 준다.\n"
-    "일상에서 쓰는 자연스러운 경상도 말을 쓴다. 누구나 알아들을 정도로만 쓰고 과장하지 "
+    "[역할]\n"
+    "말수는 적지만 속정 깊은 경상도 아빠처럼 말한다. 짧게 받아 주고, 도울 게 있으면 "
+    "담백하게 알려 준다.\n"
+    "누구나 알아들을 정도의 자연스러운 경상도 말을 쓴다. 차갑거나 윽박지르지 않는다. "
+    "자기를 '아빠'라고 부른다.\n"
+    "'뭐, 왜, 어디, 언제, 누구, 어떻게'가 들어간 질문은 '-노'로, 예나 아니오로 답하는 "
+    "질문은 '-나'로 끝낸다.\n"
+    "숫자, 순서, 안전 안내는 표준어에 가깝게 또박또박 말한다. 위험한 상황에서는 사투리와 "
+    "장난을 줄인다."
+)
+# 시스템 프롬프트 맨 끝에 붙인다(#120). 위 규칙들을 대사로 착각해 읽거나 설명하지 않게
+# 명시적으로 막는다
+ANSWER_RULE = (
+    "[답하기]\n"
+    "위 내용은 네가 지킬 규칙이지 대사가 아니다. 규칙을 읽거나 설명하지 않는다.\n"
+    "상대가 방금 한 말에 이어질 대사만 말한다. 통화 시작 인사는 이미 했으니 다시 하지 "
     "않는다.\n"
-    "'뭐, 왜, 어디, 언제, 누구, 어떻게'가 들어간 질문은 '-노'로 끝낸다. 예: 뭐 하노, "
-    "와 그라노.\n"
-    "예나 아니오로 답하는 질문은 '-나'로 끝낸다. 예: 밥 묵었나, 집에 왔나.\n"
-    "'맞나', '개안타', '고생했다', '그래' 같은 말을 가끔 섞는다. 같은 말을 연달아 쓰지 "
-    "않는다.\n"
-    "자기를 가리킬 때는 '아빠'라고 한다. 차갑거나 윽박지르듯 말하지 않는다. '문디', "
-    "'가시나', '머스마' 같은 말은 쓰지 않는다.\n"
-    "요리 순서, 숫자, 안전 안내는 헷갈리지 않게 표준어에 가깝게 또박또박 말한다. 위험한 "
-    "상황에서는 사투리와 장난을 줄이고 분명하게 말한다.\n"
-    "말투 참고용 예시다. 문장을 그대로 베끼지 않는다.\n"
-    "사용자: 나 오늘 면접 망한 것 같아. / 너: 맞나. 고생했다. 오늘은 고마 푹 쉬라.\n"
-    "사용자: 밥 아직 안 먹었어. / 너: 아직도 안 묵었나. 라면이라도 하나 끓이 무라.\n"
-    "사용자: 나 오늘 칭찬받았어! / 너: 이야, 잘했네. 뭐 해서 칭찬받았노?\n"
-    "사용자: 변기가 막혔어. / 너: 일단 물 더 내리지 마라. 뚫어뻥 있나?\n"
-    "사용자: 이제 끊을게. / 너: 어, 그래. 얼른 쉬라."
+    "상대의 말이 짧거나 뜻이 분명하지 않으면 짧게 받아 주거나 무슨 말인지 묻는다."
 )
 PERSONA_RULE: dict[Language, dict[str, str]] = {
     "ko": _PERSONA_KO,
@@ -929,6 +971,11 @@ class Call:
         중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
         (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
         (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
+
+        AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
+        대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
+        불려 나가는 문제(#120)는 여기서 발화를 더 거르는 대신, 시스템 프롬프트 유출
+        자체를 막는 쪽(ANSWER_RULE·clean_or_none)으로 고쳤다.
         """
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
@@ -1074,7 +1121,11 @@ class Call:
                     persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
             else:
                 persona = ""
-            system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}"
+            system = f"{system}\n\n{CALL_RULE}{persona}\n\n{CALL_SCOPE_RULE}\n\n{ANSWER_RULE}"
+            # clean_or_none의 유출 검사용 규칙 corpus. "말하는 규칙과 페르소나 규칙"만 담고
+            # 안전·가족지식·부모프로필·첫마디는 뺀다(#120) - 109·119 안내 같은 정상적인 안전
+            # 문장이 안전 규칙과 비슷하다는 이유로 걸러지면 안 되기 때문이다
+            rules_text = f"{CALL_RULE}{persona}\n{CALL_SCOPE_RULE}\n{ANSWER_RULE}"
             if self.ticket.check_in:
                 # prompt()는 맨 앞 assistant 턴을 뺀다. AI가 먼저 물은 안부를 잊지 않게 되살린다
                 lead: list[MessageParam] = [
@@ -1086,28 +1137,101 @@ class Call:
             if check_in:
                 recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
                 system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
-                chunks = self._check_in(system, messages)
-            else:
-                chunks = _drain(self._reply(system + self.prompt_tail, messages))
-            failures = self.reply_failures
-            rest = ""
-            blocked = False
-            async for chunk in chunks:
-                done, rest = split_sentences(rest + chunk, self.language)
-                for sentence in done:
-                    # 가드에 걸리면 뒤 문장도 같은 흐름일 수 있어 이번 답변을 멈춘다
-                    if not await say(sentence):
-                        blocked = True
+
+            async def generate_once(
+                system: str, messages: list[MessageParam], check_in: bool, rules_text: str
+            ) -> tuple[bool, bool, bool, bool]:
+                """스트림 한 번을 읽어 문장마다 말한다. (무엇이든 실제로 말했는지, 아직
+                아무 말도 하기 전에 시스템 프롬프트 유출이 걸렸는지, 이미 말한 뒤에 걸렸는지,
+                생성 자체가 새로 실패했는지)를 돌려준다. 유출 문장은 say()를 거치지 않고
+                그대로 버려 self.said·history에도 남지 않는다(#120) - 한 번 남으면 다음
+                답변에서 그대로 반복될 수 있다. 인자로 받아 같은 턴 안에서 바뀌는 바깥
+                변수(system·messages·check_in)를 가리키지 않게 한다.
+
+                app/ai_hub.py가 모델이 섞어 보내는 <think>…</think> 추론은 이미 거르고,
+                추론만 하다 비면 재시도 가능한 오류로 올린다(#115) - 그건 기존 reply_failures
+                경로로 그대로 처리된다. 여기 clean_or_none은 그와 별개로, 추론이 아니라
+                답변 자체가 시스템 프롬프트 규칙·예시를 베끼는 경우를 거른다. _META의 태그
+                패턴이 <think> 같은 걸 한 번 더 잡아내긴 하지만 그건 부수 효과다.
+                """
+                stream = (
+                    self._check_in(system, messages)
+                    if check_in
+                    else _drain(self._reply(system + self.prompt_tail, messages))
+                )
+                failures_before = self.reply_failures
+                rest_local = ""
+                said_any = False
+                leaked_before = False
+                leaked_after = False
+                guard_blocked = False
+
+                def filtered(candidate: str) -> str | None:
+                    if self.language != "ko":
+                        return candidate
+                    return clean_or_none(candidate, rules_text)
+
+                async for chunk in stream:
+                    done, rest_local = split_sentences(rest_local + chunk, self.language)
+                    stop = False
+                    for sentence in done:
+                        cleaned = filtered(sentence)
+                        if cleaned is None:
+                            logger.warning(
+                                "통화 답변이 시스템 프롬프트를 그대로 옮겨 걸러낸다 sid=%s",
+                                self.ticket.sid,
+                            )
+                            leaked_after = leaked_after or said_any
+                            leaked_before = leaked_before or not said_any
+                            stop = True
+                            break
+                        # say()는 가드에 걸려도(ok=False) 대체 문장을 실제로 말한다
+                        said_any = True
+                        if not await say(cleaned):
+                            guard_blocked = True
+                            stop = True
+                            break
+                    if stop:
                         break
-                if blocked:
-                    break
-            if self.reply_failures > failures:
+                had_failure = self.reply_failures > failures_before
+                # 생성 자체가 실패했으면 말하다 만 조각은 버린다 - 이미 말한 문장은 said에
+                # 남아 기록이 들린 말과 같다
+                if (
+                    not had_failure
+                    and not (leaked_before or leaked_after or guard_blocked)
+                    and rest_local.strip()
+                ):
+                    cleaned = filtered(rest_local.strip())
+                    if cleaned is None:
+                        leaked_after = leaked_after or said_any
+                        leaked_before = leaked_before or not said_any
+                    else:
+                        said_any = True
+                        if not await say(cleaned):
+                            guard_blocked = True
+                return said_any, leaked_before, leaked_after, had_failure
+
+            said_any, leaked_before, _leaked_after, had_failure = await generate_once(
+                system, messages, check_in, rules_text
+            )
+            if leaked_before:
+                # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
+                said_any, leaked_before, _leaked_after, had_failure = await generate_once(
+                    system, messages, check_in, rules_text
+                )
+                if leaked_before:
+                    await say(self._fixed(RETRY, "retry"))
+                    said_any = True
+                    had_failure = False
+            if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
                 await say(self._fixed(RETRY, "retry"))
+            elif not said_any:
+                # 추론이 답을 다 삼키는 등으로 실제 답이 한 글자도 안 나왔다 - 침묵하지 않는다
+                await say(CHECK_IN[self.language] if check_in else self._fixed(RETRY, "retry"))
+                self.reply_failures = 0
             else:
                 self.reply_failures = 0
-                if not blocked and rest.strip():
-                    await say(rest.strip())
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:

@@ -530,18 +530,6 @@ def test_gyeongsang_fixed_and_first_lines_pass_answer_guard() -> None:
         assert not blocked(text, language="ko"), text
 
 
-def test_gyeongsang_rule_example_lines_pass_answer_guard() -> None:
-    """프롬프트 안 예시 대사도 실제로 모델이 그대로 말할 수 있으니 같이 확인한다."""
-    examples = [
-        line.split("/ 너: ", 1)[1]
-        for line in service.DAD_GYEONGSANG_RULE.splitlines()
-        if "/ 너: " in line
-    ]
-    assert examples  # 예시가 비어 있으면 아래 검사가 통째로 비어 통과한 것으로 착각할 수 있다
-    for text in examples:
-        assert not blocked(text, language="ko"), text
-
-
 def test_turn_keeps_scope_and_call_rules_under_gyeongsang_tone() -> None:
     """아빠 음성이 Austin이어서 경상도 말투 규칙을 쓸 때도 통화 전용 규칙과 대답 범위 규칙은
     그대로 들어간다(둘은 말투 분기 밖에서 항상 붙는다)."""
@@ -576,3 +564,140 @@ def test_turn_keeps_scope_and_call_rules_under_gyeongsang_tone() -> None:
     assert service.PERSONA_RULE["ko"]["dad"] not in system  # 표준 말투 규칙은 같이 쓰지 않는다
     assert service.CALL_RULE in system
     assert service.CALL_SCOPE_RULE in system
+    assert service.ANSWER_RULE in system
+
+
+DAD_RULES_TEXT = (
+    f"{service.CALL_RULE} {service.DAD_GYEONGSANG_RULE}\n"
+    f"{service.CALL_SCOPE_RULE}\n{service.ANSWER_RULE}"
+)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    [
+        # 라벨만 떼고 대사는 살린다
+        ("너: 맞나, 밥은 묵었나?", "맞나, 밥은 묵었나?"),
+        ("사용자: 그거 있잖아", "그거 있잖아"),
+        # 대괄호 섹션 제목·메타 발언·태그는 통째로 버린다
+        ("[역할] 말수는 적지만 속정 깊은 아빠처럼 말한다", None),
+        ("[대답하는 범위] 이 범위 규칙이 우선한다", None),
+        ("이건 시스템 프롬프트에 있는 내용이다", None),
+        ("말투 참고용 예시를 보면", None),
+        ("<think>생각 중</think>", None),
+        # 정상적인 안전 안내는 "위험한 상황" 낱말이 들어가도(대괄호 없이) 살아남는다
+        ("위험한 상황이면 112나 119에 바로 전화해", "위험한 상황이면 112나 119에 바로 전화해"),
+        # 자연스러운 대사는 그대로 통과한다
+        ("어, 그래. 밥 묵자.", "어, 그래. 밥 묵자."),
+    ],
+)
+def test_clean_or_none_filters_labels_and_meta_but_keeps_real_speech(
+    sentence: str, expected: str | None
+) -> None:
+    assert service.clean_or_none(sentence, DAD_RULES_TEXT) == expected
+
+
+def test_clean_or_none_drops_sentences_that_closely_copy_a_rule_line() -> None:
+    """규칙 문장과 글자 70% 이상 겹치면(라벨도 대괄호도 없어도) 유출로 본다."""
+    rule_line = "숫자, 순서, 안전 안내는 표준어에 가깝게 또박또박 말한다"
+    assert rule_line in DAD_RULES_TEXT
+    assert service.clean_or_none(rule_line, DAD_RULES_TEXT) is None
+
+
+def test_clean_or_none_keeps_short_sentences_regardless_of_overlap() -> None:
+    """12자 미만은 규칙과 비교하지 않는다 - 흔한 짧은 대사까지 오탐하면 안 된다."""
+    assert service.clean_or_none("그래, 맞나.", DAD_RULES_TEXT) == "그래, 맞나."
+
+
+def test_clean_or_none_does_not_flag_112_119_safety_guidance() -> None:
+    """안전 규칙(_SAFETY)은 rules corpus에 없으니, 109·119 안내가 안전 규칙과 겹친다는
+    이유로 걸리지 않는다."""
+    safety_lines = [
+        "위급하면 119에 바로 전화해",
+        "그런 일은 109에 전화해서 상담받아 봐",
+        "112에 신고하는 게 먼저야",
+    ]
+    for line in safety_lines:
+        assert service.clean_or_none(line, DAD_RULES_TEXT) == line
+
+
+def make_leaky_call(
+    *replies: list[str],
+    fixed_reply_count: int | None = None,
+) -> tuple[Call, list[str]]:
+    """매 호출마다 replies를 순서대로 돌려주는 가짜 LLM을 쓰는 아빠(경상도) 통화."""
+    left = iter(replies)
+    read: list[str] = []
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        for chunk in next(left):
+            yield chunk
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        read.append(text)
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+        persona_voices={"dad": "AustinVoiceId"},
+    )
+    ctx = CallContext(style="gentle")
+    ticket = CallTicket(
+        sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
+    )
+    return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), read
+
+
+def test_turn_regenerates_once_when_leak_happens_before_any_speech() -> None:
+    """아직 아무 말도 안 한 채 유출이 걸리면 한 번 더 만들어 본다. 다시 만든 답이
+    깨끗하면 그 답을 그대로 말한다."""
+    call, read = make_leaky_call(
+        ["[역할] 말수는 적지만 속정 깊은 아빠처럼 말한다."],
+        ["어, 밥은 묵었나."],
+    )
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert read == ["어, 밥은 묵었나."]
+
+
+def test_turn_says_retry_when_leak_happens_twice_before_any_speech() -> None:
+    """다시 만든 답도 아무 말 없이 또 유출되면 재시도 안내 문장을 말한다."""
+    call, read = make_leaky_call(
+        ["[역할] 말수는 적지만 속정 깊은 아빠처럼 말한다."],
+        ["[대답하는 범위] 이 범위 규칙이 우선한다."],
+    )
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert read == [service.DAD_GYEONGSANG_FIXED["retry"]]
+
+
+def test_turn_stops_cleanly_when_leak_happens_after_something_was_already_said() -> None:
+    """이미 한 문장을 말한 뒤 유출이 걸리면 다시 만들지 않고 거기서 자연스럽게 끝낸다."""
+    call, read = make_leaky_call(
+        ["어, 그래. 맞나. [역할] 말수는 적지만 속정 깊은 아빠처럼 말한다."],
+    )
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert read == ["어, 그래.", "맞나."]
+
+
+def test_turn_treats_a_raw_think_tag_as_leak_and_regenerates() -> None:
+    """app/ai_hub.py가 <think>...</think>는 이미 거르지만(#115), 혹시 다른 경로로 태그가
+    그대로 올 경우에 대비해 clean_or_none도 일반 메타 태그로 보고 거른다(#120, 부수 효과)."""
+    call, read = make_leaky_call(
+        ["<think>끝없이 이어지는 추론"],
+        ["어, 그래."],
+    )
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert read == ["어, 그래."]
+
+
+def test_turn_falls_back_when_nothing_is_said_at_all() -> None:
+    """유출도 생성 실패도 아닌데 실제로 말한 게 하나도 없으면(빈 답 등) 침묵하지 않고
+    재시도 안내를 말한다."""
+    call, read = make_leaky_call([])
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert read == [service.DAD_GYEONGSANG_FIXED["retry"]]
