@@ -91,5 +91,6 @@ def create_chat(
         stream,
         extract,
         knowledge_min_score=settings.knowledge_min_score,
+        family_min_score=settings.family_min_score,
     )
     yield from sse_events(with_crisis_line(body, events), ChatDelta, request)

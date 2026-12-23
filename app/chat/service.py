@@ -80,7 +80,7 @@ class ProfileAskTaskList(ProfileTaskList, AskTaskList):
 ExtractTasks = Callable[[str, str, type[TaskList]], TaskList | None]
 
 # 이 점수 이상인 가족 지식만 근거로 쓰고, 질문을 다룬 것으로 본다 (부모 질문 전달 판별)
-# ponytail: 고정 하한이다. 가족 지식 평가 문항이 생기면 그 기준으로 조정한다
+# 앱은 설정(FAMILY_MIN_SCORE)을 넘긴다. 가족 지식 평가 문항이 생기면 그 기준으로 조정한다
 FAMILY_MIN_SCORE = 0.5
 # 이 점수 이상인 공통 지식만 프롬프트 참고자료와 sources에 포함한다
 # embeddinggemma-2 실측 기준: 정답 청크 최저 0.647, 무관한 질문 top1 0.63~0.69 (ADR 0005)
@@ -1012,6 +1012,7 @@ def prompt(
     retrieve: RetrieveWithFamily | None,
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
+    family_min_score: float = FAMILY_MIN_SCORE,
 ) -> Prompt:
     """질문으로 지식을 찾아 근거를 거르고 system·messages를 만든다. 실시간 통화도 같이 쓴다.
 
@@ -1029,7 +1030,7 @@ def prompt(
         :_MAX_COMMON
     ]
     family = [
-        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= FAMILY_MIN_SCORE
+        h for h in found if isinstance(h, FamilyKnowledgeHit) and h.score >= family_min_score
     ][:_MAX_FAMILY]
     system = _system(req, hits, family, no_hits_rule=retrieve is not None)
     return Prompt(system, _messages(req), hits, family, searched)
@@ -1042,13 +1043,17 @@ def chat(
     extract: ExtractTasks,
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
+    family_min_score: float = FAMILY_MIN_SCORE,
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거, 작업 후보, 부모 질문 전달 제안을 담은 ChatDone으로 끝난다.
 
     금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas).
     """
     system, messages, hits, family, searched = prompt(
-        req, retrieve, knowledge_min_score=knowledge_min_score
+        req,
+        retrieve,
+        knowledge_min_score=knowledge_min_score,
+        family_min_score=family_min_score,
     )
     profile = None if req.custom_persona else req.parent_profile
     quotes = Quotes(profile, req.language) if profile else None

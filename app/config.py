@@ -2,7 +2,14 @@ from functools import lru_cache
 from typing import Annotated, Literal, Self
 
 from fastapi import Depends
-from pydantic import BeforeValidator, Field, SecretStr, model_validator
+from pydantic import (
+    BeforeValidator,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,7 +27,8 @@ class Settings(BaseSettings):
     # 비우면 SDK가 ANTHROPIC_API_KEY 환경변수를 읽는다
     anthropic_api_key: SecretStr | None = None
     llm_provider: Literal["anthropic", "ai_hub"] = "anthropic"
-    embedding_provider: Literal["voyage", "ai_hub"] = "voyage"
+    # opengateway면 검색어(사용자가 한 말)와 가족 지식 원문이 OpenGateway로 나간다 (#168)
+    embedding_provider: Literal["voyage", "ai_hub", "opengateway"] = "voyage"
     ai_hub_api_key: SecretStr | None = None
     ai_hub_base_url: str = "https://jeb.https.gsmsv.site/v1"
     # AI Hub LLM 동시 요청 상한. AI Hub 운영자에게 허용량을 확인하기 전에는 올리지 않는다
@@ -40,8 +48,15 @@ class Settings(BaseSettings):
     voyage_api_key: SecretStr | None = None
     # ponytail: 기본 후보일 뿐이다. 최종 모델은 한국어 평가셋(#13)으로 고정한다 (ADR 0001)
     embedding_model: str = "voyage-4"
+    # 임베딩 모델을 옮기는 동안 가족 지식을 저장할 때 이 모델의 벡터도 넣는다 (#168). 검색에는
+    # 쓰지 않는다. 비우면 꺼진다. 절차는 docs/setup/embedding-migration.md
+    embedding_next_model: str = ""
+    embedding_next_provider: Literal["voyage", "ai_hub", "opengateway"] = "opengateway"
+    embedding_next_dimensions: int = 2048
     # 공통 지식 검색 최소 유사도 기준. 미만 청크는 프롬프트 참고자료와 출처에서 제외한다
     knowledge_min_score: float = 0.7
+    # 가족 지식 검색 최소 유사도 기준. 임베딩 모델을 바꾸면 다시 정한다
+    family_min_score: float = 0.5
 
     # 음성 STT·TTS 제공자 (ADR 0003 §3)
     elevenlabs_api_key: SecretStr | None = None
@@ -86,6 +101,27 @@ class Settings(BaseSettings):
     call_ticket_secret: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
+
+    @field_validator(
+        "embedding_next_provider", "embedding_next_dimensions", "family_min_score", mode="before"
+    )
+    @classmethod
+    def _blank_is_default(cls, value: object, info: ValidationInfo) -> object:
+        return cls.model_fields[str(info.field_name)].default if value == "" else value
+
+    @model_validator(mode="after")
+    def _embedding_settings_are_complete(self) -> Self:
+        if self.embedding_next_model and self.embedding_next_model == self.embedding_model:
+            raise ValueError("EMBEDDING_NEXT_MODEL은 EMBEDDING_MODEL과 달라야 합니다")
+        next_provider = self.embedding_next_provider if self.embedding_next_model else None
+        gateway_key = self.opengateway_api_key
+        if "opengateway" in (self.embedding_provider, next_provider) and not (
+            gateway_key and gateway_key.get_secret_value()
+        ):
+            raise ValueError("OpenGateway 임베딩을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다")
+        if next_provider == "ai_hub" and not self.ai_hub_api_key:
+            raise ValueError("다음 모델로 AI Hub를 쓰려면 AI_HUB_API_KEY가 필요합니다")
+        return self
 
     @model_validator(mode="after")
     def _reply_model_needs_key(self) -> Self:
