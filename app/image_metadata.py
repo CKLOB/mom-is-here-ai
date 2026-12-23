@@ -12,7 +12,7 @@ from app.llm import ImageType
 
 _EXIF = b"Exif\0\0"
 # 스캔 데이터의 끝. FF00(글자 FF)과 RST(FFD0~D7)는 데이터의 일부다
-_SCAN_END = re.compile(rb"\xff+[^\x00\xff\xd0-\xd7]", re.DOTALL)
+_SCAN_END = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]", re.DOTALL)
 # JPEG의 APPn 중 그림을 바르게 보이는 데 필요한 것
 _JPEG_KEPT = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
 _PNG_KEPT = {b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"sBIT"}
@@ -48,7 +48,9 @@ def _orientation(tiff: bytes) -> bytes:
         return int.from_bytes(tiff[at : at + size], "big" if big else "little")
 
     first = number(4, 4)
-    for entry in range(first + 2, first + 2 + 12 * number(first, 2), 12):
+    # 적힌 항목 수를 믿지 않고 실제로 있는 데까지만 본다
+    end = min(first + 2 + 12 * number(first, 2), len(tiff))
+    for entry in range(first + 2, end, 12):
         if number(entry, 2) == 0x0112 and 2 <= number(entry + 8, 2) <= 8:
             value = number(entry + 8, 2)
             return b"MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, value, 0, 0)

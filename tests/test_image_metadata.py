@@ -1,6 +1,7 @@
 """외부로 나가는 사진에서 위치·기기 정보를 지운다 (#169). 입력은 모두 코드로 만든 사진이다."""
 
 import struct
+import time
 import zlib
 
 import pytest
@@ -135,3 +136,21 @@ def test_broken_photo_is_an_error(kind: str, data: bytes) -> None:
     """어디에 위치가 있는지 알 수 없으면 지웠다고 하지 않는다."""
     with pytest.raises(ValueError):
         strip_metadata(kind, data)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "photo",
+    [
+        # 스캔 안에 FF만 이어지는 사진
+        b"\xff\xd8" + _segment(0xDA, bytes(6)) + b"\xff" * 80_000,
+        # 항목이 65,535개라고 적힌 빈 EXIF가 많은 사진
+        _jpeg(*[_segment(0xE1, b"Exif\0\0MM\0*\0\0\0\x08\xff\xff")] * 300),
+    ],
+    ids=["ff-run", "exif-count"],
+)
+def test_hostile_photo_does_not_hold_the_server(photo: bytes) -> None:
+    started = time.process_time()  # 바쁜 기기에서도 흔들리지 않게 CPU 시간만 잰다
+
+    strip_metadata("image/jpeg", photo)
+
+    assert time.process_time() - started < 0.5
