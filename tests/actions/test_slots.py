@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from app.actions.schemas import ActionCommand
-from app.actions.service import plan
+from app.actions.service import PlanDraft, plan
 from tests.actions.test_plan import Model, req
 
 UPDATE = {"kind": "UPDATE_EVENT", "title": "회의"}
@@ -246,3 +246,228 @@ def test_odd_text_from_the_model_does_not_break() -> None:
     draft = {"timeText": "3시(", "dateText": "[a-", "newTimeText": "4시", "newDateText": " "}
 
     assert when("회의 4시로 바꿔줘", UPDATE | draft)[3] == "16:00"
+
+
+@pytest.mark.parametrize(
+    ("message", "draft", "expected"),
+    [
+        (
+            "내일 요가 여섯시 반으로 늦춰줄래",
+            {"title": "요가", "newDateText": "내일", "newTimeText": "여섯시 반"},
+            ("2026-12-24", None, None, "18:30"),
+        ),
+        # 날짜에 "금요일 저녁"이 통째로 왔고 모델이 시각을 계산하지 않았다
+        (
+            "금요일 저녁 모임 9시로 미뤄줘",
+            {"title": "모임", "dateText": "금요일 저녁", "newTimeText": "9시"},
+            ("2026-12-25", None, None, "21:00"),
+        ),
+        # 모델이 새 시각을 빠뜨렸다
+        (
+            "金曜の会議五時にずらして",
+            {"title": "会議", "newDateText": "金曜"},
+            ("2026-12-25", None, None, "17:00"),
+        ),
+        (
+            "push tomorrow's yoga to 6",
+            {"title": "yoga", "newDateText": "tomorrow", "newTimeText": "6"},
+            ("2026-12-24", None, None, "18:00"),
+        ),
+    ],
+)
+def test_postponing_to_a_time_is_an_event(
+    message: str, draft: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    draft = {"kind": "POSTPONE_TASK"} | draft
+
+    assert only(message, draft).kind == "UPDATE_EVENT"
+    assert when(message, draft) == expected
+
+
+def test_postponing_to_a_day_is_left_to_the_server() -> None:
+    draft = {"kind": "POSTPONE_TASK", "title": "상담", "newDateText": "1월 3일"}
+
+    assert only("상담 1월 3일로 미뤄주세요", draft).kind == "POSTPONE_TASK"
+
+
+@pytest.mark.parametrize(
+    ("message", "draft", "expected"),
+    [
+        ("매일 아침 여덟시에", {"repeatText": "매일 아침", "timeText": "여덟시"}, "08:00"),
+        ("매일 아침 여덟시에", {"repeatText": "매일", "timeText": "여덟시"}, "08:00"),
+        ("매일 여덟시에", {"repeatText": "매일", "timeText": "여덟시"}, "08:00"),
+        ("매일 새벽 다섯 시에", {"repeatText": "매일 새벽", "timeText": "다섯 시"}, "05:00"),
+        ("아침마다 여섯 시에", {"repeatText": "아침마다", "timeText": "여섯 시"}, "06:00"),
+        ("오늘 오전 9시에", {"dateText": "오늘 오전", "timeText": "9시"}, "09:00"),
+        ("매일 저녁 여덟시에", {"repeatText": "매일 저녁", "timeText": "여덟시"}, "20:00"),
+        ("매일 밤 열 시에", {"repeatText": "매일 밤", "timeText": "열 시"}, "22:00"),
+        ("내일 오후에 9시로", {"dateText": "내일 오후", "timeText": "9시"}, "21:00"),
+        ("every morning at 6", {"repeatText": "every morning", "timeText": "6"}, "06:00"),
+        ("at 8 every morning", {"repeatText": "every morning", "timeText": "8"}, "08:00"),
+        ("at 8 in the morning", {"timeText": "8"}, "08:00"),
+        ("every night at 9", {"repeatText": "every night", "timeText": "9"}, "21:00"),
+        ("毎朝6時に", {"repeatText": "毎朝", "timeText": "6時"}, "06:00"),
+        ("明日の夜9時に", {"dateText": "明日の夜", "timeText": "9時"}, "21:00"),
+    ],
+)
+def test_part_of_day_is_kept_wherever_the_model_put_it(
+    message: str, draft: dict[str, Any], expected: str
+) -> None:
+    """약 시간이 반나절 어긋나면 안 된다. 지금은 오전 10시다."""
+    draft = {"kind": "ADD_TASK", "title": "약 먹기"} | draft
+
+    assert only(f"{message} 약 먹기 할 일에 넣어줘", draft).time == expected
+
+
+def test_part_of_day_of_something_else_does_not_move_the_time() -> None:
+    moved = {"kind": "UPDATE_EVENT", "title": "회의", "newTimeText": "2시"}
+    assert (
+        only("내일 아침 회의 2시로 미뤄줘", moved | {"dateText": "내일 아침"}).new_time == "14:00"
+    )
+    # 새 날짜에 붙은 말이 지금 날짜의 것보다 먼저다
+    both = {"dateText": "내일 아침", "newDateText": "금요일 저녁", "newTimeText": "7시"}
+    message = "내일 아침 회의 금요일 저녁으로 미뤄줘 7시로"
+    assert only(message, moved | both).new_time == "19:00"
+
+
+@pytest.mark.parametrize(
+    ("message", "draft", "expected"),
+    [
+        (
+            "美容院を2時から5時に変更して",
+            {"title": "美容院", "newTimeText": "5時"},
+            (None, "14:00", None, "17:00"),
+        ),
+        # 두 시각이 한 칸에 왔다
+        (
+            "美容院を2時から5時に変更して",
+            {"title": "美容院", "newTimeText": "2時から5時", "newTime": "17:00"},
+            (None, "14:00", None, "17:00"),
+        ),
+        (
+            "내일 두 시 미팅 네 시로 옮겨줘",
+            {"title": "미팅", "dateText": "내일", "newTimeText": "네 시"},
+            ("2026-12-24", "14:00", None, "16:00"),
+        ),
+        (
+            "Move my 3pm call to 5",
+            {"title": "call", "newTimeText": "5"},
+            (None, "15:00", None, "17:00"),
+        ),
+        (
+            "세 시 상담 금요일로 옮겨줘",
+            {"title": "상담", "newDateText": "금요일"},
+            (None, "15:00", "2026-12-25", None),
+        ),
+        (
+            "열한 시 회의 한 시로 바꿔줘",
+            {"title": "회의", "timeText": "열한 시", "newTimeText": "한 시"},
+            (None, "11:00", None, "13:00"),
+        ),
+        (
+            "회의 금요일 저녁 9시로 옮겨줘",
+            {"title": "회의", "newDateText": "금요일", "newTimeText": "9시"},
+            (None, None, "2026-12-25", "21:00"),
+        ),
+    ],
+)
+def test_time_the_model_left_out_is_found(
+    message: str, draft: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    assert when(message, {"kind": "UPDATE_EVENT"} | draft) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        # 다른 일의 시각이다
+        ("3시에 손님 오는데 회의 5시로 바꿔줘", {"newTimeText": "5시"}),
+        ("3時に出かけるけど회의を5時に変えて", {"newTimeText": "5時"}),
+        # 시작과 끝인지 지금과 새 시각인지 모른다
+        ("회의 5시부터 7시까지로 바꿔줘", {"newTimeText": "5시"}),
+    ],
+)
+def test_time_of_something_else_is_not_the_old_time(message: str, draft: dict[str, Any]) -> None:
+    assert only(message, UPDATE | draft).time is None
+
+
+def test_times_are_not_mixed_between_commands() -> None:
+    model = Model(
+        {"kind": "DELETE_EVENT", "title": "회의", "timeText": "3시"},
+        {"kind": "UPDATE_EVENT", "title": "치과", "newTimeText": "5시"},
+    )
+
+    _, moved = plan(req("3시 회의 지우고 치과 5시로 바꿔줘"), model).commands
+
+    assert (moved.time, moved.new_time) == (None, "17:00")
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("change my haircut from 2 to 4", ("haircut", None, "14:00", None, "16:00")),
+        ("Can you move the piano lesson from 3 to 5:30?", ("piano lesson", None, "15:00", None, "17:30")),
+        ("book club should be on saturday instead", ("book club", None, None, "2026-12-26", None)),
+        ("The dinner should be at 7 instead", ("dinner", None, None, None, "19:00")),
+    ],
+)  # fmt: skip
+def test_plain_change_is_kept_when_the_model_finds_nothing(
+    message: str, expected: tuple[Any, ...]
+) -> None:
+    [c] = plan(req(message), lambda s, p: PlanDraft(commands=[]), lambda m: True).commands
+
+    got = (c.title, c.date, c.time, c.new_date and str(c.new_date), c.new_time)
+    assert c.kind == "UPDATE_EVENT" and got == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I should be at home on saturday instead",
+        "my friend moved from 2 to 4 cats",
+        "dinner should be simple tonight",
+        "should the meeting be on friday instead?",
+        "how do i change a tire from start to end",
+    ],
+)
+def test_other_talk_is_not_a_plain_change(message: str) -> None:
+    nothing = PlanDraft(commands=[])
+
+    assert plan(req(message), lambda s, p: nothing, lambda m: True).commands == []
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("my meeting got moved to four", {"title": "meeting", "newTimeText": "four"}),
+        ("회의가 네 시로 바뀌었대", {"newTimeText": "네 시"}),
+        ("회의 네 시로 바뀌었어", {"newTimeText": "네 시"}),
+        ("회의 금요일로 미뤄졌어", {"kind": "POSTPONE_TASK", "newDateText": "금요일"}),
+        ("나 회의 금요일로 옮겼어", {"newDateText": "금요일"}),
+        ("会議が4時に変わったらしい", {"title": "会議", "newTimeText": "4時"}),
+        ("歯医者は4時になったよ", {"title": "歯医者", "newTimeText": "4時"}),
+        ("무는 샀고 배추는 아직", {"kind": "ADD_SHOPPING", "title": "배추"}),
+        ("무는 샀고 배추는 못 샀어", {"kind": "ADD_SHOPPING", "title": "배추"}),
+        ("I got milk but not the eggs yet", {"kind": "ADD_SHOPPING", "title": "eggs"}),
+        ("大根は買ったけど白菜はまだ", {"kind": "ADD_SHOPPING", "title": "白菜"}),
+    ],
+)
+def test_news_of_a_change_or_what_is_left_is_not_an_order(
+    message: str, draft: dict[str, Any]
+) -> None:
+    assert commands(message, UPDATE | draft) == []
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("회의 시간 바뀌었어 다섯 시로", {"newTimeText": "다섯 시"}),
+        ("내일 회의 시간 바뀌었어 11시로 고쳐 놔", {"newTimeText": "11시"}),
+        ("My meeting got moved to four, please update it", {"title": "meeting"}),
+        ("배추는 아직 못 샀으니까 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "배추"}),
+    ],
+)
+def test_change_with_an_order_is_an_order(message: str, draft: dict[str, Any]) -> None:
+    kind = draft.get("kind", "UPDATE_EVENT")
+
+    assert only(message, UPDATE | draft).kind == kind

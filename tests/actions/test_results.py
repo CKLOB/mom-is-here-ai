@@ -165,8 +165,8 @@ def test_fixed_answer_states_the_result(results: list[ActionResult]) -> None:
         ([FAILED], "I couldn't do this: 세탁.", "「세탁」はできなかったよ。"),
         (
             [result("DONE", "'우유' 추가를 되돌렸어요", kind="UNDO")],
-            "Undone: 우유.",
-            "「우유」を元に戻したよ。",
+            "Undone: adding 우유.",
+            "「우유」の追加を取り消したよ。",
         ),
         (
             [result("DONE", "'우유'를 지우지 않았어요", kind="CANCEL")],
@@ -254,7 +254,7 @@ UNDONE = result("DONE", "'우유' 장보기 항목 삭제를 되돌렸어요.", 
 def test_undo_is_answered_without_the_model() -> None:
     """실제 모델은 되돌린 일을 반대로 말했다. 낱말로는 그 거짓을 가리지 못한다."""
     assert direct_answer([UNDONE], "ko") == UNDONE.text
-    assert direct_answer([UNDONE], "en") == "Undone: 우유."
+    assert direct_answer([UNDONE], "en") == "Undone: deleting 우유."
     nothing = result("NOT_FOUND", "되돌릴 일이 없어요.", kind="UNDO")
     assert "되돌릴 일이 없어요." in (direct_answer([nothing], "ko") or "")
     assert direct_answer([MILK], "ko") is None
@@ -267,3 +267,63 @@ def test_answer_rule_does_not_bring_up_being_an_ai_unasked() -> None:
     assert "먼저 꺼내지 않는다" in rule
     # 사람인지 물으면 밝히는 규칙은 그대로다
     assert "물으면" in rule and "AI라고" in rule
+
+
+@pytest.mark.parametrize(
+    ("work", "en", "ja"),
+    [
+        ("장보기 항목 추가를", "adding", "追加"),
+        ("장보기 항목 삭제를", "deleting", "削除"),
+        ("일정 변경을", "changing", "変更"),
+        ("할 일 완료 표시를", "completing", "完了"),
+        ("할 일 미루기를", "postponing", "延期"),
+        ("장보기 항목 구매 표시를", "checking off", "チェック"),
+    ],
+)
+def test_undo_says_what_was_undone(work: str, en: str, ja: str) -> None:
+    undone = result("DONE", f"'삭제 우유' {work} 되돌렸어요.", kind="UNDO")
+
+    assert fixed_answer([undone], "en") == f"Undone: {en} 삭제 우유."
+    assert fixed_answer([undone], "ja") == f"「삭제 우유」の{ja}を取り消したよ。"
+
+
+def test_undo_of_unknown_work_still_names_it() -> None:
+    undone = result("DONE", "'우유'를 원래대로 했어요.", kind="UNDO")
+
+    assert fixed_answer([undone], "en") == "Undone: 우유."
+    assert fixed_answer([undone], "ja") == "「우유」を元に戻したよ。"
+
+
+PICK_DATED = result(
+    "AMBIGUOUS",
+    "'회의' 일정이 2개 있어요. 어느 것인지 알려 주세요.",
+    kind="DELETE_EVENT",
+    candidates=["주간 회의 (12월 25일 14:00)", "팀 회의 (2027년 1월 6일 10:00)"],
+)
+
+
+def test_choices_are_compared_by_name() -> None:
+    """실제 모델은 이름을 모두 말하고 날짜는 제 말로 바꾼다."""
+    assert agrees("‘주간 회의’와 ‘팀 회의’ 중 어떤 걸 지울까예?", [PICK_DATED], TODAY)
+    assert agrees("내일모레 2시 주간 회의야, 1월 6일 팀 회의야?", [PICK_DATED], TODAY)
+    assert not agrees("주간 회의 지울까?", [PICK_DATED], TODAY)
+    assert not agrees("주간 회의랑 팀 회의가 있어.", [PICK_DATED], TODAY)
+
+
+def test_choices_with_the_same_name_need_more_than_the_name() -> None:
+    twins = PICK_DATED.model_copy(
+        update={"candidates": ["회의 (12월 25일 14:00)", "회의 (12월 26일 10:00)"]}
+    )
+
+    assert not agrees("회의가 두 개네. 어느 회의야?", [twins], TODAY)
+    assert agrees(fixed_answer([twins], "ko"), [twins], TODAY)
+
+
+def test_fixed_choice_asks_once() -> None:
+    answer = fixed_answer([PICK_DATED], "ko")
+
+    assert answer == (
+        "'회의' 일정이 2개 있어요. 어느 거야? "
+        "주간 회의 (12월 25일 14:00), 팀 회의 (2027년 1월 6일 10:00)"
+    )
+    assert agrees(answer, [PICK_DATED], TODAY)

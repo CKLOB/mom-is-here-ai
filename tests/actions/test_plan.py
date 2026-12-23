@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from app import llm
 from app.actions import judge as judge_module
+from app.actions.orders import is_clear_order
 from app.actions.schemas import ActionCommand, PlanRequest
 from app.actions.service import CommandDraft, PlanDraft, by_rule, make_plan, plan
 from app.config import Settings
@@ -321,6 +322,96 @@ def test_confirm_and_cancel_need_something_pending() -> None:
         "CONFIRM",
         "ADD_SHOPPING",
     ]
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("응 그리고 두부도 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("응, 두부도 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("네 그리고 두부도 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        ("Yes, and add eggs to my list", {"kind": "ADD_SHOPPING", "title": "eggs"}),
+        ("うん、あと卵も追加して", {"kind": "ADD_SHOPPING", "title": "卵"}),
+    ],
+)
+def test_yes_before_another_order_confirms(message: str, draft: dict[str, Any]) -> None:
+    """모델은 다른 일을 함께 시키면 앞의 "응"을 빠뜨린다."""
+    commands = commands_of(req(message, pending=PENDING), Model(draft))
+
+    assert [c.kind for c in commands] == ["CONFIRM", draft["kind"]]
+    assert [c.kind for c in commands_of(req(message), Model(draft))] == [draft["kind"]]
+
+
+@pytest.mark.parametrize(
+    ("message", "draft"),
+    [
+        ("응, 근데 하지 마 두부나 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("응 근데 우유는 빼고 두부 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        # 물어본 것 가운데 하나만 고른 것일 수 있다
+        ("응 두부만 지워줘", {"kind": "DELETE_SHOPPING", "title": "두부"}),
+        ("응? 두부 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+        ("Yes but keep the milk, add eggs", {"kind": "ADD_SHOPPING", "title": "eggs"}),
+        ("어 그 두부 장보기에 넣어줘", {"kind": "ADD_SHOPPING", "title": "두부"}),
+    ],
+)
+def test_yes_that_is_taken_back_or_limited_does_not_confirm(
+    message: str, draft: dict[str, Any]
+) -> None:
+    commands = commands_of(req(message, pending=PENDING), Model(draft))
+
+    assert [c.kind for c in commands] == [draft["kind"]]
+
+
+@pytest.mark.parametrize(
+    "message", ["음 그냥 두자", "그냥 둬", "음, 아니", "에이 그대로 놔둬", "Hmm, leave it"]
+)
+def test_leaving_it_is_a_cancel_without_the_model(message: str) -> None:
+    assert by_rule(req(message, pending=PENDING)) == [ActionCommand(kind="CANCEL")]
+
+
+def test_thinking_aloud_is_not_a_cancel() -> None:
+    assert by_rule(req("음...", pending=PENDING)) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "내일 3시에 치과 넣어줘",
+        "장보기에서 두부 지워 주세요",
+        "빨래 금요일로 미뤄",
+        "우유 추가!",
+        "치과 취소해",
+        "빨래 완료해줘",
+        "우유 샀으니까 체크해 줘",
+        "Add milk to my list",
+        "牛乳を追加して",
+        "歯医者の予定を消してください",
+    ],
+)
+def test_clear_orders(message: str) -> None:
+    assert is_clear_order(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "오늘 친구 만났어",
+        "우유 샀어",
+        "빨래 다 했어",
+        "주말에 등산 갔다 왔어",
+        "무는 샀고 배추는 아직",
+        "발표 준비 다 완료했어",
+        "예약 취소해도 돼?",
+        "찌개에 두부 넣어 먹었어",
+        "엄마가 우유 넣어 달라고 부탁했어",
+        "i bought a new bed and it squeaks",
+        "I added too much salt",
+        "今日は友達に会った",
+    ],
+)
+def test_reports_and_small_talk_are_not_clear_orders(message: str) -> None:
+    """부르는 쪽은 했다는 보고의 대상이 목록에 없으면, 분명히 시킨 말이 아닐 때 결과를 버린다."""
+    assert not is_clear_order(message)
 
 
 @pytest.mark.parametrize(
