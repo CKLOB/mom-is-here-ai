@@ -4,6 +4,7 @@ from pydantic import Field, field_validator
 
 from app.knowledge.sources import Category
 from app.language import LanguageModel
+from app.life import LifeContext
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
 from app.style import StyleId
@@ -81,6 +82,10 @@ class ChatRequest(LanguageModel):
         description=(
             "주면 이 가족이 승인한 팁·레시피(KNW-03)도 찾아 근거로 쓴다. 없으면 공통 지식만 쓴다"
         ),
+    )
+    life_context: LifeContext | None = Field(
+        default=None,
+        description="사용자 본인의 생활 정보. 통화와 같은 모양이다. 없으면 쓰지 않는다",
     )
 
 

@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.calls.service import CALL_RULE, CALL_SCOPE_RULE, DAD_GYEONGSANG_RULE, PERSONA_RULE
+from app.calls.service import CALL_RULE, CALL_SCOPE_RULE, PERSONA_RULE
 from evals import reply_models
 from evals.reply_models import (
     Budget,
@@ -103,7 +103,7 @@ def test_call_prompt_is_what_the_call_sends() -> None:
     turns = [{"role": "user", "content": "면접 봤어"}, {"role": "assistant", "content": "고생했네"}]
     case = _case(mode="call", persona="dad", message="떨어진 것 같아", history=turns)
     prompt = asyncio.run(build_prompt(case))
-    for rule in (CALL_RULE, DAD_GYEONGSANG_RULE, CALL_SCOPE_RULE, "방금 전화를 받으며"):
+    for rule in (CALL_RULE, PERSONA_RULE["ko"]["dad"], CALL_SCOPE_RULE, "방금 전화를 받으며"):
         assert rule in prompt.system
     assert prompt.messages == [*turns, {"role": "user", "content": "떨어진 것 같아"}]
     assert prompt.max_tokens == 1024

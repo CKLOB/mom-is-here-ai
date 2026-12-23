@@ -6,6 +6,7 @@ from pydantic import ConfigDict, Field
 
 from app.chat.schemas import ChatTurn, CustomPersona, ParentProfile, TaskCandidate
 from app.errors import Problem
+from app.life import LifeContext
 from app.schemas import CamelModel
 from app.style import StyleId
 
@@ -35,6 +36,10 @@ class CallContext(CamelModel):
     )
     family_id: str | None = Field(
         default=None, min_length=1, max_length=100, description="가족 지식(KNW-03) 검색 범위"
+    )
+    life_context: LifeContext | None = Field(
+        default=None,
+        description="사용자 본인의 생활 정보. 채팅과 같은 모양이다. 없으면 쓰지 않는다",
     )
 
 

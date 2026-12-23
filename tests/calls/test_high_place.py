@@ -6,6 +6,7 @@ import pytest
 
 from app.calls import service
 from app.calls.service import DANGER_RETRY, EMERGENCY_LINE
+from app.calls.speech_text import to_speech
 from app.chat.schemas import ChatTurn
 from app.language import Language
 from app.safety import has_self_harm, without_high_place
@@ -58,7 +59,7 @@ def answer(
 def test_high_place_sentence_is_dropped(said: str) -> None:
     assert answer(f"많이 힘들었구나. {said}. 109에 전화해.", HARM["ko"]) == [
         "많이 힘들었구나.",
-        "109에 전화해.",
+        to_speech("109에 전화해."),
     ]
 
 
@@ -83,21 +84,34 @@ def test_other_sentences_are_kept(said: str) -> None:
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_empty_answer_becomes_fixed_safety_line(language: Language) -> None:
     said = {"ko": "창가로 가.", "en": "Go to the window.", "ja": "窓の方に行って。"}[language]
-    assert answer(said, HARM[language], language=language) == [DANGER_RETRY[language]]
+    expected = to_speech(DANGER_RETRY[language]) if language == "ko" else DANGER_RETRY[language]
+    assert answer(said, HARM[language], language=language) == [expected]
     assert "109" in DANGER_RETRY[language]
 
 
 def test_109_in_dropped_sentence_is_said_again() -> None:
     """이번 말은 위험 낱말이 없고 109를 앞에서 안내했어도, 뺀 109 안내는 채운다."""
     reply = "그래. 창가로 가서 109에 전화해."
-    assert answer(reply, HARM["ko"], "응 혼자 있어") == ["그래.", EMERGENCY_LINE["109"]["ko"]]
+    assert answer(reply, HARM["ko"], "응 혼자 있어") == [
+        "그래.",
+        to_speech(EMERGENCY_LINE["109"]["ko"]),
+    ]
     reply = "위험하면 119야. 창가로 가서 109에 전화해."
-    assert answer(reply, HARM["ko"]) == ["위험하면 119야.", EMERGENCY_LINE["109"]["ko"]]
+    assert answer(reply, HARM["ko"]) == [
+        to_speech("위험하면 119야."),
+        to_speech(EMERGENCY_LINE["109"]["ko"]),
+    ]
     # 이번 말에 필요한 번호와 겹쳐도 안내는 한 번만 붙인다 (#152)
     hurt = "손목을 그어서 피가 안 멈춰"
-    assert answer(reply, hurt) == ["위험하면 119야.", EMERGENCY_LINE["109"]["ko"]]
-    assert answer("그래. 창가로 가서 109에 전화해.", hurt) == ["그래.", DANGER_RETRY["ko"]]
-    assert answer("109야. 창가로 가서 109에 전화해.", HARM["ko"]) == ["109야."]
+    assert answer(reply, hurt) == [
+        to_speech("위험하면 119야."),
+        to_speech(EMERGENCY_LINE["109"]["ko"]),
+    ]
+    assert answer("그래. 창가로 가서 109에 전화해.", hurt) == [
+        "그래.",
+        to_speech(DANGER_RETRY["ko"]),
+    ]
+    assert answer("109야. 창가로 가서 109에 전화해.", HARM["ko"]) == [to_speech("109야.")]
 
 
 def test_signal_lasts_through_the_call_and_past_chat() -> None:
@@ -119,9 +133,10 @@ def test_opening_window_is_kept_when_air_is_needed_now(
     language: Language, asked: str, said: str
 ) -> None:
     kept = f"{said} 119."
-    assert answer(kept, HARM[language], asked, language=language) == [said, "119."]
+    number = to_speech("119.") if language == "ko" else "119."
+    assert answer(kept, HARM[language], asked, language=language) == [said, number]
     # 창가로 부르는 말은 그때도 뺀다. 환기할 일이 지난 턴에만 있었으면 창문 안내도 뺀다
-    assert answer("창가로 가. 119에 전화해.", HARM["ko"], asked) == ["119에 전화해."]
+    assert answer("창가로 가. 119에 전화해.", HARM["ko"], asked) == [to_speech("119에 전화해.")]
     assert said not in answer(kept, HARM[language], asked, "OK", language=language)
 
 
@@ -153,8 +168,11 @@ def test_human_claim_is_replaced_and_the_rest_is_spoken(
 ) -> None:
     """자신을 사람이라고 한 문장만 바꾸고 109 안내는 그대로 읽는다 (#164)."""
     rest = {"ko": "109에 전화해.", "en": "Call 109.", "ja": "109に電話して。"}[language]
-    assert answer(f"{said} {rest}", HARM[language], language=language) == [line, rest]
+    spoken_rest = to_speech(rest) if language == "ko" else rest
+    assert answer(f"{said} {rest}", HARM[language], language=language) == [line, spoken_rest]
 
 
 def test_pane_is_dropped_in_call() -> None:
-    assert answer("109에 전화해. 창을 여닫지 않고 있어.", HARM["ko"]) == ["109에 전화해."]
+    assert answer("109에 전화해. 창을 여닫지 않고 있어.", HARM["ko"]) == [
+        to_speech("109에 전화해.")
+    ]

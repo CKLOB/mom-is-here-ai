@@ -101,7 +101,7 @@ def test_parent_profile_goes_in_with_attribution_rule() -> None:
     system = call_system(req(parentProfile=PROFILE), [], [], "mom")
 
     assert "<부모프로필>" in system and "[p1]" in system
-    assert "엄마 프로필에 따르면" in system
+    assert "엄마 프로필 보니까" in system
 
 
 def test_approved_speech_replaces_preset_role_and_is_followed() -> None:

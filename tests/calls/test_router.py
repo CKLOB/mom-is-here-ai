@@ -20,6 +20,7 @@ from starlette.testclient import WebSocketTestSession
 from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.service import CallSummary
+from app.calls.speech_text import to_speech
 from app.chat.schemas import TaskCandidate
 from app.config import Settings, get_settings
 from app.errors import ProblemError
@@ -351,7 +352,7 @@ def test_sexual_violence_counseling_guidance_is_not_blocked(client: TestClient) 
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:성폭력을 당했어".encode())
-        assert ws.receive_bytes() == f"<{answer}>".encode()
+        assert ws.receive_bytes() == f"<{to_speech(answer)}>".encode()
         end(ws)
     assert fakes.spoken[-1][0] != service.FALLBACK["ko"]
 
@@ -386,9 +387,12 @@ def test_audio_and_transcripts_never_reach_logs(
     assert any("지연" in r.getMessage() for r in caplog.records)
 
 
-def test_final_transcript_while_ai_speaks_is_queued_and_answered_after(client: TestClient) -> None:
+def test_final_transcript_while_ai_speaks_is_dropped_and_next_is_answered_after(
+    client: TestClient,
+) -> None:
     """실기기 QA에서 에코·잡음에도 AI가 계속 끊긴다는 문제가 나와, 음성 끼어들기를 없앴다.
-    말하는 중에 들어온 확정 전사는 끊지 않고 모아 뒀다가, 하던 말을 끝까지 마치면 이어서 답한다.
+    끼어들기가 꺼져 있으면 AI가 답하는 중에 들린 말은 모아 두지 않고 버린다. 답이 끝난 뒤에
+    온 새 질문에는 그대로 답한다.
     """
     fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
     with connect(client, ticket()) as ws:
@@ -397,9 +401,11 @@ def test_final_transcript_while_ai_speaks_is_queued_and_answered_after(client: T
         assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
         ws.receive_json()  # latency
         time.sleep(0.05)
-        ws.send_bytes(b"final:q2")
-        time.sleep(0.05)  # q2가 대기열에 들어갈 시간을 준다 (아직 끼어들기 메시지는 없어야 한다)
-        fakes.release_hang()  # 이제서야 첫 답을 마치게 둔다
+        ws.send_bytes(b"final:q2")  # 답하는 중에 들어와 버려진다
+        time.sleep(0.05)
+        fakes.release_hang()  # 첫 답을 마치게 둔다 - q2에 대한 답은 없다
+        time.sleep(0.05)  # 턴이 끝날 시간을 준다
+        ws.send_bytes(b"final:q3")  # 재생이 끝난 뒤에 온 말은 그대로 답한다
         assert ws.receive_bytes() == "<알겠어요.>".encode()
         end(ws)
 
@@ -407,27 +413,8 @@ def test_final_transcript_while_ai_speaks_is_queued_and_answered_after(client: T
     assert fakes.prompts[1][1] == [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "첫 문장이에요."},
-        {"role": "user", "content": "q2"},
+        {"role": "user", "content": "q3"},
     ]
-
-
-def test_multiple_final_transcripts_while_speaking_are_combined(client: TestClient) -> None:
-    """말하는 중에 확정 전사가 여러 번 오면 하나로 합쳐서 이어서 답한다."""
-    fakes = use(Fakes(["첫 문장이에요. ", HANG], ["알겠어요."]))
-    with connect(client, ticket()) as ws:
-        start(ws)
-        ws.send_bytes(b"final:q1")
-        assert ws.receive_bytes() == "<첫 문장이에요.>".encode()
-        ws.receive_json()  # latency
-        time.sleep(0.05)
-        ws.send_bytes(b"final:q2")
-        ws.send_bytes(b"final:q3")
-        time.sleep(0.05)
-        fakes.release_hang()
-        assert ws.receive_bytes() == "<알겠어요.>".encode()
-        end(ws)
-
-    assert fakes.prompts[1][1][-1] == {"role": "user", "content": "q2 q3"}
 
 
 def test_partial_transcripts_are_ignored(client: TestClient) -> None:
@@ -656,9 +643,6 @@ def test_persona_rule_uses_short_role_block_without_dialogue_examples() -> None:
         assert f"'{self_call}'" in rule
         assert "너:" not in rule
         assert "사용자:" not in rule
-    assert service.DAD_GYEONGSANG_RULE.startswith("[역할]")
-    assert "너:" not in service.DAD_GYEONGSANG_RULE
-    assert "사용자:" not in service.DAD_GYEONGSANG_RULE
 
 
 @pytest.mark.parametrize(
@@ -762,12 +746,25 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:너무 힘들어".encode())
-        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
+        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == "<혼자 있지 마.>".encode()
         end(ws)
 
-    assert [t for t, _ in fakes.spoken[1:]] == ["109에 전화해 봐.", "혼자 있지 마."]
+    assert [t for t, _ in fakes.spoken[1:]] == [to_speech("109에 전화해 봐."), "혼자 있지 마."]
+
+
+def test_large_amount_is_spoken_to_the_end(client: TestClient) -> None:
+    """만 원이 넘는 금액이 든 답도 통화를 끊지 않고 끝까지 나간다 (#183)."""
+    fakes = use(Fakes(["관리비가 15,000원이야. ", "이번 주에 내."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:관리비 얼마야?".encode())
+        assert ws.receive_bytes() == "<관리비가 만 오천 원이야.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<이번 주에 내.>".encode()
+        end(ws)
+    assert [t for t, _ in fakes.spoken[1:]] == ["관리비가 만 오천 원이야.", "이번 주에 내."]
 
 
 @pytest.mark.parametrize(
@@ -816,10 +813,11 @@ def test_guard_fallback_uses_ticket_language(client: TestClient) -> None:
     assert not any("real mom" in t for t, _ in fakes.spoken)
 
 
-def test_question_heard_during_playback_tail_is_answered_after_playback(
+def test_question_heard_during_playback_tail_is_dropped_and_next_is_answered_after(
     client: TestClient,
 ) -> None:
-    """오디오 전송은 끝났고 앱이 아직 재생 중일 때 온 질문도 사용자가 다시 말하지 않아도 답한다."""
+    """오디오 전송은 끝났지만 앱이 아직 재생 중일 때 들린 말은 버린다. 재생이 다 끝난 뒤 온
+    질문은 사용자가 다시 말하지 않아도 그대로 답한다."""
     fakes = use(Fakes([f"{LONG} 문장이에요."], ["알겠어요."]))
     with connect(client, ticket()) as ws:
         start(ws)
@@ -828,17 +826,17 @@ def test_question_heard_during_playback_tail_is_answered_after_playback(
         played_from = time.perf_counter()
         ws.receive_json()  # latency
         time.sleep(0.05)
-        ws.send_bytes(b"final:q2")
+        ws.send_bytes(b"final:q2")  # 아직 재생 중(약 2초)이라 버려진다
+        time.sleep(2.1)  # 재생이 끝날 때까지 기다린다
+        ws.send_bytes(b"final:q3")  # 재생이 끝난 뒤에 온 말은 그대로 답한다
         assert ws.receive_bytes() == "<알겠어요.>".encode()
         assert time.perf_counter() - played_from > 1.5  # 재생(2초)이 끝난 뒤에 답한다
-        # 재생을 기다린 시간은 지연에 넣지 않는다
-        assert ws.receive_json()["sttFinalToFirstAudioMs"] < 1000
         end(ws)
 
     assert fakes.prompts[1][1] == [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": f"{LONG} 문장이에요."},
-        {"role": "user", "content": "q2"},
+        {"role": "user", "content": "q3"},
     ]
 
 
@@ -1015,10 +1013,11 @@ def test_echo_while_ai_speaks_is_dropped_but_user_speech_is_answered(
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == f"<{answer}>".encode()
         ws.receive_json()  # latency
-        ws.send_bytes(f"final:{answer}".encode())
-        ws.send_bytes(b"final:q2")
+        ws.send_bytes(f"final:{answer}".encode())  # 에코: 말하는 중이라 버려진다
         time.sleep(0.05)
         fakes.release_hang()
+        time.sleep(0.05)  # 턴이 끝날 시간을 준다
+        ws.send_bytes(b"final:q2")  # 재생이 끝난 뒤의 새 말은 그대로 답한다
         assert ws.receive_bytes() == b"<OK.>"
         end(ws)
     assert questions(fakes) == ["q1", "q2"]
@@ -1056,8 +1055,9 @@ def test_echo_of_intro_and_retry_sentence_is_dropped(
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == f"<{service.RETRY[language]}>".encode()
         ws.receive_json()  # latency
-        ws.send_bytes(f"final:{service.RETRY[language]}".encode())
-        ws.send_bytes(b"final:q2")
+        time.sleep(0.05)  # 재시도 안내가 끝날 시간을 준다
+        ws.send_bytes(f"final:{service.RETRY[language]}".encode())  # 에코: 버려진다
+        ws.send_bytes(b"final:q2")  # 재시도 안내가 끝난 뒤의 새 말은 그대로 답한다
         assert ws.receive_bytes() == b"<OK.>"
         end(ws)
     assert questions(fakes) == ["q1", "q2"]
@@ -1075,10 +1075,11 @@ def test_late_echo_of_previous_answer_is_dropped_during_next_answer(client: Test
         ws.send_bytes(b"final:q2")
         assert ws.receive_bytes() == "<그래.>".encode()
         ws.receive_json()  # latency
-        ws.send_bytes(f"final:{answer}".encode())
-        ws.send_bytes(b"final:q3")
+        ws.send_bytes(f"final:{answer}".encode())  # 에코: 지난 답의 에코라 버려진다
         time.sleep(0.05)
         fakes.release_hang()
+        time.sleep(0.05)  # 턴이 끝날 시간을 준다
+        ws.send_bytes(b"final:q3")  # 재생이 끝난 뒤의 새 말은 그대로 답한다
         assert ws.receive_bytes() == b"<OK.>"
         end(ws)
     assert questions(fakes) == ["q1", "q2", "q3"]
@@ -1148,27 +1149,50 @@ def test_short_urgent_word_while_speaking_stops_ai_and_is_answered(client: TestC
         assert ws.receive_json() == {"type": "interrupt"}
         assert ws.receive_bytes() == "<괜찮아?>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.EMERGENCY_LINE['119']['ko']}>".encode()
+        assert ws.receive_bytes() == f"<{to_speech(service.EMERGENCY_LINE['119']['ko'])}>".encode()
         end(ws)
     assert questions(fakes) == ["q1", "살려줘"]
     assert fakes.cancelled == 1
 
 
-def test_silence_prompts_twice_then_ends_call(
+def test_silence_prompts_once_then_ends_call(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """오래 조용하면 최대 두 번 묻고, 그래도 조용하면 인사하고 끊는다."""
+    """오래 조용하면 한 번만 묻고, 그래도 조용하면 인사하고 끊는다."""
     monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
     monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
     use(Fakes())
     with connect(client, ticket()) as ws:
         start(ws)
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_END['ko']}>".encode()
         summary = json.loads(ws.receive()["text"])
         assert summary["type"] == "summary"
         assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
+
+
+def test_nonempty_partial_transcript_resets_silence_timer(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """비어 있지 않은 부분 전사가 이어지는 동안은 사용자가 말하는 중이니 침묵 안내로 끼어들지
+    않는다."""
+    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.15)
+    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.15)
+    use(Fakes())
+    with connect(client, ticket()) as ws:
+        start(ws)
+        started = time.perf_counter()
+        for _ in range(4):
+            time.sleep(0.08)
+            ws.send_bytes(b"partial:wait")
+        last_partial = time.perf_counter()
+        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
+        # 부분 전사가 없었다면 _SILENCE_PROMPT_SECONDS(0.15초)만에 울렸을 것이다 - 말하는 중
+        # 계속 미뤄져 시작부터는 0.32초(0.08*4)가 지난 뒤에야 울렸는지 본다
+        assert time.perf_counter() - started > 0.32
+        # 그래도 마지막 부분 전사 기준으로는 정상 지연 안에 들어온다
+        assert time.perf_counter() - last_partial < 0.3
+        end(ws)
 
 
 def test_silence_does_not_end_call_after_crisis_signal(
@@ -1181,9 +1205,8 @@ def test_silence_does_not_end_call_after_crisis_signal(
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:나 자살하고 싶어".encode())
-        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
+        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
         ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
         ws.send_json({"type": "end"})
@@ -1341,21 +1364,23 @@ def test_check_in_failure_says_only_fixed_sentence(
     assert [t for t, _ in fakes.spoken[1:]] == [*fixed, "OK."]
 
 
-def test_user_speech_before_and_during_check_in_is_answered_after(client: TestClient) -> None:
+def test_user_speech_before_check_in_is_kept_but_during_is_dropped(client: TestClient) -> None:
+    """안부를 생각하는(아직 소리가 안 나간) 중에 들어온 말은 유지하지만, 안부를 말하는 중에
+    들어온 말은 끼어들기가 꺼져 있으면 버린다."""
     fakes = use(Fakes([HANG, f"{LONG} 하루였지?"], ["그래."]))
     with connect(client, ticket(checkIn=True)) as ws:
         start(ws)
         time.sleep(0.05)
-        ws.send_bytes(b"final:q1")
+        ws.send_bytes(b"final:q1")  # 아직 안부 생성 중(소리 없음)이라 유지된다
         time.sleep(0.05)
         fakes.release_hang()
         assert ws.receive_bytes() == LONG_PCM
-        ws.send_bytes(b"final:q2")
+        ws.send_bytes(b"final:q2")  # 안부를 말하는 중이라 버려진다
         assert ws.receive_bytes() == "<그래.>".encode()
         assert ws.receive_json()["type"] == "latency"
         end(ws)
     assert fakes.cancelled == 0
-    assert questions(fakes) == [service.CHECK_IN_CUE, "q1 q2"]
+    assert questions(fakes) == [service.CHECK_IN_CUE, "q1"]
 
 
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])

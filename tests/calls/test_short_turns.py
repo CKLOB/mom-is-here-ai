@@ -14,6 +14,7 @@ from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
 from app.calls.service import DANGER_RETRY, DANGER_RULE, SHORT_TURN_RULE, Call, CallDeps, has_danger
+from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, CustomPersona
@@ -90,11 +91,10 @@ DANGER: dict[Language, str] = {
     [
         {"persona": "mom"},
         {"persona": "dad"},
-        {"persona": "dad", "dad_voice": "austin"},
         {"custom": True},
         {"persona": None},
     ],
-    ids=["mom", "dad", "gyeongsang", "custom", "none"],
+    ids=["mom", "dad", "custom", "none"],
 )
 def test_short_rule_only_until_danger_appears(language: Language, who: dict[str, Any]) -> None:
     normal, danger, after = systems(
@@ -159,7 +159,7 @@ def test_danger_answer_close_to_danger_rule_is_spoken() -> None:
     assert any(service.clean_or_none(line, DANGER_RULE) is None for line in SAFETY_LINES)
     call, seen, read = leak_call(" ".join(SAFETY_LINES))
     asyncio.run(call._turn(DANGER["ko"], 0.0))
-    assert read == SAFETY_LINES and len(seen) == 1
+    assert read == [to_speech(line) for line in SAFETY_LINES] and len(seen) == 1
 
 
 def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
@@ -167,7 +167,7 @@ def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
     asyncio.run(call._turn(DANGER["ko"], 0.0))
     assert len(seen) == 2 and seen[0] == seen[1]
     assert DANGER_RULE in seen[1] and SHORT_TURN_RULE not in seen[1]
-    assert read == SAFETY_LINES
+    assert read == [to_speech(line) for line in SAFETY_LINES]
 
 
 def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:
@@ -324,13 +324,14 @@ def test_failed_danger_answer_becomes_fixed_safety_line(
 ) -> None:
     call, _, read = leak_call(reply, language=language, **who)
     asyncio.run(call._turn(DANGER[language], 0.0))
-    assert read == [DANGER_RETRY[language]]
+    expected = to_speech(DANGER_RETRY[language]) if language == "ko" else DANGER_RETRY[language]
+    assert read == [expected]
 
 
 def test_twice_leaked_danger_answer_becomes_fixed_safety_line() -> None:
     call, seen, read = leak_call(LEAK, LEAK)
     asyncio.run(call._turn(DANGER["ko"], 0.0))
-    assert len(seen) == 2 and read == [DANGER_RETRY["ko"]]
+    assert len(seen) == 2 and read == [to_speech(DANGER_RETRY["ko"])]
 
 
 def test_failure_without_danger_still_asks_to_repeat() -> None:
@@ -353,7 +354,7 @@ def test_safety_line_is_said_before_failure_ends_the_call(before: int, error: Pr
     call.reply_failures = before
     with pytest.raises(ProblemError) as raised:
         asyncio.run(call._turn(DANGER["ko"], 0.0))
-    assert raised.value is error and read == [DANGER_RETRY["ko"]]
+    assert raised.value is error and read == [to_speech(DANGER_RETRY["ko"])]
 
     call, _, read = leak_call(error)
     call.reply_failures = before
