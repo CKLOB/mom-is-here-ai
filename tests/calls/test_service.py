@@ -20,7 +20,7 @@ from app.calls.service import (
     split_sentences,
 )
 from app.calls.ticket import CallTicket
-from app.chat.schemas import ChatTurn, CustomPersona
+from app.chat.schemas import ChatTurn, CustomPersona, ParentProfile
 from app.chat.service import blocked
 from app.errors import ProblemError
 from app.language import Language
@@ -434,6 +434,7 @@ def make_persona_call(
     persona_voices: dict[str, str | None] | None = None,
     persona_voice_fallbacks: dict[str, str | None] | None = None,
     custom_persona: CustomPersona | None = None,
+    parent_profile: ParentProfile | None = None,
     fail_voice_ids: frozenset[str] = frozenset(),
 ) -> tuple[Call, list[tuple[str, str | None]]]:
     """음성·말투 선택과 대체 음성 전환을 보는 통화. fail_voice_ids로 합성은 그 음성 ID일 때만
@@ -459,7 +460,7 @@ def make_persona_call(
         persona_voices=persona_voices or {},
         persona_voice_fallbacks=persona_voice_fallbacks or {},
     )
-    ctx = CallContext(style="gentle", custom_persona=custom_persona)
+    ctx = CallContext(style="gentle", custom_persona=custom_persona, parent_profile=parent_profile)
     ticket = CallTicket(
         sub="u",
         sid="s",
@@ -501,6 +502,19 @@ def test_dad_tone_follows_the_voice_actually_in_use(
     )
     assert call._dad_tone == expected_tone
     assert call.voice_id == expected_voice
+
+
+def test_approved_speech_turns_off_preset_dad_tone() -> None:
+    profile = ParentProfile.model_validate(
+        {
+            "label": "아빠",
+            "expressionTraits": [{"id": "1", "text": "말끝이 짧다", "quotes": ["밥 먹었냐"]}],
+        }
+    )
+    call, _ = make_persona_call(
+        persona="dad", persona_voices={"dad": AUSTIN_ID}, parent_profile=profile
+    )
+    assert call._own_speech and call._dad_tone == "standard"
 
 
 def test_voice_fallback_switches_dad_tone_to_standard_and_keeps_call_alive() -> None:

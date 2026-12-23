@@ -80,7 +80,11 @@ def _materials(req: ChatRequest, hits: list[KnowledgeHit], family: list[FamilyKn
     if custom_persona:
         parts.append(chat._custom_persona_tag(custom_persona))
     elif profile:
-        parts += [chat._profile_rule(profile.label), chat._profile_tag(profile)]
+        parts += [
+            chat._profile_rule(profile.label),
+            *filter(None, [chat._speech_rule(profile)]),
+            chat._profile_tag(profile),
+        ]
     return "\n\n".join(parts)
 
 
@@ -97,6 +101,8 @@ def call_system(
     """
     if req.custom_persona:
         role = f"[역할]\n{chat._CUSTOM_PERSONA_RULE}"
+    elif req.parent_profile and req.parent_profile.expression_traits:
+        role = ""  # 부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투와 섞지 않는다
     else:
         role = _ROLE[persona] if persona else ""
     speaking = f"{_SPEAKING_RULE}\n{_CALL_STYLE[req.style]}"
