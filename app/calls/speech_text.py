@@ -27,8 +27,11 @@ _EMERGENCY = re.compile(r"(?<!\d)(?<!\d[.,-])(119|112|109)(?!\d|[.,-]\d)")
 
 # 한자어로 읽는 단위. 숫자 하나당 쓰므로 겹치는 말(분)은 뺀다
 _SINO_COUNTER = (
-    r"층|원|%|퍼센트|프로|밀리리터|밀리|리터|㎖|ml|킬로그램|그램|킬로|그람|kg|g|미터|센티미터"
-    r"|센티|cm|m|초|년|월|일|도|℃|퍼센트포인트"
+    # "킬로"·"센티"만 쓰면 킬로그램·센티미터로 읽으므로, 뒤에 단위가 붙은 말을 먼저 잡는다
+    r"킬로미터|킬로칼로리|킬로그람|킬로리터|킬로와트|킬로바이트|킬로비트|킬로헤르츠|킬로볼트"
+    r"|킬로파스칼|센티리터|센티그램"
+    r"|층|원|%|퍼센트|프로|밀리리터|밀리|리터|㎖|ml|킬로그램|그램|킬로|그람|kg|g|미터|센티미터"
+    r"|센티|cm|mg|km|mm|m|초|년|월|일|도|℃|퍼센트포인트"
 )
 # 고유어로 읽는 단위(99까지). "분"은 사람·시간 양쪽이라 따로 다룬다
 _NATIVE_COUNTER = r"개|명|번(?!째)|살|시(?!간|각)|그릇|마리|켤레|채|사람|송이|권|장|병|대|달|주"
@@ -39,6 +42,8 @@ _COUNTER = re.compile(rf"({_SINO_COUNTER}|{_NATIVE_COUNTER})")
 _NUMBER_WITH_COUNTER = re.compile(
     r"(?<![\d.,~∼\-–—/:])(\d+(?:[\s.,~∼\-–—/:]+\d+)*)"
     rf"\s*({_SINO_COUNTER}|{_NATIVE_COUNTER}|분)"
+    # 로마자 단위 뒤에 글자·숫자·"/"가 이어지면 모르는 단위다(mAh, mg/kg, m²)
+    r"(?!(?<=[a-z])(?:[A-Za-z\d²³]|\s*/))"
 )
 # 그대로 읽을 수 있는 수. 돈 액수 등은 천 단위 쉼표로 쓸 수 있다(5,000원). 010 같은 번호는 뺀다
 _PLAIN_NUMBER = re.compile(r"0?\d|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+")
@@ -47,11 +52,12 @@ _RANGE = re.compile(r"([1-9])\s*[~∼-]\s*([1-9])")
 _MONTH = {6: "유월", 10: "시월"}
 
 # 숫자 "분"은 사람을 세는 글이 아니면 시간으로 본다(애매하지 않은 기본값). 사람 신호가 바로 앞뒤에
-# 있으면 바꾸지 않는다
-_MINUTE_PERSON_NEARBY = re.compile(
+# 있으면 바꾸지 않는다. 앞·뒤를 각각 그 경계에 붙여서만 봐야 한다 - 하나로 합쳐 두 글자 다
+# search()로 보면 "이따가"의 "이", "계란"의 "계"처럼 먼 글자에도 잘못 걸린다
+_MINUTE_PERSON_BEFORE = re.compile(
     r"(?:부모님|손님|환자|고객|어르신|선생님|사장님|식구|가족|분들)\s*$"
-    r"|^\s*(?:이|가|께서|께|오|계|있)"
 )
+_MINUTE_PERSON_AFTER = re.compile(r"^\s*(?:이|가|께서|께|오|계|있)")
 # 고유어로 이미 쓴 "분"("두 분")이 사람인지 시간인지는 더 또렷한 신호가 있을 때만 시간으로 본다
 _MINUTE_TIME_VERB = re.compile(
     r"끓이|끓여|끓인|삶|데우|굽|재우|식히|두세요|두면|지나면|지나고|후에|뒤에|안에|동안|걸려|걸리"
@@ -111,6 +117,9 @@ _UNIT_SPOKEN = {
     "g": "그램",
     "cm": "센티미터",
     "센티": "센티미터",
+    "mg": "밀리그램",
+    "km": "킬로미터",
+    "mm": "밀리미터",
     "m": "미터",
     "℃": "도",
 }
@@ -141,8 +150,10 @@ def _replace_numbered(m: re.Match[str]) -> str:
     digits = number.replace(",", "")
     if not _PLAIN_NUMBER.fullmatch(number) or len(digits) > 8:
         return m.group()  # 소수·번호·1억 이상은 원문 그대로 둔다
-    if counter == "분" and _MINUTE_PERSON_NEARBY.search(m.string, 0, m.start()):
-        return m.group()  # "2분이 오셨어요"처럼 사람을 세는 말일 수 있다 - 바꾸지 않는다
+    if counter == "분":
+        before, after = m.string[: m.start()], m.string[m.end() :]
+        if _MINUTE_PERSON_BEFORE.search(before) or _MINUTE_PERSON_AFTER.match(after):
+            return m.group()  # "2분이 오셨어요"처럼 사람을 세는 말일 수 있다 - 바꾸지 않는다
     n = int(digits)
     if counter == "월" and n in _MONTH:
         return _MONTH[n]
@@ -153,7 +164,7 @@ def _replace_native_minute(m: re.Match[str]) -> str:
     word = m.group(1)
     before = m.string[: m.start()]
     after = m.string[m.end() :]
-    if _MINUTE_PERSON_NEARBY.search(before) or _MINUTE_PERSON_NEARBY.match(after):
+    if _MINUTE_PERSON_BEFORE.search(before) or _MINUTE_PERSON_AFTER.match(after):
         return m.group()  # "부모님 두 분"
     if not _MINUTE_TIME_VERB.search(before + after):
         return m.group()  # 또렷한 시간 신호가 없으면 애매하니 바꾸지 않는다

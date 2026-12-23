@@ -28,6 +28,7 @@ from app.language import Language, in_language
 from app.main import app
 from app.voice.service import Heard
 from tests.calls.test_ticket import make_token
+from tests.calls.test_turn_end import talk
 
 SECRET = "call-secret"
 # 가짜 LLM이 여기서 멈춰 AI가 계속 말하는 중인 상태를 만든다
@@ -1171,47 +1172,51 @@ def test_silence_prompts_once_then_ends_call(
         assert ws.receive() == {"type": "websocket.close", "code": 1000, "reason": ""}
 
 
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_nonempty_partial_transcript_resets_silence_timer(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch, language: Language
 ) -> None:
     """비어 있지 않은 부분 전사가 이어지는 동안은 사용자가 말하는 중이니 침묵 안내로 끼어들지
-    않는다."""
-    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.15)
-    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.15)
-    use(Fakes())
-    with connect(client, ticket()) as ws:
-        start(ws)
-        started = time.perf_counter()
-        for _ in range(4):
-            time.sleep(0.08)
-            ws.send_bytes(b"partial:wait")
-        last_partial = time.perf_counter()
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
-        # 부분 전사가 없었다면 _SILENCE_PROMPT_SECONDS(0.15초)만에 울렸을 것이다 - 말하는 중
-        # 계속 미뤄져 시작부터는 0.32초(0.08*4)가 지난 뒤에야 울렸는지 본다
-        assert time.perf_counter() - started > 0.32
-        # 그래도 마지막 부분 전사 기준으로는 정상 지연 안에 들어온다
-        assert time.perf_counter() - last_partial < 0.3
-        end(ws)
+    않는다. 시각은 가짜 시계로 잰다."""
+    # 초기화하지 않으면 150초에, 빈 부분 전사도 초기화하면 450초에 안내한다
+    script = [(100.0, "…wait"), (200.0, "…wait"), (300.0, "… ")]
+    r = talk(monkeypatch, script, None, end=360, language=language)
+    assert r.spoken[1:] == [service.SILENCE_PROMPT[language]]
+    # 마지막 말(200초)부터 150초 뒤. 침묵은 0.5초마다 확인한다
+    assert 350 <= r.spoken_at[1] <= 350.5
 
 
-def test_silence_does_not_end_call_after_crisis_signal(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+def test_silence_prompt_count_resets_after_user_speaks_again(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
-    monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
-    monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
-    fakes = use(Fakes(["109에 전화해 봐."]))
-    with connect(client, ticket()) as ws:
-        start(ws)
-        ws.send_bytes("final:나 자살하고 싶어".encode())
-        assert ws.receive_bytes() == f"<{to_speech('109에 전화해 봐.')}>".encode()
-        ws.receive_json()  # latency
-        assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
-        assert ws.receive_bytes() == f"<{service.CRISIS_WAIT['ko']}>".encode()
-        ws.send_json({"type": "end"})
-        end(ws)
-    assert fakes.frames  # 통화가 자동으로 끝나지 않고 계속 듣고 있었다
+    """물은 뒤 사용자가 다시 말하거나 AI가 새로 답하면 침묵 안내 횟수가 0으로 돌아가, 다음
+    침묵도 150초를 다 기다린 뒤에야 한 번 더 묻는다(60초만 조용해서는 끊지 않는다). 그
+    두 번째 안내 뒤에도 계속 조용하면 30초 뒤에 끝낸다."""
+    script = [(155.0, "안녕")]
+    r = talk(monkeypatch, script, None, end=400, replies=["그래."])
+    prompts = [i for i, s in enumerate(r.spoken) if s == service.SILENCE_PROMPT["ko"]]
+    assert len(prompts) == 2
+    # 첫 안내는 150초. 사용자가 5초 뒤(155.0) 답해서 되돌아가지 않았다면 그로부터 30초 뒤인
+    # 185.0에 바로 끝났을 것이다 - 대신 다시 150초를 다 기다린 뒤 305.0에 두 번째 안내가
+    # 온다(침묵은 0.5초마다 확인한다)
+    assert 150.0 <= r.spoken_at[prompts[0]] <= 150.5
+    assert 305.0 <= r.spoken_at[prompts[1]] <= 305.5
+    # 두 번째 안내 뒤 계속 조용하면 30초 뒤에 끝낸다
+    assert r.spoken[-1] == service.SILENCE_END["ko"]
+    assert r.spoken_at[prompts[1]] + 30.0 <= r.spoken_at[-1] <= r.spoken_at[prompts[1]] + 30.5
+
+
+def test_silence_does_not_end_call_after_crisis_signal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다. 시각은 가짜 시계로 잰다."""
+    script = [(1.0, "나 자살하고 싶어"), (220.0, "듣고 있어?")]
+    r = talk(monkeypatch, script, None, end=230, replies=["109에 전화해 봐."])
+    answer = r.spoken.index(to_speech("109에 전화해 봐."))
+    prompt = r.spoken.index(service.SILENCE_PROMPT["ko"])
+    assert answer < prompt
+    # 150초 뒤 한 번 묻고, 그 뒤로는 끊는 대신 30초마다 기다린다고 말한다
+    assert r.spoken[prompt + 1 : prompt + 3] == [service.CRISIS_WAIT["ko"]] * 2
+    assert service.SILENCE_END["ko"] not in r.spoken
+    assert r.answered[-1] == (220.0, "듣고 있어?")  # 계속 듣고 있었다
 
 
 def test_repeating_ai_words_after_echo_window_is_answered(
