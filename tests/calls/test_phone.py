@@ -34,6 +34,13 @@ from app.calls.phone import known_numbers, to_digits, vet_numbers
         "一一〇番に電話して",
         "ひゃくとおばんに電話して",
         "0570-064-556に電話して",
+        # 단위 글자로 시작하는 낱말은 단위가 아니다
+        "911 호출해",
+        "129 도움 전화야",
+        "129 장애인 상담 전화야",
+        "1588-9191 회사로 전화해",
+        "번호는 1393 개인 상담이야",
+        "129人権相談に電話して",
         # 맞는 번호가 함께 있어도 틀린 번호는 말하지 않는다
         "119나 129에 전화해",
     ],
@@ -101,6 +108,12 @@ def test_right_number_becomes_digits(sentence: str, said: str) -> None:
         "오이 이사 구이 이야기야",
         "302호로 가",
         "Rinse it three times",
+        "전화 끊고 120분간 불려",
+        "전화하고 300초쯤 기다려",
+        "상담비는 1500000원이야",
+        "200도까지 예열해",
+        "350개월 됐어",
+        "電話は19時まで",
         "이사한 뒤 전입신고부터 해",
         "140~160도로 다려",
         "180에서 200도로 구워",
@@ -141,3 +154,4 @@ def test_number_in_source_is_kept_in_any_notation() -> None:
 def test_bare_number_counts_only_while_talking_about_phone() -> None:
     assert vet_numbers("129번이야.") == "129번이야."
     assert vet_numbers("129번이야.", talking=True) is None
+    assert vet_numbers("129 분명히 받아.", talking=True) is None

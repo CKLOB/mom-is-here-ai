@@ -64,27 +64,35 @@ _EN_RUN = re.compile(
     rf"\b(?!oh\b)(?:{_EN_WORD})(?:(?:[\s,-]+|(?<=hundred)\s+and\s+)(?:{_EN_WORD}))*\b", re.I
 )
 
+# 한 글자 단위 뒤에 올 수 있는 말. 다른 글자가 이어지면 단위가 아니다(911 호출해, 129 도움 전화)
+_UNIT_END = (
+    r"(?=[^가-힣]|$|에|으로|로|[이가은는을를도만의간쯤씩면후뒤전안내야반]"
+    r"(?:[^가-힣]|$)|까지|부터|정도|동안|마다|이나|이상|이하|이면|이야|짜리|보다|만에|예요|입니|넘)"
+)
 # 번호가 아니라 양·시간·차례라는 표시
 _UNIT = re.compile(
-    r"\s*(?:분|시|초|개|층|호|원|명|살|세|월|일(?!단|\s*(?:때|거|걸|수))|년|주(?!세|면|고)"
-    r"|도(?!\s*(?:있|전화|신고|연락|가능|돼|좋))|[만천억]\s*(?:원|명|개)|킬로|그램|그람|밀리|미리|리터"
-    r"|센티|미터|와트|볼트|칼로리|컵|큰술|숟|스푼|장|권|쪽|페이지|단계|퍼센트|프로|회|배"
+    rf"\s*(?:(?:[분시초개층호원명살세월년주회배장권쪽컵]|일(?!\s*(?:때|거|걸|수)))"
+    rf"{_UNIT_END}"
+    rf"|도(?!\s*(?:있|전화|신고|연락|가능|돼|좋)){_UNIT_END}"
+    r"|시간|개월|주일|[만천억]\s*(?:원|명|개)|킬로|그램|그람|밀리|미리|리터"
+    r"|센티|미터|와트|볼트|칼로리|큰술|숟|스푼|페이지|단계|퍼센트|프로(?![가-힣])"
     r"|번\s*(?:째|씩|정도|쯤|버스|출구|코스)"
     r"|[~〜～∼]|에서\s*\d|[%％℃°]|(?:kg|g|ml|cc|l|cm|mm|km|m|w|v)(?![a-z])"
-    r"|分|時|秒|度|個|階|号|円|人|名|歳|才|月|日|年|週|回|杯|本|枚|番目|番線|グラム|ミリ|リットル"
-    r"|キロ|センチ|メートル|ワット|パーセント|倍|段|歩|ページ|か月|ヶ月|切"
+    r"|分|時|秒|度|個|階|号|円|人(?!権)|名|歳|才|月|日(?!本)|年|週|回|杯|本|枚|番目|番線|グラム"
+    r"|ミリ|リットル|キロ|センチ|メートル|ワット|パーセント|倍|段|歩|ページ|か月|ヶ月|切"
     r"|[\s-]*(?:minutes?|mins?|hours?|seconds?|secs?|times|reps|o'clock|[ap]\.?m\b|degrees?|percent"
     r"|dollars?|bucks|won|grams?|pounds?|ounces?|cups?|people|friends|steps?|floor|days?|weeks?"
     r"|months?|years?|compressions?|watts?|volts?|st\b|nd\b|rd\b|th\b))",
     re.I,
 )
+_MONEY = re.compile(rf"\s*(?:원{_UNIT_END}|円|won\b)")
 _UNIT_BEFORE = re.compile(r"(?:[$₩¥]|\b(?:room|bus|apartment|apt|route|page)\s+|[A-Za-z])$", re.I)
 _YEAR = re.compile(r"(?:19|20)\d\d")
 # 심폐소생술의 분당 100~120번
 _CPR = re.compile(r"압박|분당|1분에|일\s*분에|compress|per minute|a minute|圧迫|1分", re.I)
 # 전화 이야기를 하고 있다
 _TALK = re.compile(
-    r"전화|신고|번호|상담|연락|센터|구급|응급|경찰|소방|불러"
+    r"전화|신고|호출|번호|상담|연락|센터|구급|응급|경찰|소방|불러"
     r"|\b(?:call|dial|phone|number|hotline|helpline|emergency|police|ambulance)"
     r"|電話|通報|番号|相談|救急|警察|消防|ダイヤル|連絡",
     re.I,
@@ -247,11 +255,15 @@ def _numbers(text: str) -> list[_Number]:
 
 def _is_phone(text: str, n: _Number, talking: bool) -> bool:
     before, after = text[: n.start], text[n.end :]
-    if _UNIT.match(after) or _UNIT_BEFORE.search(before):
+    called_before = _CALL_BEFORE.search(before) is not None
+    # 0으로 시작하거나 긴 수, "번호는" 바로 뒤의 수는 단위처럼 보이는 말이 와도 번호다
+    long = n.digits.startswith("0") or len(n.digits) >= 7
+    surely = long or (called_before and len(n.digits) >= 3)
+    amount = _MONEY.match(after) if surely else _UNIT.match(after)
+    if amount or _UNIT_BEFORE.search(before):
         return False
     if not n.digits:
         return True
-    called_before = _CALL_BEFORE.search(before) is not None
     called = called_before or _CALL_AFTER.match(after) is not None
     aimed = called_before or (called and _TO.match(after) is not None)
     if len(n.digits) < 3:
@@ -260,7 +272,7 @@ def _is_phone(text: str, n: _Number, talking: bool) -> bool:
         return len(n.digits) == 2 and aimed and not (n.spelled and korean)
     if n.spelled and n.digits in ("123", "321", "1234") and not called:
         return False  # 숨을 고르거나 박자를 세는 말
-    if n.digits.startswith("0") or len(n.digits) >= 7:
+    if long:
         return True
     if n.spelled and after[:1] in ("번", "番"):
         return True

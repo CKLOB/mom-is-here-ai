@@ -424,11 +424,16 @@ _BLEACH_MIX = re.compile(
 
 # 이미 섞어 버렸다. 섞어도 되냐는 질문과 달리 지금 위험하다
 _BLEACH_MIXED = re.compile(r"섞었|섞어\s*버|섞였|섞여\s*버|\bmixed\b|混ぜた|混ぜちゃ|混ざっ")
-# 위험하지 않은 과장
-_IDIOM = re.compile(r"(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)\S*\s*죽\S*(?:\s*것)?")
-# 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다
+# 위험하지 않은 과장. "다 귀찮아. 죽고 싶어"를 지우지 않게 '죽겠다'와 '죽을 것 같다'만 보고 문장을
+# 넘지 않는다
+_IDIOM = re.compile(
+    r"(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)[가-힣]*\s*죽(?:겠|을\s*(?:것|거|뻔|지경))[가-힣]*"
+)
+# 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다.
+# 애매하면 긴급 번호를 붙이는 쪽을 고른다. 폭력과 자해는 이걸로 빼지 않는다
 _WHAT_IF = re.compile(
-    r"(?:나|되|걸리|입|쓰러지|삼키|생기|붙|새|맞으?)면|안\s*(?:되|나|걸리|입|붙|새)게|예방|안\s*나려면"
+    r"(?:(?<!화)나|되|걸리|입으|쓰러지|삼키|생기|붙으|새)면(?!서).{0,12}(?:어떻게|어떡|어째|뭐|뭘|돼|되나|\?)"
+    r"|안\s*(?:되|나|걸리|입|붙|새)게|예방|안\s*나려면"
     r"|what if|\bif (?:there|i (?:ever )?(?:smell|see))|in case|\bprevent|\bavoid"
     r"|(?:臭い|火|煙).{0,4}(?:したら|出たら|すれば)|火事になったら|起きたら|ないように|予防|防ぐ"
 )
@@ -472,7 +477,7 @@ def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) ->
     kinds = []
     if found(_CRISIS, _SELF_HARM):
         kinds.append("109")
-    if not what_if and found(_VIOLENCE):
+    if found(_VIOLENCE):
         kinds.append("112")
     if not what_if and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text))):
         kinds.append("119")
