@@ -8,7 +8,7 @@ from fastapi.sse import EventSourceResponse
 from app import llm
 from app.auth import require_service_token
 from app.chat import service
-from app.chat.crisis import with_crisis_line
+from app.chat.crisis import in_danger, with_crisis_line
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
 from app.config import SettingsDep
 from app.db import ConnDep
@@ -85,6 +85,9 @@ def create_chat(
     def scoped(query: str) -> list[SearchHit]:
         return retrieve(query, body.family_id)
 
+    if body.remember and in_danger(body):
+        # 위급한 말이 있는 대화에서는 통화처럼 아무것도 남기지 않는다
+        body = body.model_copy(update={"remember": False})
     events = service.chat(
         body,
         scoped,

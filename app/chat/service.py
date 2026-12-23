@@ -10,10 +10,12 @@ import logging
 import re
 from collections.abc import Callable, Generator, Iterator, Sequence
 from datetime import datetime
-from typing import NamedTuple
+from functools import lru_cache
+from typing import NamedTuple, cast
 from zoneinfo import ZoneInfo
 
 from anthropic.types import MessageParam
+from pydantic import create_model
 
 from app.chat.schemas import (
     AskParent,
@@ -34,7 +36,8 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import life_rule, life_tag
+from app.life import MemoryFact, life_rule, life_tag
+from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import clean_user_text, untagged
 from app.safety import (
     SELF_HARM_LINE,
@@ -77,6 +80,14 @@ class AskTaskList(TaskList):
 
 class ProfileAskTaskList(ProfileTaskList, AskTaskList):
     """부모 프로필이 있고 부모 질문도 제안할 수 있을 때 쓰는 추출 스키마."""
+
+
+@lru_cache
+def _with_memories(output: type[TaskList]) -> type[TaskList]:
+    """음식 이름도 물을 때 쓰는 추출 스키마."""
+    return cast(
+        type[TaskList], create_model(f"Food{output.__name__}", __base__=(output, MemoryDraft))
+    )
 
 
 # (system, prompt, 출력 스키마) -> 구조화 출력. 스키마에 맞는 응답이 없으면 None
@@ -551,10 +562,13 @@ def _extract(
     profile: ParentProfile | None,
     can_ask: bool,
     extract: ExtractTasks,
-) -> tuple[list[TaskCandidate], list[str], str | None]:
-    """작업 후보, 답변이 쓴 프로필 항목 id, 부모에게 보낼 질문을 LLM 호출 한 번으로 뽑는다.
+    facts: list[str],
+) -> tuple[list[TaskCandidate], list[str], str | None, list[MemoryFact]]:
+    """작업 후보, 답변이 쓴 프로필 항목 id, 부모에게 보낼 질문, 기억할 음식을 LLM 호출 한 번으로
+    뽑는다.
 
-    프로필 항목은 프로필이 있을 때만, 부모 질문은 can_ask일 때만 묻는다.
+    프로필 항목은 프로필이 있을 때만, 부모 질문은 can_ask일 때만, 음식은 사용자가 음식 이야기를
+    했을 때만(facts) 묻는다.
     """
     language = req.language
     body = untagged(f"질문: {req.message}\nAI 답변: {answer}")
@@ -569,15 +583,19 @@ def _extract(
         history = untagged("\n".join(f"{t.role}: {t.content}" for t in req.history[-4:]))
         prompt += f"\n<앞대화>\n{history}\n</앞대화>"
         output = ProfileAskTaskList if profile else AskTaskList
+    if asks_food(facts):
+        system += FOOD_RULE
+        prompt += food_tag(facts)
+        output = _with_memories(output)
     try:
         out = extract(in_language(system, language), prompt, output)
     except ProblemError:
         # 답변과 근거는 이미 나왔다. 부가 정보 때문에 스트림을 실패시키지 않는다
         logger.warning("답변 뒤 추출 호출이 실패해 부가 정보를 비운다", exc_info=True)
-        return [], [], None
+        return [], [], None, []
     if out is None:
         logger.warning("답변 뒤 추출의 구조화 출력이 없어 부가 정보를 비운다")
-        return [], [], None
+        return [], [], None, []
     harmed = _harmed(req)
     tasks = [
         t
@@ -586,7 +604,8 @@ def _extract(
     ]
     ids = out.profile_item_ids if isinstance(out, ProfileTaskList) else []
     question = out.parent_question if isinstance(out, AskTaskList) else None
-    return tasks, ids, question
+    foods = out.memories if isinstance(out, MemoryDraft) else None
+    return tasks, ids, question, foods or []
 
 
 def _profile_sources(profile: ParentProfile | None, ids: list[str]) -> list[ProfileSource]:
@@ -1099,8 +1118,12 @@ def chat(
     # 부모 질문 제안은 규칙으로 정한다. 부모 연결이 있고 하한 이상 가족 지식이 없을 때만 묻는다.
     # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
     connected = req.family_id is not None or profile is not None
-    can_ask = connected and searched and not family
-    tasks, ids, question = _extract(req, answer, profile, can_ask, extract)
+    # server가 가족 레시피를 찾아 넘겼으면 가족 지식에 있는 것이다
+    lookup = req.life_context.lookup if req.life_context else None
+    can_ask = connected and searched and not family and not (lookup and lookup.recipes)
+    message = ChatTurn(role="user", content=req.message)
+    facts = own_facts([message], req.history) if req.remember else []
+    tasks, ids, question, foods = _extract(req, answer, profile, can_ask, extract, facts)
     family_sources = [
         FamilySource(origin="family", id=h.id, kind=h.kind, title=h.title) for h in family
     ]
@@ -1110,4 +1133,5 @@ def chat(
         task_candidates=tasks,
         # 답변이 프로필 항목을 썼으면 부모가 이미 답한 질문이다
         ask_parent=None if profile_sources else _ask_parent(req, profile, question),
+        memories=memories(facts, foods, req.language),
     )

@@ -8,9 +8,11 @@ import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header
+from pydantic import Field
 
 from app.auth import require_service_token
 from app.errors import ProblemError
+from app.life import MemoryFact
 from app.schemas import CamelModel
 
 # server는 1분마다 가져간다. server가 잠시 내려가 있어도 잃지 않을 만큼만 둔다
@@ -22,6 +24,11 @@ class CallMemo(CamelModel):
 
     summary: str
     decisions: list[str]
+    memories: list[MemoryFact] = Field(
+        default=[],
+        exclude_if=lambda v: not v,
+        description="티켓 remember가 true이고 남길 사실이 있을 때만 있다",
+    )
 
 
 # ponytail: 프로세스 메모리라 AI 서비스가 재시작하면 아직 가져가지 않은 요약은 사라진다. 인스턴스를
