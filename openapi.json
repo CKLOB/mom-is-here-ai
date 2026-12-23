@@ -2065,6 +2065,12 @@
             "description": "keepMemo와 함께 true면 사용자가 말한 오래가는 생활 사실도 요약과 함께 둔다",
             "title": "Remember",
             "type": "boolean"
+          },
+          "canAct": {
+            "default": false,
+            "description": "true면 사용자가 말로 시킨 일을 AI가 server에 실행해 달라고 한다. AI에 server 주소와 비밀값이 없으면 false와 같다",
+            "title": "Canact",
+            "type": "boolean"
           }
         },
         "required": [
