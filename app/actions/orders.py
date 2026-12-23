@@ -1,0 +1,188 @@
+"""모델을 부르기 전에 시키는 말인지 낱말로 거른다 (#225).
+
+대화마다 plan을 거치므로, 시키는 말이 아닌 게 분명하면 모델을 부르지 않는다. 애매하면 모델에
+묻는다. 놓친 말은 아무 일도 하지 않고 지나가고, 잘못 넘긴 말은 모델이 한 번 더 거른다.
+
+ponytail: 낱말 목록이라 "우유도 부탁해"처럼 돌려 말한 것은 놓친다. `evals/action_plan.py --rules`로
+재고, 놓친 말은 그 문항과 함께 더한다.
+"""
+
+import re
+import unicodedata
+
+# 시키는 말. 무엇을 시켰는지는 모델이 고르므로 부탁하는 모양이면 넓게 잡는다. 앱의 일이 아닌 부탁
+# (_TELL_ME)은 먼저 지운다
+_DO_KO = r"추가|등록|저장|기록|메모|예약|삭제|제거|취소|변경|수정|완료|체크|연기|이동|처리|표시"
+_VERB_KO = (
+    r"넣어|적어|써|잡아|만들어|올려|지워|빼|없애|비워|옮겨|미뤄|늦춰|당겨|바꿔|고쳐|되돌려|돌려"
+    r"|내려|담아"
+)
+_IF_OK = (
+    r"(?:넣으|적으|미루|옮기|바꾸|지우|빼|주|추가하|취소하|삭제하|변경하)면\s*(?:안\s*[돼될]|좋)"
+)
+_ORDER = (
+    re.compile(
+        r"[가-힣]\s*(?:줘|주[라세실]|줄\s*(?:래|수)|주면\s*(?:안|좋)|줬으면|둬|두[자세]|놔|놓[아을]|버려)"
+        rf"|(?:{_DO_KO})\s*(?:좀\s*)?(?:부탁|요?\s*(?:[.!~]|$)|해(?:라|요)?\s*(?:[.!~,]|$)|하자|할래|할게)"
+        rf"|(?:{_VERB_KO})(?:라(?![면고])|요?\s*(?:[.!~,]|$))"
+        r"|(?:넣|적|미루|옮기|바꾸|지우|빼|고치)(?:자|을래|을게|죠)(?![가-힣])"
+        r"|리마인드|알림\s*(?:맞|설정|해)|[거걸]로\s*(?:해|하자)"
+        # 목록을 말하거나("할 일로", "장보기에 대파") 동사를 줄인 말("목요일로")
+        r"|(?:장보기|장\s*볼\s*[것거]|장바구니|살\s*[것거]|할\s*일|목록|리스트|캘린더|일정)(?:에|으?로)"
+        r"|[가-힣](?:으?로|에|좀)\s*(?:[.!~]|$)|(?:빼|지워|취소해|미뤄)도\s*[돼될]"
+        r"|\d\s*시(?:\s*반)?\s*(?:[.!~]|$)"
+        rf"|{_IF_OK}"
+    ),
+    re.compile(
+        r"\b(?:add|put|set|schedule|create|book|remind|delete|remove|cancel|clear|erase|move"
+        r"|reschedule|postpone|push|delay|change|rename|update|edit|mark|check off|cross off|tick"
+        r"|undo|revert|note|write down|jot|drop|scratch|throw|bump|make the|take\b.{1,40}\boff"
+        r"|(?:don't|not) (?:let me )?forget)\b"
+    ),
+    re.compile(
+        r"(?:追加|登録|記録|メモ|予約|削除|キャンセル|変更|修正|完了|チェック|延期|移動)\s*(?:お願い|で?(?:[。!]|$))|頼む"
+        r"|て(?:[。!、,\s]|$|ね|よ|くれ|ください|もら|ほし|お[いき])|リマインド"
+        r"|(?:入れ|書い|消し)と|(?:リスト|買い物|予定|やること)(?:に|から)"
+    ),
+)
+# 잊지 않게 알려 달라는 말
+_REMIND = re.compile(
+    r"(?:라고|도록|하게|않게|때)\s*(?:[가-힣\d:]+\s+){0,3}(?:꼭\s*)?(?:알려|말해|얘기해|깨워)"
+    r"|(?:って|ように)(?:教えて|言って)"
+)
+# 다 했다고 알리는 말. "가스비 냈어"와 "친구랑 싸웠어"는 낱말로 가를 수 없어, 기분이나 몸 이야기
+# (_FEELING)가 아니면 지난 일을 말한 문장은 모두 모델에 묻는다
+_PAST_KO = "".join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28 == 20)
+_FINISHED = re.compile(
+    rf"(?![있겠])[{_PAST_KO}](?:어|음|다|고|지롱|습니다|거든|으니)|(?:끝|끝냄|끝났대|[가-힣]함|(?:^|\s)삼)\s*(?:[.!~]|$)"
+    r"|\b(?:bought|picked up|finished|done|completed|got (?:the|some|my)|already|did the|paid|took"
+    r"|washed|cleaned|watered|fed|sent|called|returned)\b"
+    r"|(?:[っいしけえげべせめれきぎ]た|んだ|済み)(?!ら|っけ|の|か|い)"
+)
+_FEELING = re.compile(
+    r"힘들|싸[웠우]|울었|서운|속상|우울|외로|피곤|지[쳤쳐친]|아[팠프파]|아픈|늦었|혼났|망했|긴장|짜증|행복"
+    r"|좋았|재밌|재미|기뻤|뿌듯|설[렜레]|웃[겼겨]|무서|놀랐|졸[렸려]|배고|칭찬|붙었|떨어졌어|못\s*[했잤]|덥|추[웠워]"
+    r"|\b(?:sad|tired|lonely|happy|sick|angry|stressed)\b|疲れ|寂し|悲し|楽しかった|嬉し|眠"
+)
+# 물음으로 끝나도 앞에서 시킨 말: "장보기에 우유 넣고 내일 일정 뭐야?"
+_AND = re.compile(
+    r"(?:장보기|살\s*것|할\s*일|일정|캘린더|목록|리스트).{0,20}(?:추가하|넣|적|지우|빼)고|[샀했냈]고"
+)
+_POLITE = re.compile(
+    rf"줘|줄\s*(?:래|수)|주[실세]|{_IF_OK}|놓을래"
+    r"|\b(?:can|could|will|would) (?:you|we)\b|\bplease\b"
+    r"|て(?:くれ|もら|ほし|\?|ね\?)|ください"
+)
+# 앱의 일이 아닌 부탁
+_TELL_ME = re.compile(
+    r"(?:알려|가르쳐|설명해|말해|추천해|보여|골라|들려|(?<![가-힣])들어|읽어|찾아|도와"
+    r"|위로해|응원해|칭찬해|놀아|봐)\s*"
+    r"(?:줘|주\S*|줄\S*)(?:\s*(?:있|안)\S*)?"
+    r"|(?:教え|見せ|聞い|手伝っ|助け|話し)て(?:くれ\S*|ください|ほしい|よ|ね)?"
+)
+# 다른 사람이 한 말을 옮긴 말과 방법을 묻는 영어
+_REPORTED = re.compile(
+    r"(?:줘|주세요|해|라|자|다)['\"’”」]?\s*(?:이?라고|고)\s*(?:하[더던셨는]|했|해서|그[랬러]|말|부탁했)"
+    r"|(?<![가-힣])(?:엄마|아빠|친구|동생|언니|오빠|형|누나|남편|아내|상사|팀장)\S*\s.*(?:래|대|냐)(?:요|\.|$)"
+    r"|\b(?:told|asked|wants?) me to\b|\b(?:he|she|they|\w+) said\b"
+    r"|て(?:って|と)(?:言|頼)"
+)
+_EN_QUESTION = re.compile(
+    r"^(?:how|what|when|where|why|who|which|did|do|does|is|are|was|were|should|can i|may i|if)\b"
+)
+
+
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold().replace("’", "'").strip()
+
+
+def _is_order(sentence: str) -> bool:
+    if _REMIND.search(sentence):
+        return True
+    if _REPORTED.search(sentence):
+        return False
+    text = _TELL_ME.sub(" ", sentence)
+    if _AND.search(text):
+        return True
+    asks = text.rstrip().endswith("?") or _EN_QUESTION.search(text) is not None
+    if asks and not _POLITE.search(text):
+        return False
+    if any(p.search(text) for p in _ORDER):
+        return True
+    return _FINISHED.search(text) is not None and not _FEELING.search(text)
+
+
+def may_be_order(message: str) -> bool:
+    """시키거나 다 했다고 알리는 말이 있을 수 있는지. 문장마다 본다."""
+    return any(_is_order(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s)
+
+
+_YES = (
+    r"응+|웅|어+|네+|넵|예|그래|좋아|맞아|ㅇㅇ|ㅇㅋ|오케이|ok(?:ay)?|당연하지|물론"
+    r"|(?:그렇게\s*|그냥\s*)?(?:해|진행해|부탁해)(?:\s*(?:줘|주세요|요|도\s*돼))?"
+    r"|yes|yeah|yep|yup|sure|please(?: do)?|go ahead|do it"
+    r"|はい|うん|ええ|お願い(?:します)?|いいよ|そうして"
+)
+_YES_DELETE = (
+    r"(?:지워|삭제해)(?:\s*(?:줘|주세요|버려|요|도\s*돼))?|delete it|remove it|(?:消|削除)して"
+)
+_NO = (
+    r"아니(?:야|요|에요)?|아냐|아뇨|노|됐어|(?:하|지우)지\s*마(?:세요|요)?|그만(?:둬|해)?|안\s*할래"
+    r"|(?:그냥\s*)?(?:놔\s*)?둬|취소(?:해)?(?:\s*(?:줘|주세요|요))?"
+    r"|no|nope|nah|cancel(?: it| that)?|don't|stop|never ?mind|keep it|leave it"
+    r"|いいえ|いや|ううん|やっぱり|やめて|キャンセル(?:して)?|しないで|消さないで"
+)
+
+
+def _only(words: str) -> re.Pattern[str]:
+    return re.compile(rf"(?:(?:{words})(?:[\s,、.。!~]+|$))+")
+
+
+_ONLY_YES, _ONLY_NO = _only(_YES), _only(_NO)
+_ONLY_YES_DELETE = _only(f"{_YES}|{_YES_DELETE}")
+_DELETES = re.compile(r"지[우울워]|삭제|delete|remove|消|削除")
+# 확인으로 보면 안 되는 말. 모델이 CONFIRM이라고 해도 쓰지 않는다
+_HESITATES = re.compile(
+    r"글쎄|잠깐|잠시|말까|말고|지\s*[마말]|아니|모르|뭐|\bnot?\b|don't|\bwait\b|what"
+    r"|待って|ちょっと|いや|ない"
+)
+
+
+def says_yes(message: str, pending: str) -> bool:
+    words = _ONLY_YES_DELETE if _DELETES.search(_plain(pending)) else _ONLY_YES
+    return words.fullmatch(_plain(message)) is not None
+
+
+def says_no(message: str) -> bool:
+    return _ONLY_NO.fullmatch(_plain(message)) is not None
+
+
+def hesitates(message: str) -> bool:
+    return _HESITATES.search(_plain(message)) is not None
+
+
+_JUST = r"방금|아까|금방|전에?"
+_UNDO = re.compile(
+    rf"(?:(?:아니|아|어|좀|조금|{_JUST}|네가|내가|한|했던|바꾼|넣은|추가한|지운|고친|그|거|것|걸|일|을|를|은|는"
+    r"|다시|도로)\s*)*"
+    r"(?:취소|(?P<back>되돌려|되돌리|원래대로))\s*(?:해|하|돌려)?\s*(?:놔|놓아)?\s*(?:줘|주세요|줄래|자|요)?[\s.!~?]*"
+    r"|(?:please\s+)?(?P<en>undo|revert)"
+    r"(?:\s+(?:that|it|the last (?:one|change|thing)|what you just did))?"
+    r"(?:,?\s+please)?[\s.!]*"
+    r"|(?:(?:さっき|今|いま|前|それ|の|を|は)\s*)*(?:取り消し|キャンセルし|(?P<ja>元に戻し|戻し))て"
+    r"(?:ください|くれる)?[\s。!?]*"
+)
+
+
+def undo_words(message: str) -> str | None:
+    """되돌리라는 말뿐이면 "back"(되돌려줘), "just"(방금 거 취소해줘), "bare"(취소해줘), "it"(그거
+    취소해줘) 가운데 하나. 다른 말이 섞였으면 None."""
+    text = _plain(message)
+    m = _UNDO.fullmatch(text)
+    if m is None:
+        return None
+    if m["back"] or m["en"] or m["ja"]:
+        return "back"
+    if re.search(rf"{_JUST}|さっき|今|いま", text):
+        return "just"
+    return "it" if re.search(r"그|거|것|걸|일|それ", text) else "bare"

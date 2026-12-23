@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from app.calls.service import (
     _HOTLINE,
     DANGER_RETRY,
+    emergency_line,
     emergency_numbers,
     expose_danger,
     has_danger,
@@ -30,6 +31,23 @@ def _turns(req: ChatRequest) -> list[ChatTurn]:
 def in_danger(req: ChatRequest) -> bool:
     """이번 메시지나 최근 대화에 위험 신호가 있는지."""
     return has_danger(_turns(req))
+
+
+def _needed(turns: list[ChatTurn]) -> set[str]:
+    return {n for t in turns if t.role == "user" for n in emergency_numbers(t.content)}
+
+
+def _told(text: str) -> set[str]:
+    return set(_HOTLINE.findall(heard_words(text)))
+
+
+def lost_line(req: ChatRequest, before: str, after: str) -> str | None:
+    """위급한 대화의 답 before를 after로 바꿀 때 사라지는 긴급 번호를 채울 고정 문장."""
+    turns = _turns(req)
+    if not has_danger(turns):
+        return None
+    numbers = _needed(turns) | (_told(before) & {"109", "112", "119"})
+    return emergency_line(numbers - _told(after), req.language)
 
 
 def with_crisis_line(
@@ -54,9 +72,8 @@ def with_crisis_line(
         # 예외 본문과 traceback에는 대화가 섞일 수 있어 코드나 예외 종류만 남긴다
         reason = e.code if isinstance(e, ProblemError) else type(e).__name__
         logger.error("답변이 실패해 고정 안내로 끝낸다 reason=%s", reason)
-        needed = {n for t in turns if t.role == "user" for n in emergency_numbers(t.content)}
-        told = set(_HOTLINE.findall(heard_words(sent)))
-        if not told or needed - told:
+        told = _told(sent)
+        if not told or _needed(turns) - told:
             gap = "\n" if sent and not sent.endswith("\n") else ""
             yield ChatDelta(text=gap + DANGER_RETRY[req.language])
         yield ChatDone(sources=[], task_candidates=[])

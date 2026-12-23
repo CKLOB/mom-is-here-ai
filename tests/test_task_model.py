@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from app import ai_hub, llm
+from app.actions.service import PlanDraft
 from app.briefings.service import BriefingDraft
 from app.calls.service import CallSummary
 from app.chat.service import AskTaskList, ProfileAskTaskList, ProfileTaskList, TaskList
@@ -51,6 +52,7 @@ OUTPUTS: list[type[BaseModel]] = [
     GuidePlan,
     InterviewNextResponse,
     ModerationJudgement,
+    PlanDraft,
     ProfileAskTaskList,
     ProfileDraft,
     ProfileTaskList,
