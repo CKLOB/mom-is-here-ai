@@ -4,7 +4,7 @@ from pydantic import Field, field_validator
 
 from app.knowledge.sources import Category
 from app.language import LanguageModel
-from app.life import LifeContext
+from app.life import LifeContext, MemoryFact
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
 from app.style import StyleId
@@ -87,6 +87,10 @@ class ChatRequest(LanguageModel):
         default=None,
         description="사용자 본인의 생활 정보. 통화와 같은 모양이다. 없으면 쓰지 않는다",
     )
+    remember: bool = Field(
+        default=False,
+        description="true면 이번 메시지에서 사용자가 말한 오래가는 생활 사실을 memories로 돌려준다",
+    )
 
 
 class ChatDelta(CamelModel):
@@ -154,4 +158,9 @@ class ChatDone(CamelModel):
             "부모 연결(familyId나 parentProfile)이 있는데 가족 지식과 부모 프로필이 이 질문을 "
             "다루지 못했을 때만 있다. 자동으로 보내지 않는다"
         ),
+    )
+    memories: list[MemoryFact] = Field(
+        default=[],
+        exclude_if=lambda v: not v,
+        description="요청의 remember가 true이고 남길 사실이 있을 때만 있다. 저장은 server가 한다",
     )

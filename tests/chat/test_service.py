@@ -849,3 +849,57 @@ def test_blame_is_blocked_wherever_the_stream_is_cut(blame: str) -> None:
         with pytest.raises(ProblemError) as error:
             list(guarded_deltas(iter(chunks)))
         assert error.value.code == "CONTENT_BLOCKED"
+
+
+def remembered(f: Fakes, **patch: Any) -> list[tuple[str, str]]:
+    done = run(req(**({"remember": True} | patch)), f)[-1]
+    assert isinstance(done, ChatDone)
+    return [(m.kind, m.value) for m in done.memories]
+
+
+class FoodFakes(Fakes):
+    """추출 호출이 음식 이름도 돌려준다."""
+
+    def extract(self, system: str, prompt: str, output: type[TaskList]) -> TaskList | None:
+        super().extract(system, prompt, output)
+        food = {"kind": "FOOD_AVOID", "value": "오이"}
+        return output.model_validate({"tasks": [], "profileItemIds": [], "memories": [food]})
+
+
+def test_food_is_asked_in_the_same_extraction_call() -> None:
+    f = FoodFakes(["빼고 해."])
+
+    kept = remembered(f, message="나 오이 못 먹는데 원룸에 살아. 김밥 돼?")
+
+    assert kept == [("HOME_TYPE", "원룸"), ("FOOD_AVOID", "오이")]
+    [(system, prompt)] = f.complete_calls
+    assert "FOOD_AVOID" in system and "<사실>\n나 오이 못 먹는데\n</사실>" in prompt
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"message": "나 오이 못 먹어", "remember": False},
+        {"message": "나 원룸에 살아"},
+        {"message": "김밥 어떻게 싸?"},
+        {"message": "우리 엄마는 오이 못 먹어"},
+    ],
+    ids=["off", "home", "question", "someone-else"],
+)
+def test_extraction_is_unchanged_unless_the_user_talks_about_food(patch: dict[str, Any]) -> None:
+    f = FoodFakes(["응."])
+
+    kept = remembered(f, **patch)
+
+    assert f.outputs == [TaskList] and "memories" not in f.complete_calls[0][0]
+    assert ("FOOD_AVOID", "오이") not in kept
+
+
+def test_home_is_kept_even_if_extraction_fails() -> None:
+    f = Fakes(["응."])  # extract가 None을 돌려준다
+
+    assert remembered(f, message="나 원룸에 살아") == [("HOME_TYPE", "원룸")]
+
+
+def test_remember_off_keeps_nothing() -> None:
+    assert remembered(Fakes(["응."]), message="나 원룸에 살아", remember=False) == []

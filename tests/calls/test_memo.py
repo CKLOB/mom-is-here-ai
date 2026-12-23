@@ -11,10 +11,11 @@ from fastapi.testclient import TestClient
 
 from app.calls import memo
 from app.calls.router import get_call_deps
-from app.calls.service import CallMemoDraft
+from app.calls.service import CallMemoDraft, CallMemoFoodDraft
 from app.chat.schemas import TaskCandidate
 from app.config import Settings
 from app.errors import ProblemError
+from app.life import MemoryFact
 from app.main import app
 from tests.calls.test_router import CTX, Fakes, client, connect, end, settings, start, ticket, use
 from tests.test_life import LIFE
@@ -40,10 +41,14 @@ class MemoFakes(Fakes):
     def __init__(self, *replies: Any) -> None:
         super().__init__(*replies)
         self.memo_calls: list[tuple[str, str]] = []
+        self.memo_outputs: list[type[CallMemoDraft]] = []
         self.draft: CallMemoDraft | Exception = DRAFT
 
-    def summarize_memo(self, system: str, prompt: str) -> CallMemoDraft:
+    def summarize_memo(
+        self, system: str, prompt: str, output: type[CallMemoDraft]
+    ) -> CallMemoDraft:
         self.memo_calls.append((system, prompt))
+        self.memo_outputs.append(output)
         if isinstance(self.draft, Exception):
             raise self.draft
         return self.draft
@@ -182,3 +187,65 @@ def test_call_answers_with_life_context_and_keeps_english_in_titles(client: Test
 
     [(system, _)] = fakes.prompts
     assert "치과" in system and "여기 적힌 날씨는 알려 준다" in system
+
+
+FOOD = CallMemoFoodDraft(
+    summary="김밥 이야기를 했다.",
+    tasks=[],
+    decisions=[],
+    memories=[
+        MemoryFact(kind="FOOD_AVOID", value="오이"),
+        MemoryFact(kind="FOOD_AVOID", value="고수"),  # 사용자가 하지 않은 말
+    ],
+)
+
+
+@pytest.mark.parametrize("hang_up", [False, True], ids=["end", "disconnect"])
+def test_call_keeps_what_the_user_said_about_themselves(client: TestClient, hang_up: bool) -> None:
+    fakes = use_memo(MemoFakes(["빼고 싸자. 고수는 어때?"]))
+    fakes.draft = FOOD
+
+    talk(client, "나 오이 못 먹어. 원룸에 살아", hang_up=hang_up, remember=True)
+
+    assert fetch(client).json()["memories"] == [
+        {"kind": "HOME_TYPE", "value": "원룸"},
+        {"kind": "FOOD_AVOID", "value": "오이"},
+    ]
+    # 요약과 한 번에 묻는다
+    [(system, prompt)] = fakes.memo_calls
+    assert "FOOD_AVOID" in system and "<사실>\n나 오이 못 먹어\n</사실>" in prompt
+    assert fakes.memo_outputs == [CallMemoFoodDraft]
+
+
+@pytest.mark.parametrize(
+    ("said", "claims"),
+    [("나 오이 못 먹어", {}), ("우리 엄마는 오이 못 먹어", {"remember": True})],
+    ids=["off", "someone-else"],
+)
+def test_call_summary_is_unchanged_when_nothing_to_remember(
+    client: TestClient, said: str, claims: dict[str, Any]
+) -> None:
+    fakes = use_memo(MemoFakes(["그래."]))
+    fakes.draft = FOOD
+
+    talk(client, said, hang_up=True, **claims)
+
+    assert fetch(client).json() == {"summary": FOOD.summary, "decisions": []}
+    assert fakes.memo_outputs == [CallMemoDraft] and "FOOD_AVOID" not in fakes.memo_calls[0][0]
+
+
+def test_dangerous_call_remembers_nothing(client: TestClient) -> None:
+    use_memo(MemoFakes(["119에 전화해."]))
+
+    talk(client, "가스 냄새가 나. 나 원룸에 살아", hang_up=True, remember=True)
+
+    assert fetch(client).json() == {"summary": "", "decisions": []}
+
+
+def test_home_is_kept_even_if_the_summary_fails(client: TestClient) -> None:
+    fakes = use_memo(MemoFakes(["그래."]))
+    fakes.draft = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+
+    talk(client, "나 원룸에 살아", hang_up=True, remember=True)
+
+    assert fetch(client).json()["memories"] == [{"kind": "HOME_TYPE", "value": "원룸"}]
