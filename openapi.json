@@ -615,6 +615,53 @@
         ]
       }
     },
+    "/v1/actions/plan": {
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "말을 앱 명령으로 바꾸기",
+        "description": "이번 메시지에서 사용자가 분명히 시킨 일만 명령으로 돌려준다. 실행은 server가 한다. 시킨 일이 없으면 `commands`가 빈 목록이다. 오류로 답하면 아무것도 하지 않은 것으로 다룬다.",
+        "operationId": "create_plan_v1_actions_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/shopping-lists": {
       "post": {
         "tags": [
@@ -1209,6 +1256,212 @@
   },
   "components": {
     "schemas": {
+      "ActionCommand": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ADD_EVENT",
+              "UPDATE_EVENT",
+              "DELETE_EVENT",
+              "ADD_TASK",
+              "COMPLETE_TASK",
+              "POSTPONE_TASK",
+              "DELETE_TASK",
+              "ADD_SHOPPING",
+              "CHECK_SHOPPING",
+              "DELETE_SHOPPING",
+              "ADD_PANTRY",
+              "DELETE_PANTRY",
+              "CONFIRM",
+              "CANCEL",
+              "UNDO"
+            ],
+            "title": "Kind",
+            "description": "CONFIRM·CANCEL·UNDO는 앞 결과에 대한 말이다"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "일이나 물건의 이름. null이면 말하지 않았거나 all이다"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date",
+            "description": "추가할 날. 고치거나 지울 때는 대상을 찾는 날"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time",
+            "description": "HH:mm. date와 쓰임이 같다. UPDATE_EVENT에서는 지금 시작 시각이다"
+          },
+          "endTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endtime",
+            "description": "HH:mm. ADD_EVENT의 끝 시각, UPDATE_EVENT의 새 끝 시각"
+          },
+          "newTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newtitle",
+            "description": "고칠 이름"
+          },
+          "newDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newdate",
+            "description": "옮기거나 미룰 날"
+          },
+          "newTime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newtime",
+            "description": "옮기거나 미룰 시각. HH:mm"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "말한 수량 그대로 (예: 2개, 한 판)"
+          },
+          "repeatDays": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeatdays",
+            "description": "며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7)"
+          },
+          "all": {
+            "type": "boolean",
+            "title": "All",
+            "description": "여러 개를 한 번에 뜻하는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ActionCommand",
+        "description": "사용자가 시킨 일 하나. AI는 id를 모르고 이름과 날짜만 말한다. 대상은 server가 찾는다."
+      },
+      "ActionResult": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 50,
+            "title": "Kind",
+            "description": "명령의 kind. 모르는 값이면 하지 않은 것으로 본다"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 50,
+            "title": "Status",
+            "description": "DONE, NEEDS_CONFIRM, AMBIGUOUS, NOT_FOUND, INVALID(날짜나 시각이 빠졌거나 틀림), NOT_ALLOWED, FAILED. 모르는 값이면 하지 않은 것으로 본다"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Text",
+            "description": "사실만 적은 짧은 한국어 글. 이름은 따옴표로 감싼다 (예: '우유'를 추가했어요)",
+            "default": ""
+          },
+          "actionId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actionid",
+            "description": "AI는 쓰지 않는다. 모델에도 보내지 않는다"
+          },
+          "undoable": {
+            "type": "boolean",
+            "title": "Undoable",
+            "default": false
+          },
+          "candidates": {
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Candidates",
+            "description": "AMBIGUOUS일 때 고를 이름들",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "status"
+        ],
+        "title": "ActionResult",
+        "description": "명령 하나를 server가 실행한 결과."
+      },
       "Amount": {
         "properties": {
           "name": {
@@ -1812,6 +2065,12 @@
             "description": "keepMemo와 함께 true면 사용자가 말한 오래가는 생활 사실도 요약과 함께 둔다",
             "title": "Remember",
             "type": "boolean"
+          },
+          "canAct": {
+            "default": false,
+            "description": "true면 사용자가 말로 시킨 일을 AI가 server에 실행해 달라고 한다. AI에 server 주소와 비밀값이 없으면 false와 같다",
+            "title": "Canact",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1995,6 +2254,28 @@
             "type": "boolean",
             "title": "Remember",
             "description": "true면 이번 메시지에서 사용자가 말한 오래가는 생활 사실을 memories로 돌려준다",
+            "default": false
+          },
+          "actionResults": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ActionResult"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actionresults",
+            "description": "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. plan이 실패했으면 FAILED 결과를 넣는다. 되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
+          },
+          "actionsTruncated": {
+            "type": "boolean",
+            "title": "Actionstruncated",
+            "description": "`/v1/actions/plan`의 `truncated` 그대로. true면 답변이 나머지는 하지 못했다고 말한다. actionResults가 없으면 쓰지 않는다",
             "default": false
           }
         },
@@ -3681,6 +3962,93 @@
           "end"
         ],
         "title": "PiiFinding"
+      },
+      "PlanRequest": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "ko",
+              "en",
+              "ja"
+            ],
+            "title": "Language",
+            "description": "듣고 말하고 답할 언어. 없으면 한국어",
+            "default": "ko"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message",
+            "description": "이번 사용자 메시지"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatTurn"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "History",
+            "description": "최근 대화. 오래된 것부터. '그거' 같은 말을 풀 때만 마지막 6개를 쓴다",
+            "default": []
+          },
+          "now": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Now",
+            "description": "지금 (시간대 포함). 날짜는 한국 시각으로 센다"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending",
+            "description": "확인을 기다리는 일의 글. 없으면 '응'은 명령이 아니다"
+          },
+          "canUndo": {
+            "type": "boolean",
+            "title": "Canundo",
+            "description": "방금 한 일을 되돌릴 수 있는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "now"
+        ],
+        "title": "PlanRequest"
+      },
+      "PlanResponse": {
+        "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/ActionCommand"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Commands",
+            "description": "말한 차례대로. 시킨 일이 없으면 빈 목록"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "시킨 일이 5개를 넘어 뒤의 것을 뺐는지. `/v1/chat`의 `actionsTruncated`로 그대로 넘기면 답변이 나머지는 하지 못했다고 말한다",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "commands"
+        ],
+        "title": "PlanResponse"
       },
       "Problem": {
         "properties": {

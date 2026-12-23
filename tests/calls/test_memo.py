@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.actions.results import ActionResult
+from app.actions.schemas import ActionCommand, PlanResponse
 from app.calls import memo
 from app.calls.router import get_call_deps
 from app.calls.service import CallMemoDraft, CallMemoFoodDraft
@@ -305,3 +307,33 @@ def test_home_is_kept_even_if_the_summary_fails(client: TestClient) -> None:
     talk(client, "나 원룸에 살아", hang_up=True, remember=True)
 
     assert fetch(client).json()["memories"] == [{"kind": "HOME_TYPE", "value": "원룸"}]
+
+
+def test_what_the_app_already_did_is_not_kept_as_a_decision(client: TestClient) -> None:
+    """말로 시킨 일(#226)은 할 일과 정한 일에서 뺀다."""
+    done = ActionResult(
+        kind="ADD_EVENT", status="DONE", text="'치과'(12월 24일) 일정을 추가했어요."
+    )
+    fakes = MemoFakes(["답"], ["답"])
+    fakes.draft = CallMemoDraft(
+        summary="치과 일정을 넣었다.",
+        tasks=[TaskCandidate(title="치과 가기"), TaskCandidate(title="장보기")],
+        decisions=["내일 치과 가기", "내일 김치찌개 끓이기"],
+    )
+
+    async def act(sid: str, commands: Any) -> list[ActionResult]:
+        assert sid == "call-7"
+        return [done]
+
+    app.dependency_overrides[get_call_deps] = lambda: replace(
+        fakes.deps(),
+        summarize_memo=fakes.summarize_memo,
+        plan=lambda req: PlanResponse(commands=[ActionCommand(kind="ADD_EVENT", title="치과")]),
+        act=act,
+    )
+
+    message = talk(client, "내일 치과 넣어줘", hang_up=False, canAct=True)
+
+    assert message["taskCandidates"] == [{"title": "장보기", "dueHint": None}]
+    assert fetch(client).json()["decisions"] == ["내일 김치찌개 끓이기"]
+    assert "앱이 이미 처리했으니" in fakes.memo_calls[0][0]

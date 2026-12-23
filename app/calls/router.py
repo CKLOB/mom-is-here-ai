@@ -1,5 +1,6 @@
 import time
 from collections.abc import AsyncIterator, Mapping
+from functools import partial
 from typing import Annotated
 
 import httpx
@@ -8,7 +9,9 @@ from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app import llm
+from app.actions.service import make_plan
 from app.calls import service, ticket, turn_end
+from app.calls.act import open_server
 from app.chat.router import get_family_retriever
 from app.config import Settings, SettingsDep
 from app.errors import ProblemError
@@ -82,6 +85,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
     async with (
         httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS, limits=limits) as http,
         turn_end.open_judge(settings) as judge,
+        open_server(settings) as act,
     ):
         stt_settings = settings
         if judge:
@@ -147,6 +151,8 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             family_min_score=settings.family_min_score,
             finished=judge.finished if judge else None,
             cuts_in=judge.cuts_in if judge else None,
+            plan=partial(make_plan, settings) if act else None,
+            act=act,
             barge_in=settings.call_barge_in,
             # AI Hub의 동시 실행 자리(기본 1개)는 모든 사용자가 나눠 쓴다. 버릴 수 있는 답으로 막지
             # 않는다

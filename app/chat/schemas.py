@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 
+from app.actions.results import ActionResult
 from app.knowledge.sources import Category
 from app.language import LanguageModel
 from app.life import LifeContext, MemoryFact
@@ -90,6 +91,22 @@ class ChatRequest(LanguageModel):
     remember: bool = Field(
         default=False,
         description="true면 이번 메시지에서 사용자가 말한 오래가는 생활 사실을 memories로 돌려준다",
+    )
+    action_results: list[ActionResult] | None = Field(
+        default=None,
+        max_length=50,
+        description=(
+            "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. "
+            "plan이 실패했으면 FAILED 결과를 넣는다. "
+            "되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
+        ),
+    )
+    actions_truncated: bool = Field(
+        default=False,
+        description=(
+            "`/v1/actions/plan`의 `truncated` 그대로. true면 답변이 나머지는 하지 못했다고 "
+            "말한다. actionResults가 없으면 쓰지 않는다"
+        ),
     )
 
 

@@ -7,6 +7,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app import ai_hub, health
+from app.actions import router as actions
 from app.briefings import router as briefings
 from app.calls import memo as call_memo
 from app.calls import router as calls
@@ -56,6 +57,7 @@ app.include_router(knowledge.router, prefix="/v1")
 app.include_router(briefings.router, prefix="/v1")
 app.include_router(clone.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
+app.include_router(actions.router, prefix="/v1")
 app.include_router(shopping.router, prefix="/v1")
 app.include_router(guides.router, prefix="/v1")
 app.include_router(fridge.router, prefix="/v1")

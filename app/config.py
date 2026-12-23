@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     # 냉장고 사진만 OpenGateway의 이 모델이 본다 (#169). 비우면 main_model이 본다. 집 안
     # 사진이 나가므로 task_model을 따라가지 않는다. 켜는 절차는 docs/bench/fridge-models.md
     vision_model: str = ""
-    # reply_model, task_model, clone_model, vision_model, call_turn_end가 함께 쓴다
+    # reply_model, task_model, clone_model, vision_model, call_turn_end와 말로 앱 바꾸기의 빠른
+    # 판단(app.actions.judge, 키가 있으면 늘 쓴다)이 함께 쓴다
     opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
@@ -112,6 +113,11 @@ class Settings(BaseSettings):
     call_dad_voice_id_fallback: str | None = None
     # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
     call_ticket_secret: SecretStr | None = None
+    # 통화에서 말로 시킨 일을 실행해 달라고 부를 server의 안쪽 주소(예: http://app:8080)와 그 비밀값
+    # (#226). 하나라도 비었거나 티켓 canAct가 없으면 실행하지 않는다. server → AI 방향의
+    # service_token과 다른 값이다
+    server_base_url: str = ""
+    ai_action_token: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
 
