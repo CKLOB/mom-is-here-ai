@@ -152,6 +152,8 @@ SAFETY_LINES = [
     "불·가스·부상·응급은 119에 전화해.",
     "하면 안 되는 행동만 조심해.",
 ]
+# 앞 두 문장은 20자 미만이라 한 번에 묶여 합성되고, 세 번째만 따로 합성된다
+SAFETY_READ = [" ".join(SAFETY_LINES[:2]), SAFETY_LINES[2]]
 
 
 def test_danger_answer_close_to_danger_rule_is_spoken() -> None:
@@ -159,7 +161,7 @@ def test_danger_answer_close_to_danger_rule_is_spoken() -> None:
     assert any(service.clean_or_none(line, DANGER_RULE) is None for line in SAFETY_LINES)
     call, seen, read = leak_call(" ".join(SAFETY_LINES))
     asyncio.run(call._turn(DANGER["ko"], 0.0))
-    assert read == SAFETY_LINES and len(seen) == 1
+    assert read == SAFETY_READ and len(seen) == 1
 
 
 def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
@@ -167,7 +169,7 @@ def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
     asyncio.run(call._turn(DANGER["ko"], 0.0))
     assert len(seen) == 2 and seen[0] == seen[1]
     assert DANGER_RULE in seen[1] and SHORT_TURN_RULE not in seen[1]
-    assert read == SAFETY_LINES
+    assert read == SAFETY_READ
 
 
 def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:

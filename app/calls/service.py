@@ -1681,6 +1681,7 @@ class Call:
                 line = emergency_line(req.message, self.history[-7:-1], self.language)
                 if line:
                     await say(line)
+                    await flush()  # 20자 미만이면 버퍼에만 남아 끝까지 말해지지 않는다
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
