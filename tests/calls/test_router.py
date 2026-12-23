@@ -4,7 +4,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, cast
@@ -59,6 +59,9 @@ class Fakes:
         self.frames: list[bytes] = []
         self.languages: list[Language] = []
         self.spoken: list[tuple[str, str | None]] = []
+        self.voice_settings: list[Mapping[str, float] | None] = []
+        # 이 집합에 든 voice_id로 speak()를 부르면 VOICE_NOT_FOUND를 던진다(대체 음성 테스트용)
+        self.fail_voice_ids: set[str] = set()
         self.prompts: list[tuple[str, list[MessageParam]]] = []
         self.cancelled = 0
         self.summary: CallSummary | None | Exception = CallSummary(summary="요약", tasks=[])
@@ -80,10 +83,17 @@ class Fakes:
                 yield Heard(final=kind == "final", text=text)
 
     async def speak(
-        self, text: str, voice_id: str | None, language: Language
+        self,
+        text: str,
+        voice_id: str | None,
+        language: Language,
+        voice_settings: Mapping[str, float] | None = None,
     ) -> AsyncIterator[bytes]:
+        if voice_id in self.fail_voice_ids:
+            raise ProblemError(404, "VOICE_NOT_FOUND", "등록된 음색이 없습니다.")
         self.languages.append(language)
         self.spoken.append((text, voice_id))
+        self.voice_settings.append(voice_settings)
         yield LONG_PCM if LONG in text else f"<{text}>".encode()
 
     def release_hang(self) -> None:
@@ -956,7 +966,9 @@ def test_tts_failure_ends_call(client: TestClient) -> None:
     """음성을 못 만들면 다시 말해 달라는 문장도 읽을 수 없으므로 통화를 닫는다."""
     fakes = Fakes(["네."])
 
-    async def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
         if text == "네.":
             raise BUSY
         yield f"<{text}>".encode()
@@ -1470,7 +1482,12 @@ def test_speak_with_cache_synthesizes_fixed_text_only_once(
     settings = cast(Settings, None)
 
     async def fake_stream_speech(
-        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+        http: Any,
+        settings: Any,
+        text: str,
+        voice_id: str | None,
+        language: str,
+        voice_settings: Any,
     ) -> AsyncIterator[bytes]:
         nonlocal calls
         calls += 1
@@ -1480,9 +1497,11 @@ def test_speak_with_cache_synthesizes_fixed_text_only_once(
 
     async def run() -> list[bytes]:
         fixed = service.RETRY["ko"]
-        first = [p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")]
+        first = [
+            p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko", None)
+        ]
         second = [
-            p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko")
+            p async for p in calls_router._speak_with_cache(http, settings, fixed, None, "ko", None)
         ]
         return [*first, *second]
 
@@ -1503,7 +1522,12 @@ def test_speak_with_cache_does_not_cache_llm_generated_text(
     settings = cast(Settings, None)
 
     async def fake_stream_speech(
-        http: Any, settings: Any, text: str, voice_id: str | None, language: str
+        http: Any,
+        settings: Any,
+        text: str,
+        voice_id: str | None,
+        language: str,
+        voice_settings: Any,
     ) -> AsyncIterator[bytes]:
         nonlocal calls
         calls += 1
@@ -1512,11 +1536,15 @@ def test_speak_with_cache_does_not_cache_llm_generated_text(
     monkeypatch.setattr("app.calls.router.voice.stream_speech", fake_stream_speech)
 
     async def run() -> None:
-        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+        async for _ in calls_router._speak_with_cache(
+            http, settings, "수건은 삶아요.", None, "ko", None
+        ):
             pass
-        async for _ in calls_router._speak_with_cache(http, settings, "수건은 삶아요.", None, "ko"):
+        async for _ in calls_router._speak_with_cache(
+            http, settings, "수건은 삶아요.", None, "ko", None
+        ):
             pass
 
     asyncio.run(run())
     assert calls == 2
-    assert ("수건은 삶아요.", None, "ko") not in calls_router._voice_cache
+    assert ("수건은 삶아요.", None, "ko", None) not in calls_router._voice_cache

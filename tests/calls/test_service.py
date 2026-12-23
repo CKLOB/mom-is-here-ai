@@ -20,8 +20,9 @@ from app.calls.service import (
     split_sentences,
 )
 from app.calls.ticket import CallTicket
-from app.chat.schemas import ChatTurn
+from app.chat.schemas import ChatTurn, CustomPersona
 from app.chat.service import blocked
+from app.errors import ProblemError
 from app.language import Language
 
 
@@ -316,7 +317,9 @@ def make_call(
             else:
                 await asyncio.sleep(chunk)
 
-    async def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
         read.append(text)
         yield b"\x00\x00"
 
@@ -395,3 +398,181 @@ def test_other_languages_keep_fragment_like_text(language: Language) -> None:
     call, read = make_call(["김치-have OK?"], language=language)
     asyncio.run(call._turn("q", 0.0))
     assert read == ["김치-have OK?"]
+
+
+# 아빠 기본 음성(Austin, 경상도). 패턴이 영숫자만 받아 하이픈 없이 쓴다
+AUSTIN_ID = "AustinVoiceId"
+CLONE_ID = "ClonedVoiceId"
+FALLBACK_ID = "FallbackVoiceId"
+
+
+def make_persona_call(
+    *,
+    persona: Any = None,
+    voice_id: str | None = None,
+    persona_voices: dict[str, str | None] | None = None,
+    persona_voice_fallbacks: dict[str, str | None] | None = None,
+    custom_persona: CustomPersona | None = None,
+    fail_voice_ids: frozenset[str] = frozenset(),
+) -> tuple[Call, list[tuple[str, str | None]]]:
+    """음성·말투 선택과 대체 음성 전환을 보는 통화. fail_voice_ids로 합성은 그 음성 ID일 때만
+    VOICE_NOT_FOUND를 한 번 던진다(그 뒤로는 바뀐 음성으로 성공한다)."""
+    spoken: list[tuple[str, str | None]] = []
+    failed: set[str] = set()
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        if voice_id in fail_voice_ids and voice_id not in failed:
+            failed.add(voice_id)
+            raise ProblemError(404, "VOICE_NOT_FOUND", "등록된 음색이 없습니다.")
+        spoken.append((text, voice_id))
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=cast(Any, None),
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+        persona_voices=persona_voices or {},
+        persona_voice_fallbacks=persona_voice_fallbacks or {},
+    )
+    ctx = CallContext(style="gentle", custom_persona=custom_persona)
+    ticket = CallTicket(
+        sub="u",
+        sid="s",
+        ctx_hash="0" * 64,
+        exp=0,
+        jti="j",
+        language="ko",
+        persona=persona,
+        voice_id=voice_id,
+    )
+    return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), spoken
+
+
+@pytest.mark.parametrize(
+    ("persona", "voice_id", "custom_persona", "expected_tone", "expected_voice"),
+    [
+        # 아빠 + Austin 음성(기본 음성) → 경상도
+        ("dad", None, None, "gyeongsang", AUSTIN_ID),
+        # 아빠 + 사용자가 등록한 복제 음성(티켓 voice_id가 기본 음성보다 우선) → 표준어
+        ("dad", CLONE_ID, None, "standard", CLONE_ID),
+        # 아빠 + 커스텀 페르소나 → 기존 규칙 그대로(표준어, 경상도 적용 안 함)
+        ("dad", None, CustomPersona(name="아빠", relation_label="아빠"), "standard", AUSTIN_ID),
+        # 엄마는 경상도 대상이 아니다
+        ("mom", None, None, "standard", "MomVoiceId"),
+    ],
+)
+def test_dad_tone_follows_the_voice_actually_in_use(
+    persona: Any,
+    voice_id: str | None,
+    custom_persona: CustomPersona | None,
+    expected_tone: str,
+    expected_voice: str,
+) -> None:
+    call, _ = make_persona_call(
+        persona=persona,
+        voice_id=voice_id,
+        persona_voices={"dad": AUSTIN_ID, "mom": "MomVoiceId"},
+        custom_persona=custom_persona,
+    )
+    assert call._dad_tone == expected_tone
+    assert call.voice_id == expected_voice
+
+
+def test_voice_fallback_switches_dad_tone_to_standard_and_keeps_call_alive() -> None:
+    """기본 음성(Austin)이 VOICE_NOT_FOUND면 대체 음성으로 한 번 더 시도해 통화가 끊기지
+    않고, 그 뒤부터는 말투도 표준어로 돌아간다."""
+    call, spoken = make_persona_call(
+        persona="dad",
+        persona_voices={"dad": AUSTIN_ID},
+        persona_voice_fallbacks={"dad": FALLBACK_ID},
+        fail_voice_ids=frozenset({AUSTIN_ID}),
+    )
+    tone_before: str = call._dad_tone
+    assert tone_before == "gyeongsang"
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("여보세요. 어, 뭐 하노?")]
+
+    pcm = asyncio.run(run())
+    assert pcm == [b"\x00\x00"]
+    assert spoken == [("여보세요. 어, 뭐 하노?", FALLBACK_ID)]
+    assert call.voice_id == FALLBACK_ID
+    tone_after: str = call._dad_tone
+    assert tone_after == "standard"
+
+
+def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
+    """복제 음색처럼 대체가 없는 경우에는 VOICE_NOT_FOUND가 그대로 올라간다."""
+    call, _ = make_persona_call(
+        persona="dad", voice_id=CLONE_ID, fail_voice_ids=frozenset({CLONE_ID})
+    )
+
+    async def run() -> None:
+        async for _ in call._speak_safely("안녕"):
+            pass
+
+    with pytest.raises(ProblemError) as exc_info:
+        asyncio.run(run())
+    assert exc_info.value.code == "VOICE_NOT_FOUND"
+
+
+def test_gyeongsang_fixed_and_first_lines_pass_answer_guard() -> None:
+    """사투리 어미('-노'·'-나')와 말버릇이 사칭·금지어 정규식을 오탐하지 않는지 확인한다."""
+    texts = [
+        *service.DAD_GYEONGSANG_FIXED.values(),
+        *(line for lines in service._FIRST_LINE_DAD_GYEONGSANG.values() for line in lines),
+    ]
+    for text in texts:
+        assert not blocked(text, language="ko"), text
+
+
+def test_gyeongsang_rule_example_lines_pass_answer_guard() -> None:
+    """프롬프트 안 예시 대사도 실제로 모델이 그대로 말할 수 있으니 같이 확인한다."""
+    examples = [
+        line.split("/ 너: ", 1)[1]
+        for line in service.DAD_GYEONGSANG_RULE.splitlines()
+        if "/ 너: " in line
+    ]
+    assert examples  # 예시가 비어 있으면 아래 검사가 통째로 비어 통과한 것으로 착각할 수 있다
+    for text in examples:
+        assert not blocked(text, language="ko"), text
+
+
+def test_turn_keeps_scope_and_call_rules_under_gyeongsang_tone() -> None:
+    """아빠 음성이 Austin이어서 경상도 말투 규칙을 쓸 때도 통화 전용 규칙과 대답 범위 규칙은
+    그대로 들어간다(둘은 말투 분기 밖에서 항상 붙는다)."""
+    captured: dict[str, str] = {}
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        captured["system"] = system
+        yield "맞나. 고생했다."
+
+    async def speak(
+        text: str, voice_id: str | None, language: Language, voice_settings: Any = None
+    ) -> AsyncIterator[bytes]:
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+        persona_voices={"dad": AUSTIN_ID},
+    )
+    ctx = CallContext(style="gentle")
+    ticket = CallTicket(
+        sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
+    )
+    call = Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60)
+    assert call._dad_tone == "gyeongsang"
+    asyncio.run(call._turn("뭐 하노", 0.0))
+    system = captured["system"]
+    assert service.DAD_GYEONGSANG_RULE in system
+    assert service.PERSONA_RULE["ko"]["dad"] not in system  # 표준 말투 규칙은 같이 쓰지 않는다
+    assert service.CALL_RULE in system
+    assert service.CALL_SCOPE_RULE in system

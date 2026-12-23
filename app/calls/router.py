@@ -1,5 +1,5 @@
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Annotated
 
 import httpx
@@ -26,8 +26,17 @@ _used = ticket.UsedTickets()
 _CALL_MAX_TOKENS = 300
 
 # service.CACHEABLE_FIXED_TEXTS(고정 문장)의 합성 결과. 프로세스가 떠 있는 동안 유지하고
-# 앱이 재시작되면 비운다. 키가 고정 집합 안에서만 생기므로 끝없이 늘어나지 않는다
-_voice_cache: dict[tuple[str, str | None, Language], bytes] = {}
+# 앱이 재시작되면 비운다. 키가 고정 집합 안에서만 생기므로 끝없이 늘어나지 않는다.
+# 음성 ID와 voice_settings가 다르면 다른 키라 예전 목소리가 섞이지 않는다
+_VoiceCacheKey = tuple[str, str | None, Language, tuple[tuple[str, float], ...] | None]
+_voice_cache: dict[_VoiceCacheKey, bytes] = {}
+
+
+def _cache_key(
+    text: str, voice_id: str | None, language: Language, voice_settings: Mapping[str, float] | None
+) -> _VoiceCacheKey:
+    settings_key = tuple(sorted(voice_settings.items())) if voice_settings else None
+    return (text, voice_id, language, settings_key)
 
 
 async def _speak_with_cache(
@@ -36,20 +45,23 @@ async def _speak_with_cache(
     text: str,
     voice_id: str | None,
     language: Language,
+    voice_settings: Mapping[str, float] | None,
 ) -> AsyncIterator[bytes]:
     """고정 문장(CACHEABLE_FIXED_TEXTS)이면 처음 한 번만 합성하고 다음부터는 캐싱된 오디오를
     그대로 낸다. 그 밖의 텍스트(LLM 답변·인사말 등)는 캐싱하지 않고 바로 합성한다.
     """
     if text not in service.CACHEABLE_FIXED_TEXTS:
-        async for pcm in voice.stream_speech(http, settings, text, voice_id, language):
+        async for pcm in voice.stream_speech(
+            http, settings, text, voice_id, language, voice_settings
+        ):
             yield pcm
         return
-    key = (text, voice_id, language)
+    key = _cache_key(text, voice_id, language, voice_settings)
     if (cached := _voice_cache.get(key)) is not None:
         yield cached
         return
     chunks = []
-    async for pcm in voice.stream_speech(http, settings, text, voice_id, language):
+    async for pcm in voice.stream_speech(http, settings, text, voice_id, language, voice_settings):
         chunks.append(pcm)
         yield pcm
     _voice_cache[key] = b"".join(chunks)
@@ -66,8 +78,13 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
 
     async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
 
-        def speak(text: str, voice_id: str | None, language: Language) -> AsyncIterator[bytes]:
-            return _speak_with_cache(http, settings, text, voice_id, language)
+        def speak(
+            text: str,
+            voice_id: str | None,
+            language: Language,
+            voice_settings: Mapping[str, float] | None,
+        ) -> AsyncIterator[bytes]:
+            return _speak_with_cache(http, settings, text, voice_id, language, voice_settings)
 
         def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             return llm.astream(
@@ -96,6 +113,10 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             persona_voices={
                 "mom": settings.call_mom_voice_id,
                 "dad": settings.call_dad_voice_id,
+            },
+            persona_voice_fallbacks={
+                "mom": settings.call_mom_voice_id_fallback,
+                "dad": settings.call_dad_voice_id_fallback,
             },
             knowledge_min_score=settings.knowledge_min_score,
         )
