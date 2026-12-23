@@ -29,6 +29,15 @@ class CallMemo(CamelModel):
         exclude_if=lambda v: not v,
         description="티켓 remember가 true이고 남길 사실이 있을 때만 있다",
     )
+    family_item_ids: list[str] | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "이 통화의 답변 프롬프트에 넣은 가족 팁·레시피의 itemId. 실제로 말했는지는 가리지 "
+            "않는다. 없으면 빈 목록이고, 남길 요약이 없으면 필드가 없다. server가 통화를 시작할 때 "
+            "넘긴 이력과 생활 정보의 근거는 들어 있지 않다"
+        ),
+    )
 
 
 # ponytail: 프로세스 메모리라 AI 서비스가 재시작하면 아직 가져가지 않은 요약은 사라진다. 인스턴스를

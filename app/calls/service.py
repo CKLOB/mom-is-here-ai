@@ -1080,6 +1080,8 @@ class Call:
         self.deps = deps
         # 이번 통화의 기록만 담는다. 지난 채팅(ctx.history)은 시스템 프롬프트의 참고 블록으로만 쓴다
         self.history: list[ChatTurn] = []
+        # 답변 프롬프트에 넣은 가족 지식의 itemId. 요약의 근거로 남긴다
+        self._family_ids = set[str]()
         self.past_chat = _past_chat(ctx.history)
         # 제목에 든 영어(PT, KTX)를 섞인 말로 보고 안부를 다시 만들지 않게 한다
         life = ctx.life_context
@@ -1280,7 +1282,12 @@ class Call:
         decisions: Sequence[str] = (),
         remembered: Sequence[MemoryFact] = (),
     ) -> None:
-        memo = CallMemo(summary=summary, decisions=list(decisions), memories=list(remembered))
+        memo = CallMemo(
+            summary=summary,
+            decisions=list(decisions),
+            memories=list(remembered),
+            family_item_ids=sorted(self._family_ids) if summary else None,
+        )
         keep(self.ticket.sid, self.ticket.sub, memo)
 
     async def keep_memo(self) -> None:
@@ -1874,6 +1881,7 @@ class Call:
                 knowledge_min_score=self.deps.knowledge_min_score,
                 family_min_score=self.deps.family_min_score,
             )
+            self._family_ids.update(f.id for f in family)
             mark("검색")
             if self.ticket.persona and not self._own_speech:
                 persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"

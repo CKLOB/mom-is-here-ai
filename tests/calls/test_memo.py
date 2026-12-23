@@ -15,6 +15,7 @@ from app.calls.service import CallMemoDraft, CallMemoFoodDraft
 from app.chat.schemas import TaskCandidate
 from app.config import Settings
 from app.errors import ProblemError
+from app.knowledge.schemas import FamilyKnowledgeHit
 from app.life import MemoryFact
 from app.main import app
 from tests.calls.test_router import CTX, Fakes, client, connect, end, settings, start, ticket, use
@@ -66,6 +67,22 @@ def fetch(client: TestClient, sid: str = "call-7", user: str = "1", token: str =
     return client.get(f"/v1/call-summaries/{sid}", headers=headers)
 
 
+def family_hit(item_id: str, score: float = 0.9) -> FamilyKnowledgeHit:
+    return FamilyKnowledgeHit(
+        id=item_id, kind="tip", title="팁", content="방법", ingredients=[], steps=[], score=score
+    )
+
+
+def use_family(fakes: MemoFakes, found: dict[str, list[FamilyKnowledgeHit]]) -> MemoFakes:
+    """말마다 정해 둔 가족 지식을 찾는다."""
+    app.dependency_overrides[get_call_deps] = lambda: replace(
+        fakes.deps(),
+        summarize_memo=fakes.summarize_memo,
+        retrieve=lambda query, family_id: found[query],
+    )
+    return fakes
+
+
 def talk(client: TestClient, said: str, *, hang_up: bool, ctx: str = CTX, **claims: Any) -> Any:
     """한마디 하고 끝낸다. hang_up이면 end 없이 끊는다."""
     claims = {"sid": "call-7", "sub": "1", "keepMemo": True} | claims
@@ -97,8 +114,43 @@ def test_keeps_summary_and_decisions_when_call_ends_or_drops(
     assert fetch(client).json() == {
         "summary": DRAFT.summary,
         "decisions": ["내일 김치찌개 끓이기"],
+        "familyItemIds": [],
     }
     assert len(fakes.memo_calls) == 1 and fakes.summary_prompts == []
+
+
+@pytest.mark.parametrize("hang_up", [False, True], ids=["end", "disconnect"])
+def test_keeps_ids_of_family_items_given_to_any_answer(client: TestClient, hang_up: bool) -> None:
+    """프롬프트에 넣은 가족 글은 답이 말했는지와 상관없이 근거로 남긴다. 점수가 낮아 넣지 않은 글은
+    남기지 않는다."""
+    found = {
+        "저녁 뭐 먹지": [family_hit("12"), family_hit("13", score=0.1)],
+        "그다음엔": [family_hit("9"), family_hit("12")],
+    }
+    use_family(MemoFakes(["글쎄."], ["그러게."]), found)
+
+    with connect(client, ticket(CTX, sid="call-7", sub="1", keepMemo=True)) as ws:
+        start(ws)
+        for said in found:
+            ws.send_bytes(f"final:{said}".encode())
+            while "bytes" not in ws.receive():
+                pass  # 앞 답의 지연 메시지
+            time.sleep(0.05)
+        if hang_up:
+            ws.close()
+            time.sleep(0.1)
+        else:
+            assert "familyItemIds" not in end(ws)  # 앱에는 주지 않는다
+
+    assert fetch(client).json()["familyItemIds"] == ["12", "9"]
+
+
+def test_dangerous_call_does_not_keep_family_items(client: TestClient) -> None:
+    use_family(MemoFakes(["지금 안전해?"]), {"가스 냄새가 나": [family_hit("12")]})
+
+    talk(client, "가스 냄새가 나", hang_up=True)
+
+    assert fetch(client).json() == {"summary": "", "decisions": []}
 
 
 @pytest.mark.parametrize("hang_up", [False, True], ids=["end", "disconnect"])
@@ -230,7 +282,11 @@ def test_call_summary_is_unchanged_when_nothing_to_remember(
 
     talk(client, said, hang_up=True, **claims)
 
-    assert fetch(client).json() == {"summary": FOOD.summary, "decisions": []}
+    assert fetch(client).json() == {
+        "summary": FOOD.summary,
+        "decisions": [],
+        "familyItemIds": [],
+    }
     assert fakes.memo_outputs == [CallMemoDraft] and "FOOD_AVOID" not in fakes.memo_calls[0][0]
 
 
