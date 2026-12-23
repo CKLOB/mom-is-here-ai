@@ -1,0 +1,590 @@
+"""말 끝 판단 (#129). 시각은 가짜 이벤트 루프 시계로 재고 외부 API는 부르지 않는다."""
+
+import asyncio
+import json
+import logging
+import selectors
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, cast
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from anthropic.types import MessageParam
+from pydantic import SecretStr, ValidationError
+
+from app.calls import service, turn_end
+from app.calls.router import get_call_deps
+from app.calls.schemas import CallContext
+from app.calls.service import Call, CallDeps, CallSummary
+from app.calls.ticket import CallTicket
+from app.config import Settings
+from app.errors import ProblemError
+from app.language import Language
+from app.voice.service import Heard
+
+
+class _Selector(selectors.SelectSelector):
+    """기다리는 대신 시계를 앞으로 돌린다."""
+
+    now = 1000.0
+
+    def select(self, timeout: float | None = None) -> Any:
+        assert timeout is not None, "아무 타이머도 없이 멈췄다"
+        self.now += max(0.0, timeout)
+        return super().select(0)
+
+
+class FakeTimeLoop(asyncio.SelectorEventLoop):
+    def __init__(self) -> None:
+        self.fake = _Selector()
+        super().__init__(self.fake)
+
+    def time(self) -> float:
+        return self.fake.now
+
+
+@dataclass
+class Talk:
+    """통화 하나의 결과. 시각은 듣기 시작부터 잰 초다."""
+
+    answered: list[tuple[float, str]] = field(default_factory=list)
+    judged: list[str] = field(default_factory=list)
+    spoken: list[str] = field(default_factory=list)
+    sent: list[dict[str, Any]] = field(default_factory=list)
+    summarized: list[str] = field(default_factory=list)
+    leftover_tasks: int = 0
+    crisis: bool = False
+
+    @property
+    def latencies(self) -> list[int]:
+        return [m["sttFinalToFirstAudioMs"] for m in self.sent if m["type"] == "latency"]
+
+
+# (판단에 걸리는 초, 끝났는지)
+Verdict = tuple[float, bool]
+
+
+def talk(
+    monkeypatch: pytest.MonkeyPatch,
+    script: list[tuple[float, str]],
+    verdicts: list[Verdict] | None,
+    *,
+    end: float = 7.0,
+    language: Language = "ko",
+    controls: list[tuple[float, str]] | None = None,
+    max_seconds: float = 600,
+    check_in: bool = False,
+    reply_seconds: float = 0.0,
+    judge: httpx.AsyncBaseTransport | None = None,
+) -> Talk:
+    """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
+    judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다."""
+    result = Talk()
+
+    async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(service, "time", SimpleNamespace(perf_counter=loop.time))
+        monkeypatch.setattr(asyncio, "to_thread", inline)
+        began = loop.time()
+        left = iter(verdicts or [])
+
+        async def until(at: float) -> None:
+            await asyncio.sleep(began + at - loop.time())
+
+        async def transcribe(audio: AsyncIterator[bytes], _: Language) -> AsyncIterator[Heard]:
+            for at, text in script:
+                await until(at)
+                yield Heard(final=not text.startswith("…"), text=text.removeprefix("…"))
+            await until(10_000)
+
+        async def speak(text: str, *_: Any) -> AsyncIterator[bytes]:
+            result.spoken.append(text)
+            yield b"\x00\x00"
+
+        async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+            result.answered.append((round(loop.time() - began, 2), str(messages[-1]["content"])))
+            await asyncio.sleep(reply_seconds)
+            yield "그래."
+
+        async def finished(text: str) -> bool:
+            result.judged.append(text)
+            seconds, verdict = next(left)
+            await asyncio.sleep(seconds)
+            return verdict
+
+        def summarize(system: str, prompt: str) -> CallSummary:
+            result.summarized.append(prompt)
+            return CallSummary(summary="요약", tasks=[])
+
+        steps = iter([*(controls or []), (end, "end")])
+
+        class Socket:
+            async def send_bytes(self, data: bytes) -> None: ...
+
+            async def send_text(self, data: str) -> None:
+                result.sent.append(json.loads(data))
+
+            async def close(self) -> None: ...
+
+            async def receive(self) -> dict[str, Any]:
+                at, kind = next(steps)
+                await until(at)
+                return {"type": "websocket.receive", "text": json.dumps({"type": kind})}
+
+        call = Call(
+            cast(Any, Socket()),
+            CallContext(style="gentle"),
+            CallTicket(
+                sub="u",
+                sid="s",
+                ctx_hash="0" * 64,
+                exp=0,
+                jti="j",
+                language=language,
+                check_in=check_in,
+            ),
+            CallDeps(
+                transcribe=transcribe,
+                speak=speak,
+                reply=reply,
+                retrieve=lambda query, family_id: [],
+                summarize=summarize,
+                finished=None if verdicts is None else finished,
+            ),
+            max_seconds,
+        )
+        if judge:
+            async with turn_end.open_judge(SETTINGS, judge) as real:
+                object.__setattr__(call.deps, "finished", real)
+                await call.run()
+        else:
+            await call.run()
+        result.crisis = call._crisis
+        result.leftover_tasks = len(asyncio.all_tasks()) - 1
+
+    with asyncio.Runner(loop_factory=FakeTimeLoop) as runner:
+        runner.run(main())
+    assert result.leftover_tasks == 0
+    return result
+
+
+SPLIT: dict[Language, tuple[str, str, str]] = {
+    "ko": ("우유랑", "계란은 어디 둬?", "우유랑 계란은 어디 둬?"),
+    "en": ("Where do I put", "the eggs?", "Where do I put the eggs?"),
+    "ja": ("卵は", "どこに置くの？", "卵はどこに置くの？"),
+}
+LANGUAGES: list[Language] = ["ko", "en", "ja"]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_finished_speech_is_answered_right_after_verdict(
+    monkeypatch: pytest.MonkeyPatch, language: Language
+) -> None:
+    text = SPLIT[language][2]
+    r = talk(monkeypatch, [(1, text)], [(0.1, True)], language=language)
+    assert (r.judged, r.answered) == ([text], [(1.1, text)])
+    # 판단을 기다린 시간도 지연에 들어간다
+    assert r.latencies == [100]
+
+
+def test_unfinished_speech_is_answered_after_silence_of_1500ms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """확정 전사가 올 때 침묵이 이미 0.4초 지났으므로 1.1초 뒤에 답한다."""
+    r = talk(monkeypatch, [(1, "우유랑")], [(0.3, False)])
+    assert r.answered == [(2.1, "우유랑")]
+    assert r.latencies == [1100]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_resumed_speech_is_joined_and_judged_again(
+    monkeypatch: pytest.MonkeyPatch, language: Language
+) -> None:
+    first, second, joined = SPLIT[language]
+    # 부분 전사가 멈춘 뒤 확정이 원래 기한(2.1초)보다 늦게 온다
+    script = [(1.0, first), (1.5, f"…{second[:2]}"), (3.0, second)]
+    r = talk(monkeypatch, script, [(0.1, False), (0.1, True)], language=language)
+    assert r.judged == [first, joined]
+    assert r.answered == [(3.1, joined)]
+    assert r.latencies == [100]
+
+
+def test_late_verdict_does_not_apply_to_new_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """앞말의 '끝남'이 돌아오기 전에 부분 전사나 확정 전사가 오면 그 판단은 버린다."""
+    script = [(1.0, "우유랑"), (1.1, "…계"), (2.0, "계란은"), (2.2, "어디 둬?")]
+    r = talk(monkeypatch, script, [(0.3, True), (0.3, True), (0.1, True)])
+    assert r.judged == ["우유랑", "우유랑 계란은", "우유랑 계란은 어디 둬?"]
+    assert r.answered == [(2.3, "우유랑 계란은 어디 둬?")]
+
+
+def test_held_speech_is_answered_when_no_final_follows_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = talk(monkeypatch, [(1.0, "우유랑"), (1.5, "…계"), (2.0, "…계란")], [(0.1, False)])
+    assert r.answered == [(5.0, "우유랑")]
+
+
+@pytest.mark.parametrize("dropped", ["", "AI 통화라는 것만 짧게 알려줄게."], ids=["empty", "echo"])
+def test_dropped_final_after_partial_returns_to_original_deadline(
+    monkeypatch: pytest.MonkeyPatch, dropped: str
+) -> None:
+    r = talk(monkeypatch, [(1.0, "우유랑"), (1.3, "…음"), (1.8, dropped)], [(0.1, False)])
+    assert r.answered == [(2.1, "우유랑")]
+
+
+def test_empty_partial_does_not_stop_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(monkeypatch, [(1.0, "우유랑"), (1.5, "… ")], [(0.1, False)])
+    assert r.answered == [(2.1, "우유랑")]
+
+
+def test_silence_is_not_prompted_while_holding(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = [(1.0, "음"), *((1.0 + i, f"…말{i}") for i in range(1, 15)), (16.0, "끝")]
+    r = talk(monkeypatch, script, [(0.1, False), (0.1, True)], end=17)
+    assert r.answered == [(16.1, "음 끝")]
+    assert service.SILENCE_PROMPT["ko"] not in r.spoken
+
+
+@pytest.mark.parametrize(
+    ("end", "max_seconds"), [(1.05, 600), (1.5, 600), (60, 1.5)], ids=["judging", "holding", "time"]
+)
+def test_held_speech_is_summarized_when_call_ends(
+    monkeypatch: pytest.MonkeyPatch, end: float, max_seconds: float
+) -> None:
+    r = talk(monkeypatch, [(1.0, "우유랑")], [(0.1, False)], end=end, max_seconds=max_seconds)
+    assert r.answered == []
+    assert "사용자: 우유랑" in r.summarized[0]
+
+
+def test_answered_speech_is_summarized_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(monkeypatch, [(1.0, "우유 어디 둬?")], [(0.1, True)])
+    assert r.summarized[0].count("우유 어디 둬?") == 1
+
+
+@pytest.mark.parametrize(
+    ("language", "first", "second"),
+    [
+        ("ko", "나 정말 죽고...", "싶어."),
+        ("en", "i want...", "to die."),
+        ("ja", "もう死に。", "たい"),
+    ],
+)
+def test_crisis_split_by_short_pause_is_noticed(
+    monkeypatch: pytest.MonkeyPatch, language: Language, first: str, second: str
+) -> None:
+    script = [(1.0, first), (1.5, second)]
+    assert talk(monkeypatch, script, [(0.1, False), (0.1, True)], language=language).crisis
+
+
+def test_speech_while_ai_speaks_is_not_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI가 말하는 중의 처리는 그대로다: 맞장구는 버리고 질문은 모아 뒀다가 이어서 답한다."""
+    script = [(1.0, "첫 질문이야"), (1.5, "응"), (1.6, "두 번째 질문이야")]
+    r = talk(monkeypatch, script, [(0.1, True)], reply_seconds=1.0)
+    assert r.judged == ["첫 질문이야"]
+    assert r.answered == [(1.1, "첫 질문이야"), (2.1, "두 번째 질문이야")]
+
+
+def test_stop_word_and_app_interrupt_still_stop_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = [(1.0, "첫 질문이야"), (1.5, "잠깐만"), (3.0, "다음 질문이야")]
+    r = talk(
+        monkeypatch,
+        script,
+        [(0.1, True), (0.1, True)],
+        reply_seconds=1.0,
+        controls=[(3.5, "interrupt")],
+    )
+    assert [m["type"] for m in r.sent].count("interrupt") == 2
+    assert [text for _, text in r.answered] == ["첫 질문이야", "다음 질문이야"]
+
+
+def test_app_interrupt_and_mute_do_not_drop_held_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    controls = [(1.2, "interrupt"), (1.3, "mute")]
+    r = talk(monkeypatch, [(1.0, "우유랑")], [(0.1, False)], controls=controls)
+    assert r.answered == [(2.1, "우유랑")]
+
+
+def test_check_in_speaks_first_and_next_speech_is_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(monkeypatch, [(1.0, "잘 지내")], [(0.1, True)], check_in=True)
+    assert r.answered == [(0.0, service.CHECK_IN_CUE), (1.1, "잘 지내")]
+
+
+def test_turned_off_answers_every_final_immediately(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = [(1.0, "우유랑"), (2.0, "…계"), (2.5, "계란은"), (3.0, "")]
+    r = talk(monkeypatch, script, None)
+    assert r.answered == [(1.0, "우유랑"), (2.5, "계란은")]
+    assert r.latencies == [0, 0]
+
+
+# --- 위급한 말 (#131과 함께) ---
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("살려줘", "ko"),
+        ("불났어", "ko"),
+        ("가스 냄새가 나는데", "ko"),
+        ("남자친구가 자꾸 때려서", "ko"),
+        ("그냥 사라지고 싶고", "ko"),
+        ("Help me!", "en"),
+        ("There's a fire and", "en"),
+        ("Someone is following me and", "en"),
+        ("助けて", "ja"),
+        ("火事で", "ja"),
+        ("もう消えたいし", "ja"),
+    ],
+)
+def test_urgent_speech_never_waits_and_says_the_same_as_when_off(
+    monkeypatch: pytest.MonkeyPatch, text: str, language: Language
+) -> None:
+    # 바로 뒤에 부분 전사가 와도 답을 미루지 않는다
+    script = [(1.0, text), (1.0, "…음")]
+    on = talk(monkeypatch, script, [(0.4, False)], language=language)
+    off = talk(monkeypatch, script, None, language=language)
+    assert on.answered == off.answered == [(1.0, text)]
+    assert on.spoken[1:] == off.spoken[1:]
+    assert on.judged == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "joined", "number"),
+    [
+        # 사이에 찍힌 문장부호가 위험 낱말을 가리면 빼고 넘긴다
+        ("부엌에 가스...", "냄새가 나.", "부엌에 가스 냄새가 나", "119"),
+        ("남편한테 자꾸", "맞아.", "남편한테 자꾸 맞아.", "112"),
+    ],
+)
+def test_danger_split_by_short_pause_gets_emergency_number(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str, joined: str, number: str
+) -> None:
+    r = talk(monkeypatch, [(1.0, first), (1.6, second)], [(0.1, False)])
+    assert r.answered == [(1.6, joined)]
+    assert r.spoken[-1] == service.EMERGENCY_LINE[number]["ko"]
+
+
+def test_ordinary_help_request_is_still_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(monkeypatch, [(1.0, "Can you help me")], [(0.1, False)], language="en")
+    assert r.judged == ["Can you help me"] and r.answered == [(2.1, "Can you help me")]
+
+
+@pytest.mark.parametrize("failure", ["status", "connect", "slow"])
+def test_failed_judge_falls_back_to_1500ms_silence(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if failure == "status":
+            return httpx.Response(500)
+        if failure == "connect":
+            raise httpx.ConnectError("down", request=request)
+        await asyncio.sleep(1.0)
+        return _probability(1.0)
+
+    script = [(1.0, "우유 어디 둬?"), (4.0, "불났어")]
+    r = talk(monkeypatch, script, [], judge=httpx.MockTransport(respond))
+    assert r.answered == [(2.1, "우유 어디 둬?"), (4.0, "불났어")]
+    assert r.latencies == [1100, 0]
+    assert r.spoken[-1] == service.EMERGENCY_LINE["119"]["ko"]
+
+
+# --- 판단 요청 ---
+
+KEY = "og-secret-key"
+SETTINGS = Settings(
+    _env_file=None,
+    service_token=SecretStr("t"),
+    call_turn_end=True,
+    opengateway_api_key=SecretStr(KEY),
+)
+
+
+def _probability(value: Any) -> httpx.Response:
+    return httpx.Response(200, json={"answers": {"finished": {"noul": value}}})
+
+
+def ask(
+    respond: Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]],
+    *texts: str,
+    settings: Settings = SETTINGS,
+) -> list[bool]:
+    async def run() -> list[bool]:
+        transport = httpx.MockTransport(cast(Any, respond))
+        async with turn_end.open_judge(settings, transport) as finished:
+            assert finished is not None
+            verdicts = [await finished(text) for text in texts]
+        assert len(asyncio.all_tasks()) == 1
+        return verdicts
+
+    with asyncio.Runner(loop_factory=FakeTimeLoop) as runner:
+        return runner.run(run())
+
+
+def test_judge_sends_only_what_was_just_said() -> None:
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _probability(0.95)
+
+    assert ask(respond, "우유 어디 둬?") == [True]
+    body = json.loads(seen[0].content)
+    assert str(seen[0].url) == "https://apis.opengateway.ai/v1/decisions"
+    assert seen[0].headers["authorization"] == f"Bearer {KEY}"
+    assert body["model"] == "sionic-ai/jev-omni"
+    assert body["state"] == {"user_so_far": "우유 어디 둬?"}
+    assert set(body) == {"model", "state", "questions"}
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0.9, True), (0.89, False), (1, True), (0, False)])
+def test_judge_threshold(value: float, expected: bool) -> None:
+    assert ask(lambda _: _probability(value), "응") == [expected]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(500, text="secret words"),
+        httpx.Response(401),
+        httpx.Response(200, text="secret words"),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json={"answers": {}}),
+        _probability(None),
+        _probability(True),
+        _probability("0.99"),
+        _probability(1.5),
+    ],
+)
+def test_bad_response_means_unfinished_without_retry(
+    response: httpx.Response, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = 0
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return response
+
+    caplog.set_level(logging.DEBUG)
+    assert ask(respond, "secret words") == [False]
+    assert calls == 1
+    assert "secret words" not in caplog.text and KEY not in caplog.text
+
+
+def test_connection_failure_means_unfinished() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    assert ask(respond, "응") == [False]
+
+
+def test_slow_judge_gives_up_in_400ms_but_lets_request_finish() -> None:
+    """늦은 요청을 끊으면 연결도 닫혀 다음 판단까지 늦어진다. 결과만 버리고 요청은 둔다."""
+    done: list[float] = []
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+
+        async def respond(_: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.6)
+            done.append(loop.time())
+            return _probability(1.0)
+
+        async with turn_end.open_judge(SETTINGS, httpx.MockTransport(respond)) as finished:
+            assert finished is not None
+            began = loop.time()
+            assert await finished("응") is False
+            assert loop.time() - began == pytest.approx(0.4, abs=0.01)
+            await asyncio.sleep(0.5)
+            assert len(done) == 1
+            # 통화가 끝날 때 남은 요청은 취소한다
+            assert await finished("응") is False
+        assert len(asyncio.all_tasks()) == 1
+
+    with asyncio.Runner(loop_factory=FakeTimeLoop) as runner:
+        runner.run(run())
+    assert len(done) == 1
+
+
+def test_log_has_only_time_probability_and_verdict(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    ask(lambda _: _probability(0.953), "secret words")
+    messages = [r.getMessage() for r in caplog.records if r.name == turn_end.__name__]
+    assert len(messages) == 1 and "0.953" in messages[0] and "ms" in messages[0]
+    assert "secret words" not in caplog.text and KEY not in caplog.text
+
+
+# --- 설정 ---
+
+
+def _stt_query(monkeypatch: pytest.MonkeyPatch, **update: Any) -> tuple[bool, dict[str, Any]]:
+    """이 설정의 통화가 판단을 쓰는지와 실시간 STT 요청 파라미터."""
+    queries: list[dict[str, Any]] = []
+
+    def connect(url: str, **_: Any) -> Any:
+        queries.append(parse_qs(urlsplit(url).query))
+        raise OSError("연결하지 않는다")
+
+    monkeypatch.setattr("app.voice.service.websockets.connect", connect)
+    monkeypatch.setattr("app.calls.router.get_embedder", lambda settings: None)
+
+    async def frames() -> AsyncIterator[bytes]:
+        yield b""
+
+    async def run() -> bool:
+        deps_iter = get_call_deps(SETTINGS.model_copy(update=update))
+        deps = await anext(deps_iter)
+        with pytest.raises(ProblemError):
+            async for _ in deps.transcribe(frames(), "ko"):
+                pass
+        with pytest.raises(StopAsyncIteration):
+            await anext(deps_iter)
+        return deps.finished is not None
+
+    return asyncio.run(run()), queries[0]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"call_turn_end": False},
+        {"opengateway_api_key": None},
+        {"opengateway_api_key": SecretStr("")},
+    ],
+    ids=["off", "no-key", "empty-key"],
+)
+@pytest.mark.parametrize("silence", [None, 0.8])
+def test_turned_off_keeps_stt_request_as_before(
+    monkeypatch: pytest.MonkeyPatch, update: dict[str, Any], silence: float | None
+) -> None:
+    on, query = _stt_query(monkeypatch, **update, call_stt_silence_secs=silence)
+    expected = {
+        "model_id": ["scribe_v2_realtime"],
+        "language_code": ["ko"],
+        "audio_format": ["pcm_16000"],
+        "commit_strategy": ["vad"],
+        "filter_background_audio": ["true"],
+    }
+    if silence is not None:
+        expected["vad_silence_threshold_secs"] = [str(silence)]
+    assert (on, query) == (False, expected)
+
+
+@pytest.mark.parametrize("silence", [None, 0.8])
+def test_turned_on_confirms_speech_after_400ms(
+    monkeypatch: pytest.MonkeyPatch, silence: float | None
+) -> None:
+    on, query = _stt_query(monkeypatch, call_stt_silence_secs=silence)
+    assert on and query["vad_silence_threshold_secs"] == ["0.4"]
+
+
+def test_turn_end_is_off_by_default_and_threshold_is_a_probability() -> None:
+    settings = Settings(_env_file=None, service_token=SecretStr("t"))
+    assert (settings.call_turn_end, settings.call_turn_end_threshold) == (False, 0.9)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, service_token=SecretStr("t"), call_turn_end_threshold=1.1)

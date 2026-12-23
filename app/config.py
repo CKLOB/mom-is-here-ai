@@ -49,6 +49,13 @@ class Settings(BaseSettings):
         Annotated[float, Field(ge=0.192, le=3.0)] | None,
         BeforeValidator(lambda value: None if value == "" else value),
     ] = None
+    # 말이 끝났는지 jev-omni로 판단해 끝났으면 침묵 1.5초를 기다리지 않고 답한다 (#129).
+    # 전사가 OpenGateway로 나가므로 개인정보 안내가 먼저다. 키가 없으면 꺼진 것과 같다.
+    # 켜면 call_stt_silence_secs 대신 0.4초를 쓴다. docs/bench/turn-end-detection.md
+    call_turn_end: bool = False
+    opengateway_api_key: SecretStr | None = None
+    # 끝났다고 볼 최소 확률. 올리면 말을 덜 끊고 더 기다린다 (#108)
+    call_turn_end_threshold: Annotated[float, Field(ge=0, le=1)] = 0.9
     # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
     # 없다(제공자 제약) - 쓰지 않으니 상관없다
     call_stt_filter_background_audio: bool = True
