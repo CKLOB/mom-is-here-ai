@@ -1629,62 +1629,32 @@ class Call:
             self._question, self._audible = "" if check_in else req.message, False
             was_cut, self._was_cut = self._was_cut, False
 
-            batch = ""
-
-            async def flush() -> None:
-                """배치된 문장을 묶어 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
-                스트림에서 한 번에 읽은 조각에 짧은 문장이 여럿 끝나 있으면 그만큼 묶이고, 더
-                읽을 조각을 기다려야 하면(네트워크 대기) 그 전에 반드시 불러 밀리지 않는다 -
-                그래야 생성이 중간에 멎어도(HANG) 이미 받은 문장은 그대로 들린다."""
-                nonlocal heard_at, batch
-                if not batch:
-                    return
-                sentence, batch = batch, ""
+            async def say(sentence: str) -> bool:
+                """마크다운과 영어·코드 조각 제거 뒤 가드를 거쳐 음성으로 보낸다. 걸리면 대체
+                문장을 읽는다."""
+                nonlocal heard_at
+                sentence = chat.strip_markdown(sentence).strip()
+                if self.language == "ko":
+                    sentence = remove_fragments(sentence, self._user_text())
+                if not sentence:
+                    return True
+                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
+                said = " ".join([*(t for t, _ in self.said), sentence])
+                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
+                    self.language
+                ].search(said)
+                if not ok:
+                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
+                    sentence = self._fixed(FALLBACK, "fallback")
                 async for _ in self._utter(sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
                         logger.info("통화 턴 지연 sid=%s %dms", self.ticket.sid, ms)
                         await _send(self.ws, Latency(stt_final_to_first_audio_ms=ms))
-
-            async def say(sentence: str) -> bool:
-                """마크다운과 영어·코드 조각 제거 뒤 가드를 거친다. 통과하면 스트림에서 한 번에
-                읽은 조각 안의 다음 문장과 묶일 수 있게 배치에 더한다 - 호출한 쪽이 조각 처리가
-                끝날 때마다 flush()를 불러 합성한다. 걸리면 쌓여 있던 배치는 그대로 보내고,
-                대체 문장을 뒷 문장과 묶이지 않게 따로 바로 합성한다. 고정 안전 문장
-                (SAFETY_LINES)도 끼어들기 가드가 정확한 문장으로만 맞춰보게 묶지 않고 따로
-                바로 합성한다."""
-                nonlocal batch
-                sentence = chat.strip_markdown(sentence).strip()
-                if self.language == "ko":
-                    sentence = remove_fragments(sentence, self._user_text())
-                if not sentence:
-                    return True
-                # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장·아직 안 보낸
-                # 배치와 이어서 검사한다
-                parts = [t for t, _ in self.said]
-                if batch:
-                    parts.append(batch)
-                parts.append(sentence)
-                said = " ".join(parts)
-                ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
-                    self.language
-                ].search(said)
-                if not ok:
-                    logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
-                    await flush()
-                    batch = self._fixed(FALLBACK, "fallback")
-                    await flush()
-                    return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
                     self._silence_grace = True
-                if sentence in SAFETY_LINES:
-                    await flush()
-                    batch = sentence
-                    await flush()
-                else:
-                    batch = f"{batch} {sentence}" if batch else sentence
-                return True
+                return ok
 
             system, messages, hits, family, _ = await asyncio.to_thread(
                 chat.prompt,
@@ -1823,9 +1793,6 @@ class Call:
                             guard_blocked = True
                             stop = True
                             break
-                    # 이번에 읽은 조각에서 끝난 문장은 다 묶었다. 다음 조각을 더 기다려야(네트워크
-                    # 대기) 하니 그 전에 반드시 들려준다
-                    await flush()
                     if stop:
                         break
                 had_failure = self.reply_failures > failures_before
@@ -1876,7 +1843,6 @@ class Call:
                 self.reply_failures = 0
             else:
                 self.reply_failures = 0
-            await flush()
 
             # 위험한 말에 필요한 긴급 번호를 이번 답과 최근 답에서 말하지 않았으면 고정 문장으로
             # 채운다. 틀린 번호를 뺀 답도 그렇다. 뺀 109 안내는 최근에 말했어도 채운다
