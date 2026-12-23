@@ -141,6 +141,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 "dad": settings.call_dad_voice_id_fallback,
             },
             knowledge_min_score=settings.knowledge_min_score,
+            family_min_score=settings.family_min_score,
             finished=finished,
             barge_in=settings.call_barge_in,
         )

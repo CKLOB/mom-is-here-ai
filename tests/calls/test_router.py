@@ -1606,3 +1606,14 @@ def test_speak_with_cache_does_not_cache_llm_generated_text(
     asyncio.run(run())
     assert calls == 2
     assert ("수건은 삶아요.", None, "ko", None) not in calls_router._voice_cache
+
+
+def test_family_min_score_setting_reaches_calls() -> None:
+    settings = Settings(service_token=SecretStr("t"), voyage_api_key=SecretStr("k"))
+
+    async def floor(value: float) -> float:
+        async for deps in get_call_deps(settings.model_copy(update={"family_min_score": value})):
+            return deps.family_min_score
+        raise AssertionError
+
+    assert asyncio.run(floor(0.7)) == 0.7

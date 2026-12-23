@@ -23,3 +23,40 @@ def test_call_stt_silence_accepts_provider_range(
 def test_call_stt_silence_rejects_out_of_range(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     with pytest.raises(ValidationError):
         _silence(monkeypatch, value)
+
+
+def test_blank_embedding_migration_settings_mean_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", "t")
+    for name in ("MODEL", "PROVIDER", "DIMENSIONS"):
+        monkeypatch.setenv(f"EMBEDDING_NEXT_{name}", "")
+    monkeypatch.setenv("FAMILY_MIN_SCORE", "")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_next_model == ""
+    assert settings.family_min_score == 0.5
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"EMBEDDING_PROVIDER": "opengateway"}, "OPENGATEWAY_API_KEY"),
+        ({"EMBEDDING_NEXT_MODEL": "x/new"}, "OPENGATEWAY_API_KEY"),
+        ({"EMBEDDING_NEXT_MODEL": "old", "EMBEDDING_NEXT_PROVIDER": "ai_hub"}, "AI_HUB_API_KEY"),
+        (
+            {"EMBEDDING_MODEL": "x", "EMBEDDING_NEXT_MODEL": "x", "OPENGATEWAY_API_KEY": "k"},
+            "EMBEDDING_NEXT_MODEL",
+        ),
+    ],
+)
+def test_incomplete_embedding_migration_settings_stop_startup(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], message: str
+) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", "t")
+    for name in ("OPENGATEWAY_API_KEY", "AI_HUB_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=message):
+        Settings(_env_file=None)
