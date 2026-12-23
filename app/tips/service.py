@@ -112,16 +112,6 @@ def generate[T](call: Callable[[], T | None], usable: Callable[[T], bool]) -> T 
     return None
 
 
-def safety_topics(text: str, *languages: Language) -> list[SafetyTopic]:
-    """한국어 목록에 languages의 목록을 더해 안전 관련 주제를 찾는다."""
-    extras = [_SAFETY_BY_LANGUAGE.get(language, {}) for language in languages]
-    return [
-        topic
-        for topic, pattern in _SAFETY.items()
-        if pattern.search(text) or any(topic in e and e[topic].search(text) for e in extras)
-    ]
-
-
 def _judge(prompt: str, llm: Llm, language: Language) -> TipJudgement:
     judgement = generate(
         lambda: llm(in_language(_TASK, language), prompt), lambda j: bool(j.reason.strip())
@@ -139,7 +129,13 @@ def review_tip(req: TipReviewRequest, llm: Llm) -> TipReviewResponse:
         for field, found in (("title", title_pii), ("body", body_pii))
         for p in found
     ]
-    topics = safety_topics(f"{req.title}\n{req.body}", req.language)
+    text = f"{req.title}\n{req.body}"
+    extra = _SAFETY_BY_LANGUAGE.get(req.language, {})
+    topics = [
+        topic
+        for topic, pattern in _SAFETY.items()
+        if pattern.search(text) or (topic in extra and extra[topic].search(text))
+    ]
 
     # LLM에는 가린 글만 보낸다
     body = untagged(f"제목: {masked_title}\n본문: {masked_body}")

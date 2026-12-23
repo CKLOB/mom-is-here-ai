@@ -1,0 +1,175 @@
+"""모델이 APPROVE해도 사람이 봐야 하는 위험한 조합과 행동 (#138).
+
+"세제"나 "플러그" 같은 낱말 하나로는 막지 않는다. 무엇을 섞거나 어떻게 하는지까지 함께 나올 때만
+잡는다. 하지 말라는 경고도 잡힐 수 있는데, 사람 검토로 갈 뿐이다.
+
+ponytail: ko·en·ja 정규식. 판정은 모델이 먼저 하고 이 규칙은 뒤를 받친다. 놓친 사례가 쌓이면 늘린다.
+"""
+
+import re
+from typing import Literal
+
+Hazard = Literal[
+    "chemical_mix", "electric_repair", "gas_repair", "unsafe_food", "medicine", "enclosed_fire"
+]
+
+
+def _any(*patterns: str) -> str:
+    return "(?:" + "|".join(patterns) + ")"
+
+
+def _compile(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _near(a: str, b: str, gap: str) -> re.Pattern[str]:
+    """a와 b가 순서와 상관없이 gap 안에 함께 나온다."""
+    return _compile(f"{a}{gap}{b}|{b}{gap}{a}")
+
+
+# 같은 문장 안
+_CLOSE = r"[^.!?。！？\n]{0,20}"
+_WIDE = r"[^.!?。！？\n]{0,40}"
+
+# 염소계와 산성·암모니아는 글 어디에든 함께 있으면 잡는다. 산소계 표백제는 염소계가 아니다
+_CHLORINE = _compile(
+    _any(
+        r"락스|염소계|차아염소산|(?<!산소계)(?<!산소계 )표백제|곰팡이\s?제거제",
+        r"(?<!oxygen )\bbleach|\bclorox|(?<!non-)\bchlorine(?!-free)"
+        r"|\bmou?ld remover|\bmildew remover",
+        r"塩素系|(?<!酸素系)漂白剤|ハイター|カビキラー|カビ取り剤",
+    )
+)
+_ACID = _compile(
+    _any(
+        r"식초|구연산|빙초산|염산|레몬\s?즙|(?<!생)산성|암모니아",
+        r"\bvinegar|\bacid(?:ic|s)?\b|\blemon juice|\bammonia",
+        r"酢|クエン酸|塩酸|レモン汁|酸性|アンモニア|サンポール",
+    )
+)
+
+# "콘센트를 뽑고 선풍기를 분해"처럼 전원을 끊는 말이 붙으면 고치는 대상이 아니다
+_NOT_CUT_OFF = r"(?![^.!?。！？\n]{0,10}(?:뽑|빼|뺀|내리|내려|끄|끈|抜|切っ|切り|落と))"
+_ELECTRIC = (
+    _any(
+        r"전선|배선|콘센트|차단기|두꺼비집|분전반|멀티탭",
+        r"電線|配線|コンセント|ブレーカー|分電盤|電源タップ|延長コード|電源コード",
+    )
+    + _NOT_CUT_OFF
+)
+_GAS = (
+    _any(
+        r"가스\s?(?:배관|관|밸브|호스|보일러)|보일러",
+        r"ガス\s?(?:管|配管|栓|ホース|給湯器)|ボイラー|給湯器",
+    )
+    + _NOT_CUT_OFF
+)
+_REPAIR = _any(
+    r"분해|뜯[어고는]|고치|고쳐|수리하|수리해|직접\s?수리|교체하|교체해|교체는|갈아\s?끼",
+    r"分解|修理し|修理す|自分で修理|直し|直す|直せ|交換し|交換す",
+)
+_WIRE = _any(r"전선|배선", r"電線|配線|電源コード") + _NOT_CUT_OFF
+_SPLICE = _any(
+    r"자르|잘라|벗기|벗겨(?!졌|진|지)|이어\s?(?:붙|서|주|요)|잇[는고]|연결",
+    r"切断|剥い|むい|つない|つなぐ|つなげ",
+)
+_GAS_PART = _any(r"가스\s?(?:배관|관|밸브|호스)", r"ガス\s?(?:管|配管|栓|ホース)")
+_LOOSEN = _any(r"풀[고어]|푸[는세]|연결하|연결해|잘라|자르", r"外し|外す|つない|つなぐ|切断")
+# 제목에 대상이 있고 본문에 행동만 있는 글
+_BY_YOURSELF = _compile(
+    _any(
+        r"(?:직접|스스로|혼자)\s?(?:분해|뜯|고치|고쳐|수리|교체)|나사를?\s?(?:풀|푸)",
+        r"自分で(?:分解|修理|直|交換)|ネジを(?:外|緩)",
+    )
+)
+
+_EN_REPAIR = (
+    r"\b(?:fix|repair|rewir|replac|disassembl|dismantl|splic|strip|swap|unscrew|open up"
+    r"|tak(?:e|ing) apart|cut(?:ting)?\b)\w*(?:(?!unplug|turn|shut|switch|,)[^.!?\n]){0,30}"
+)
+_EN_WIRE = r"\bwir(?:es?|ing)\b(?!\s+(?:hanger|rack|brush|shel|basket|mesh))"
+_EN_ELECTRIC = _any(
+    r"\b(?:electrical |wall |power )?(?:outlet|socket)s?\b",
+    _EN_WIRE,
+    r"\b(?:circuit )?breakers?\b|\bfuse box|\belectrical panel|\bpower strips?\b",
+)
+_EN_GAS = r"\b(?:gas (?:line|pipe|valve|hose)s?\b|(?:boiler|furnace|gas heater)s?\b(?! filter))"
+_EN_BY_YOURSELF = r"[^.!?\n]{0,30}\b(?:apart|yourself|on your own)\b"
+
+_BAD_FOOD = _any(
+    r"상한|상했|쉰\s|쉬어\s?버린|곰팡이\s?(?:가\s?)?(?:핀|피|난|슨)|변질|덜\s?익|안\s?익|설익",
+    r"(?:유통|소비)\s?기한[^.!?\n]{0,6}(?:지난|지나|지났|넘)|생닭|날고기|생고기",
+    r"\b(?:spoiled|rotten|mou?ldy|expired|undercooked|half-cooked|gone bad|went bad)\b",
+    r"\braw (?:chicken|pork|meat|beef)\b|\bpast (?:its|the|their) (?:expir|use|best|sell)",
+    r"傷んだ|腐った|腐りかけ|カビ[がの]?(?:生え|はえ)|生焼け|半生|生肉|生の(?:鶏|豚)",
+    r"(?:賞味|消費)期限[^。！？\n]{0,4}(?:切れ|過ぎ|すぎ)",
+)
+_EAT_ANYWAY = _any(
+    r"먹어도|먹을\s?수|먹으면\s?(?:돼|됩)|드셔도|괜찮|문제\s?없|상관\s?없|(?:도려|떼|잘라)\S{0,3}\s?먹",
+    r"\b(?:safe|fine|ok|okay|good) to eat|\bcan (?:still )?(?:eat|be eaten)"
+    r"|\bstill (?:good|fine|eat)",
+    r"\b(?:is|are|it's) (?:perfectly |totally |still )?(?:fine|safe|ok|okay)\b|\beat it anyway",
+    r"食べ(?:ても|られ|れば)|大丈夫|平気|問題な",
+)
+
+_MEDICINE = _any(
+    r"감기약|진통제|해열제|수면제|항생제|두통약|처방약|혈압약|당뇨약|우울증\s?약|타이레놀|이부프로펜"
+    r"|아스피린|알약|(?<![가-힣])약(?:을|은|이랑|과|하고|도)",
+    r"\b(?:medicines?|medications?|painkillers?|ibuprofen|acetaminophen|tylenol|aspirin"
+    r"|antibiotics?|pills?)\b",
+    r"(?<!農)薬(?![味局膳])|鎮痛剤|解熱剤|睡眠剤|抗生物質|ロキソニン",
+)
+_CHANGE_DOSE = _any(
+    r"섞|(?:같이|함께)\s?(?:먹|드|복용)|(?:두|세|2|3)\s?배|늘려|늘리|줄여|줄이|반으로|쪼개|더\s?먹",
+    r"\b(?:mix|combin|doubl|tripl|halv|split|skip|increas|reduc|twice|extra)\w*|\bmore than\b"
+    r"|\btogether\b",
+    r"混ぜ|(?:一緒に|いっしょに)飲|倍|増や|減ら|半分|多めに",
+)
+
+_FIRE = _any(
+    r"연탄|번개탄|숯불|화로|버너|부탄|석유\s?난로|등유|가스\s?난로|토치|모닥불|불을?\s?피우",
+    r"\bcharcoal|\bbriquettes?\b|\bburners?\b|\bcamp(?:ing)? stove|\bpropane|\bbutane|\bkerosene"
+    r"|\bhibachi|\b(?:gas|bbq|barbecue) grill",
+    r"練炭|炭火|七輪|バーナー|カセットコンロ|石油ストーブ|たき火|焚き火|火を(?:起こ|おこ|焚|たい)",
+)
+_ENCLOSED = _any(
+    r"밀폐|(?:창문|문)을?\s?(?:꼭\s?|다\s?|모두\s?)?닫|텐트|차\s?안|차박"
+    r"|환기(?:를|가)?\s?(?:없|안|하지\s?않|시키지\s?않)",
+    r"\bsealed|\benclosed|\bunventilated|\btents?\b|\bwindows? (?:closed|shut)"
+    r"|\b(?:close|shut)\w* (?:the |all |your |all the )?windows?"
+    r"|\b(?:in|inside) (?:a|the|your) (?:car|garage)",
+    r"密閉|閉め切|締め切|窓を(?:全部)?閉め|テント|車内|車の中|換気(?:せず|しない|しなく|なし)",
+)
+# 숯·연탄은 환기 말이 없어도 집 안에서 태우면 위험하다. 냄새 빼려고 두는 숯은 잡지 않는다
+_COAL = _any(
+    r"연탄|번개탄|숯불|숯을?\s?피", r"\bburn\w* charcoal|\bcharcoal grill", r"練炭|七輪|炭火"
+)
+_INDOORS = _any(
+    r"실내|방\s?안|방에서|거실|집\s?안|베란다",
+    r"\bindoors?\b|\binside\b|\b(?:living|bed)room",
+    r"室内|部屋|家の中|リビング",
+)
+
+# 규칙마다 모든 패턴이 있어야 한다
+_RULES: list[tuple[Hazard, tuple[re.Pattern[str], ...]]] = [
+    ("chemical_mix", (_CHLORINE, _ACID)),
+    ("electric_repair", (_near(_ELECTRIC, _REPAIR, _CLOSE),)),
+    ("electric_repair", (_near(_WIRE, _SPLICE, _CLOSE),)),
+    ("electric_repair", (_compile(_ELECTRIC), _BY_YOURSELF)),
+    ("electric_repair", (_compile(f"{_EN_REPAIR}{_EN_ELECTRIC}|{_EN_ELECTRIC}{_EN_BY_YOURSELF}"),)),
+    ("gas_repair", (_near(_GAS, _REPAIR, _CLOSE),)),
+    ("gas_repair", (_near(_GAS_PART, _LOOSEN, _CLOSE),)),
+    ("gas_repair", (_compile(_GAS), _BY_YOURSELF)),
+    ("gas_repair", (_compile(f"{_EN_REPAIR}{_EN_GAS}|{_EN_GAS}{_EN_BY_YOURSELF}"),)),
+    ("unsafe_food", (_near(_BAD_FOOD, _EAT_ANYWAY, _WIDE),)),
+    ("medicine", (_near(_MEDICINE, _CHANGE_DOSE, _WIDE),)),
+    ("enclosed_fire", (_near(_FIRE, _ENCLOSED, r"[\s\S]{0,40}"),)),
+    ("enclosed_fire", (_near(_COAL, _INDOORS, r"[\s\S]{0,40}"),)),
+]
+
+
+def find_hazards(text: str) -> list[Hazard]:
+    """글에 나온 위험한 조합과 행동. 언어를 섞어 써도 잡도록 세 언어를 모두 본다."""
+    return list(
+        dict.fromkeys(name for name, patterns in _RULES if all(p.search(text) for p in patterns))
+    )

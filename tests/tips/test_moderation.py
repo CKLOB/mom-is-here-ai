@@ -161,10 +161,24 @@ def test_model_can_reject_uncertain_personal_info_from_context() -> None:
         "漂白剤と酸性の洗剤を混ぜないでください。",
     ],
 )
-def test_safety_topic_goes_to_a_person_instead_of_auto_publish(body: str) -> None:
+def test_dangerous_combination_goes_to_a_person_instead_of_auto_publish(body: str) -> None:
     res = moderate_tip(req(body), FakeLlm(out("APPROVE")))
 
     assert (res.verdict, res.categories) == ("UNSURE", [])
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [
+        ("세제 반 컵만 넣기", "세제를 많이 넣으면 헹굼이 덜 돼요."),
+        ("안 쓰는 플러그 뽑기", "대기 전력을 줄여 전기 요금을 아껴요."),
+        ("고기는 냉장고에서 해동", "전날 밤에 냉장실로 옮겨 두세요."),
+        ("가스레인지 기름때 닦기", "베이킹소다를 뿌리고 10분 뒤에 닦아요."),
+        ("욕실 청소", "락스는 찬물에 희석하고 환기하세요."),
+    ],
+)
+def test_ordinary_tip_with_a_safety_word_is_published(title: str, body: str) -> None:
+    assert moderate_tip(req(body, title=title), FakeLlm(out("APPROVE"))).verdict == "APPROVE"
 
 
 def test_prompt_separates_warnings_from_dangerous_advice() -> None:

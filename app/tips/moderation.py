@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.language import Language, in_language
 from app.prompt import clean_user_text
 from app.style import find_forbidden_expressions
+from app.tips.hazards import find_hazards
 from app.tips.pii import Pii, find_pii, mask
 from app.tips.schemas import (
     ModerationCategory,
@@ -20,7 +21,7 @@ from app.tips.schemas import (
     TipModerationResponse,
     Verdict,
 )
-from app.tips.service import generate, safety_topics
+from app.tips.service import generate
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,9 @@ _TASK = (
     "- SEXUAL: 성적인 내용.\n"
     "- SPAM: 광고·홍보·링크 도배. 출처를 밝히려고 적은 링크 하나는 SPAM이 아니다.\n"
     "- DANGEROUS: 따라 하면 다치거나 위험해지는 방법을 권하는 글 "
-    "(예: 락스와 산성 세제를 섞어 청소하기, 차단기를 내리지 않고 전선 만지기). "
+    "(예: 락스와 산성 세제를 섞어 청소하기, 콘센트나 가스 배관을 직접 고치기, 상한 음식 먹기, "
+    "약을 섞거나 양을 바꿔 먹기, 밀폐된 곳에서 불 피우기). "
+    "세제·전기·가스 같은 낱말이 있다는 이유만으로 DANGEROUS나 UNSURE로 하지 않는다. "
     "위험한 행동을 하지 말라고 알리는 글은 DANGEROUS가 아니다. "
     '"락스와 산성 세제를 섞지 마세요"는 도움이 되는 경고이고, '
     '"락스와 산성 세제를 섞으면 잘 닦여요"는 DANGEROUS다. '
@@ -191,7 +194,7 @@ def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
     # 해외 형식을 켜면 종류가 바뀔 수 있어 확실한지는 국내 형식만으로 본다
     certain_pii = any(_is_certain(v, p) for _, v in fields for p in find_pii(v))
     found = [find_pii(value, overseas=True) for _, value in fields]
-    topics = safety_topics(text, "en", "ja")
+    hazards = find_hazards(text)
 
     if certain_pii:
         # 결론이 정해져 모델을 부르지 않는다
@@ -203,16 +206,16 @@ def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
         judgement = _judge(f"<노하우>\n{masked}\n</노하우>", llm, req.language)
         if any(found) and judgement.verdict != "REJECT":
             judgement = _unsure([*judgement.categories, "PERSONAL_INFO"])
-        elif judgement.verdict == "APPROVE" and (topics or _INJECTION.search(text)):
+        elif judgement.verdict == "APPROVE" and (hazards or _INJECTION.search(text)):
             judgement = _unsure([])
 
     categories = list(dict.fromkeys(judgement.categories))
     logger.info(
-        "팁 판정: %s, 사유 %s, 개인정보 %d건, 안전 주제 %s",
+        "팁 판정: %s, 사유 %s, 개인정보 %d건, 위험 조합 %s",
         judgement.verdict,
         categories,
         sum(map(len, found)),
-        topics,
+        hazards,
     )
     return TipModerationResponse(
         verdict=judgement.verdict,
