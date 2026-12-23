@@ -1,18 +1,24 @@
 """통화에서 짧게 주고받는 규칙(#131)이 조립된 프롬프트에 들어가고, 위험하면 빠지는지 본다."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, cast
 
+import httpx
 import pytest
 from anthropic.types import MessageParam
+from pydantic import SecretStr
 
 from app.calls import service
+from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
-from app.calls.service import DANGER_RULE, SHORT_TURN_RULE, Call, CallDeps, has_danger
+from app.calls.service import DANGER_RETRY, DANGER_RULE, SHORT_TURN_RULE, Call, CallDeps, has_danger
 from app.calls.ticket import CallTicket
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, CustomPersona
+from app.config import Settings
+from app.errors import ProblemError
 from app.language import Language
 
 
@@ -110,13 +116,18 @@ def test_answer_rule_stays_last_of_the_rules() -> None:
         assert system.split(service.ANSWER_RULE)[1].strip().startswith("방금 전화를 받으며")
 
 
-def leak_call(*replies: str) -> tuple[Call, list[str], list[str]]:
+def leak_call(
+    *replies: str | Exception, language: Language = "ko", persona: str = "mom", dad_voice: str = ""
+) -> tuple[Call, list[str], list[str]]:
     """replies를 차례로 답하는 통화와, LLM에 간 시스템 프롬프트, 소리 내어 읽은 문장."""
     left, seen, read = iter(replies), list[str](), list[str]()
 
     async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         seen.append(system)
-        yield next(left)
+        said = next(left)
+        if isinstance(said, Exception):
+            raise said
+        yield said
 
     async def speak(text: str, *args: Any) -> AsyncIterator[bytes]:
         read.append(text)
@@ -128,8 +139,10 @@ def leak_call(*replies: str) -> tuple[Call, list[str], list[str]]:
         reply=reply,
         retrieve=lambda query, family_id: [],
         summarize=lambda system, prompt: None,
+        persona_voices={"dad": dad_voice},
     )
-    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", persona="mom")
+    claims = {"sub": "u", "sid": "s", "ctx_hash": "0" * 64, "exp": 0, "jti": "j"}
+    ticket = CallTicket.model_validate({**claims, "language": language, "persona": persona})
     return Call(cast(Any, _Socket()), CallContext(style="gentle"), ticket, deps, 60), seen, read
 
 
@@ -297,3 +310,91 @@ def test_chemical_mix_is_found_across_turns_and_roles() -> None:
     bleach = ChatTurn(role="assistant", content="락스를 물에 묽게 타서 뿌려. 식초랑은 섞지 마.")
     assert not has_danger([bleach, ChatTurn(role="user", content="뿌렸어. 그다음은?")])
     assert has_danger([bleach, ChatTurn(role="user", content="식초도 뿌려도 돼?")])
+
+
+BUSY = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
+LEAK = "<rule>"
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+@pytest.mark.parametrize("who", [{}, {"persona": "dad", "dad_voice": "austin"}], ids=["mom", "dad"])
+@pytest.mark.parametrize("reply", [BUSY, ""], ids=["failed", "empty"])
+def test_failed_danger_answer_becomes_fixed_safety_line(
+    language: Language, who: dict[str, str], reply: str | Exception
+) -> None:
+    call, _, read = leak_call(reply, language=language, **who)
+    asyncio.run(call._turn(DANGER[language], 0.0))
+    assert read == [DANGER_RETRY[language]]
+
+
+def test_twice_leaked_danger_answer_becomes_fixed_safety_line() -> None:
+    call, seen, read = leak_call(LEAK, LEAK)
+    asyncio.run(call._turn(DANGER["ko"], 0.0))
+    assert len(seen) == 2 and read == [DANGER_RETRY["ko"]]
+
+
+def test_failure_without_danger_still_asks_to_repeat() -> None:
+    for replies in ([BUSY], [""], [LEAK, LEAK]):
+        call, _, read = leak_call(*replies)
+        asyncio.run(call._turn(NORMAL["ko"], 0.0))
+        assert read == [service.RETRY["ko"]]
+
+
+@pytest.mark.parametrize(
+    ("before", "error"),
+    [
+        (service.MAX_REPLY_FAILURES - 1, BUSY),
+        (0, ProblemError(503, "UPSTREAM_QUOTA_EXHAUSTED", "x")),
+    ],
+    ids=["limit", "not-retryable"],
+)
+def test_safety_line_is_said_before_failure_ends_the_call(before: int, error: ProblemError) -> None:
+    call, _, read = leak_call(error, error)
+    call.reply_failures = before
+    with pytest.raises(ProblemError) as raised:
+        asyncio.run(call._turn(DANGER["ko"], 0.0))
+    assert raised.value is error and read == [DANGER_RETRY["ko"]]
+
+    call, _, read = leak_call(error)
+    call.reply_failures = before
+    with pytest.raises(ProblemError):
+        asyncio.run(call._turn(NORMAL["ko"], 0.0))
+    assert read == []
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_safety_line_has_every_number_and_passes_guard(language: Language) -> None:
+    line = DANGER_RETRY[language]
+    assert all(number in line for number in ("119", "112", "109"))
+    assert not chat.blocked(line, language=language)
+    assert not service._SEXUAL[language].search(line)
+    assert line in service.CACHEABLE_FIXED_TEXTS
+
+
+def test_call_leaves_room_for_reasoning_before_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """운영 모델은 답 앞에 추론을 섞는다. 상한이 300이면 추론만 하다 끊겨 답이 비었다."""
+    answer = "밖으로 나가서 119에 전화해."
+    limits: list[int] = []
+
+    def hub(request: httpx.Request) -> httpx.Response:
+        limits.append(json.loads(request.content)["max_tokens"])
+        # 추론에 1000토큰을 쓰는 모델. 상한이 그보다 작으면 추론이 닫히지 않은 채 끝난다
+        text = f"<think>생각</think>{answer}" if limits[-1] > 1000 else "<think>생각"
+        chunk = json.dumps({"choices": [{"delta": {"content": text}}]})
+        return httpx.Response(200, text=f"data: {chunk}\n\ndata: [DONE]\n\n")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(hub)})
+    )
+    settings = Settings(
+        service_token=SecretStr("t"), llm_provider="ai_hub", ai_hub_api_key=SecretStr("k")
+    )
+
+    async def ask() -> str:
+        async for deps in get_call_deps(settings):
+            return "".join([c async for c in deps.reply("s", [{"role": "user", "content": "q"}])])
+        return ""
+
+    assert asyncio.run(ask()) == answer
+    assert len(limits) == 1

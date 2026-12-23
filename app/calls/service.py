@@ -283,6 +283,22 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
+# 위험 신호가 있는 통화에서 답을 만들지 못했을 때 RETRY 대신 읽는 고정 문장. 119가 필요한
+# 사람에게 다시 말해 달라고만 하지 않는다. 경상도 아빠도 헷갈리지 않게 이 표준어를 그대로 쓴다
+DANGER_RETRY: dict[Language, str] = {
+    "ko": (
+        "위험하면 안전한 곳으로 가서 119에 전화해. 누가 해치려 하면 112, 죽고 싶을 만큼 힘들면 "
+        "109에 전화해. 그리고 무슨 일인지 이어서 말해 줘."
+    ),
+    "en": (
+        "If you're in danger, get somewhere safe and call 119. If someone is trying to hurt you, "
+        "call 112, and if you feel like ending your life, call 109. Then tell me what's going on."
+    ),
+    "ja": (
+        "危ないときは、安全な所に行って119に電話して。誰かに襲われそうなら112、死にたいほど"
+        "つらいなら109に電話して。それから、何があったか続けて話して。"
+    ),
+}
 # 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
 _CRISIS: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
@@ -471,6 +487,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *CLOSING.values(),
         *FALLBACK.values(),
         *RETRY.values(),
+        *DANGER_RETRY.values(),
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
@@ -912,6 +929,10 @@ class Call:
             return DAD_GYEONGSANG_FIXED[key]
         return table[self.language]
 
+    def _retry_line(self, danger: bool) -> str:
+        """답을 만들지 못했을 때 읽는 문장."""
+        return DANGER_RETRY[self.language] if danger else self._fixed(RETRY, "retry")
+
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
         self.spoken.append(self.greeting)
@@ -1239,6 +1260,7 @@ class Call:
                 persona = ""
             # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
             rule = turn_rule(self.history, self.ctx.history, check_in=check_in)
+            danger = rule == DANGER_RULE
             rules = [f"{CALL_RULE}{persona}", rule, CALL_SCOPE_RULE, ANSWER_RULE]
             system = "\n\n".join([system, *filter(None, rules)])
             # clean_or_none의 유출 검사용 규칙 corpus. "말하는 규칙과 페르소나 규칙"만 담고
@@ -1331,24 +1353,32 @@ class Call:
                             guard_blocked = True
                 return said_any, leaked_before, leaked_after, had_failure
 
-            said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                system, messages, check_in, rules_text
-            )
-            if leaked_before:
-                # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
+            try:
                 said_any, leaked_before, _leaked_after, had_failure = await generate_once(
                     system, messages, check_in, rules_text
                 )
                 if leaked_before:
-                    await say(self._fixed(RETRY, "retry"))
-                    said_any = True
-                    had_failure = False
+                    # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
+                    said_any, leaked_before, _leaked_after, had_failure = await generate_once(
+                        system, messages, check_in, rules_text
+                    )
+            except ProblemError:
+                # 통화를 닫는 오류다(연속 실패 상한 등). 위험하면 안전 문장을 끝까지 들려주고 닫는다
+                if danger:
+                    with suppress(ProblemError):  # TTS도 안 되면 원래 오류로 바로 닫는다
+                        await say(self._retry_line(danger))
+                        await asyncio.sleep(self.playing_until - time.perf_counter())
+                raise
+            if leaked_before:
+                await say(self._retry_line(danger))
+                said_any = True
+                had_failure = False
             if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
-                await say(self._fixed(RETRY, "retry"))
+                await say(self._retry_line(danger))
             elif not said_any:
                 # 추론이 답을 다 삼키는 등으로 실제 답이 한 글자도 안 나왔다 - 침묵하지 않는다
-                await say(CHECK_IN[self.language] if check_in else self._fixed(RETRY, "retry"))
+                await say(CHECK_IN[self.language] if check_in else self._retry_line(danger))
                 self.reply_failures = 0
             else:
                 self.reply_failures = 0
