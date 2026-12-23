@@ -1,10 +1,10 @@
 """모델을 부르기 전에 시키는 말인지 낱말로 거른다 (#225).
 
 대화마다 plan을 거치므로, 시키는 말이 아닌 게 분명하면 모델을 부르지 않는다. 애매하면 모델에
-묻는다. 놓친 말은 아무 일도 하지 않고 지나가고, 잘못 넘긴 말은 모델이 한 번 더 거른다.
+묻는다. 잘못 넘긴 말은 모델이 한 번 더 거른다.
 
-ponytail: 낱말 목록이라 "우유도 부탁해"처럼 돌려 말한 것은 놓친다. `evals/action_plan.py --rules`로
-재고, 놓친 말은 그 문항과 함께 더한다.
+ponytail: 낱말 목록이라 "우유도"처럼 돌려 말한 것은 놓친다. 낱말을 더하는 대신 빠른 판단
+모델(app.actions.judge)에 한 번 더 묻는다. is_clear인 말만 묻지 않는다.
 """
 
 import re
@@ -112,6 +112,41 @@ def _is_order(sentence: str) -> bool:
     return _FINISHED.search(text) is not None and not _FEELING.search(text)
 
 
+# 목록 이름을 말했으면 바꾸라는 말로 본다: "취소됐다 달력에서 없애야지"
+_LIST = re.compile(
+    r"장바구니|달력|캘린더|목록|리스트|할\s*일|살\s*[것거]|\b(?:list|calendar|to-?dos?|tasks)\b"
+    r"|リスト|カレンダー|やること"
+    # "사야겠다 적어 둘래"
+    r"|(?:적어|써|기록해)\s*(?:두|둘|둬|놓|놔|놀)"
+)
+_CANCELED = re.compile(
+    r"취소\s*(?:됐|되었|됬|된대|돼\s*버)|없어졌|\b(?:is|was|got|been) (?:cancell?ed|called off)\b"
+    r"|(?:キャンセル|中止)に?な|なくなった"
+)
+_DUTY = re.compile(
+    r"[가-힣]야\s*(?:돼|되|됨|해|하는|할|겠|지)"
+    r"|\b(?:have|has|got|ought) to\b|\b(?:gotta|needs?|should)\b"
+    r"|(?:なきゃ|なくちゃ|なければ|ないと)"
+)
+
+
+def _asks(message: str) -> bool:
+    """바꾸라거나 적어 두겠다는 말, 목록 이름이 있는지. 다 했다는 말만으로는 아니다."""
+    text = _TELL_ME.sub(" ", _plain(message))
+    cues = (*_ORDER, _REMIND, _AND, _POLITE, _LIST)
+    return any(p.search(text) for p in cues)
+
+
+def only_canceled(message: str) -> bool:
+    """약속이 취소됐다는 소식만 있고 지우라는 말은 없는지."""
+    return _CANCELED.search(_plain(message)) is not None and not _asks(message)
+
+
+def only_duty(message: str) -> bool:
+    """해야 한다는 말만 있고 적어 두라는 말은 없는지."""
+    return _DUTY.search(_plain(message)) is not None and not _asks(message)
+
+
 def may_be_order(message: str) -> bool:
     """시키거나 다 했다고 알리는 말이 있을 수 있는지. 문장마다 본다."""
     return any(_is_order(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s)
@@ -135,6 +170,8 @@ _NO = (
 
 
 def _only(words: str) -> re.Pattern[str]:
+    # _plain이 "ㅇㅇ"의 글자를 바꾸므로 낱말도 같이 바꾼다
+    words = unicodedata.normalize("NFKC", words)
     return re.compile(rf"(?:(?:{words})(?:[\s,、.。!~]+|$))+")
 
 
@@ -159,6 +196,35 @@ def says_no(message: str) -> bool:
 
 def hesitates(message: str) -> bool:
     return _HESITATES.search(_plain(message)) is not None
+
+
+# 1100-11ff는 정규화한 "ㅋㅋ", "ㅠㅠ"의 글자다
+_SMALL_TALK = _only(
+    rf"{_YES}|{_NO}|안녕(?:하세요|히\s*\w+)?|하이|반가워(?:요)?|고마워(?:요)?|고맙\w*|감사\w*|미안(?:해)?(?:요)?"
+    r"|잘\s*자(?:요)?|굿(?:모닝|나잇)|좋은\s*(?:아침|밤)(?:이야)?|수고\w*|사랑해(?:요)?|엄마|아빠|[\u1100-\u11ff]+|[하호헤히]+"
+    r"|hi|hello|hey"
+    r"|(?:good )?(?:morning|night|evening)|thanks|thank you|thx|bye|see you|lol|haha\w*"
+    r"|mom|dad|おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|ありがとう(?:ございます)?|ごめん(?:ね)?"
+    r"|バイバイ|お母さん|お父さん"
+)
+_ASKS_WHAT = re.compile(
+    r"뭐|뭘|뭔|무슨|무엇|왜|어떻게|어떡|언제|어디|누구|누가|얼마|몇|어느|\b(?:how|what|why|where|when|who|which)\b"
+    r"|何|なに|なぜ|なんで|どう|いつ|どこ|誰|いくら"
+)
+
+
+def is_clear(message: str) -> bool:
+    """규칙이 명령이 아니라고 한 말이 더 물을 것도 없는지. 인사, 한두 글자, "뭐·왜" 같은 물음만이다.
+
+    "내일로 옮길 수 있어?"는 물음 모양이어도 시키는 말일 수 있어 분명하지 않다.
+    """
+
+    def clear(sentence: str) -> bool:
+        if len(re.findall(r"\w", sentence)) <= 2 or _SMALL_TALK.fullmatch(sentence):
+            return True
+        return sentence.endswith("?") and _ASKS_WHAT.search(sentence) is not None
+
+    return all(clear(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)))
 
 
 _JUST = r"방금|아까|금방|전에?"

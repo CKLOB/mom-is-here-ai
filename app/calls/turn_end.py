@@ -95,20 +95,40 @@ def read_probability(payload: Any, question: Question = FINISHED) -> float:
     return float(noul)
 
 
-async def _ask(http: httpx.AsyncClient, key: str, text: str, question: Question) -> float | str:
-    """확률. 실패하면 오류 종류다. 오류 메시지에는 키나 본문이 섞일 수 있어 종류만 남긴다."""
-    try:
-        response = await http.post(
-            URL,
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": MODEL, **decision({"user_so_far": text}, question)},
-        )
-        response.raise_for_status()
-        return read_probability(response.json(), question)
-    except httpx.HTTPStatusError as e:
+def _post(key: str, text: str, question: Question) -> dict[str, Any]:
+    return {
+        "url": URL,
+        "headers": {"Authorization": f"Bearer {key}"},
+        "json": {"model": MODEL, **decision({"user_so_far": text}, question)},
+    }
+
+
+def _read(response: httpx.Response, question: Question) -> float:
+    response.raise_for_status()
+    return read_probability(response.json(), question)
+
+
+def _reason(e: Exception) -> str:
+    """오류 종류. 오류 메시지에는 키나 본문이 섞일 수 있어 종류만 남긴다."""
+    if isinstance(e, httpx.HTTPStatusError):
         return f"HTTP {e.response.status_code}"
+    return type(e).__name__
+
+
+async def _ask(http: httpx.AsyncClient, key: str, text: str, question: Question) -> float | str:
+    """확률. 실패하면 오류 종류다."""
+    try:
+        return _read(await http.post(**_post(key, text, question)), question)
     except Exception as e:  # noqa: BLE001 - 판단이 실패해도 통화는 이어진다
-        return type(e).__name__
+        return _reason(e)
+
+
+def ask(http: httpx.Client, key: str, text: str, question: Question, timeout: float) -> float | str:
+    """_ask의 동기판. 통화 밖에서 쓴다 (app.actions.judge)."""
+    try:
+        return _read(http.post(**_post(key, text, question), timeout=timeout), question)
+    except Exception as e:  # noqa: BLE001 - 판단이 실패하면 부르는 쪽의 규칙대로 한다
+        return _reason(e)
 
 
 @asynccontextmanager

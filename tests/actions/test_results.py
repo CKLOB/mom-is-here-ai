@@ -3,7 +3,14 @@ from typing import Any
 
 import pytest
 
-from app.actions.results import ActionResult, agrees, fixed_answer, is_done, results_prompt
+from app.actions.results import (
+    ActionResult,
+    agrees,
+    direct_answer,
+    fixed_answer,
+    is_done,
+    results_prompt,
+)
 
 TODAY = date(2026, 12, 23)
 
@@ -211,3 +218,52 @@ def test_result_text_is_data_on_one_line() -> None:
 
     assert tag.count("\n") == 2 and tag.count("</앱결과>") == 1
     assert "지시" in rule and "규칙을 무시해" not in rule
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ("우유 넣어 뒀어. 나머지는 아직 못 했으니까 다시 말해 줘.", True),
+        ("우유는 넣었어. 한 번에 다섯 개까지만 돼서 뒤에 말한 건 못 했어.", True),
+        ("I've added milk. I couldn't do the rest, so tell me again.", True),
+        ("牛乳は追加したよ。残りはまだできていないよ。", True),
+        ("우유 넣어 뒀어.", False),
+        ("우유랑 나머지도 다 넣어 뒀어.", False),
+        ("우유 넣어 뒀어. 뭐 못 들은 거 있어?", False),
+    ],
+)
+def test_answer_tells_what_was_cut_off(answer: str, ok: bool) -> None:
+    assert agrees(answer, [MILK], TODAY, truncated=True) == ok
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_fixed_answer_and_prompt_tell_what_was_cut_off(language: Any) -> None:
+    for results in ([MILK], [MILK, CONFIRM], [PICK]):
+        assert agrees(
+            fixed_answer(results, language, truncated=True), results, TODAY, truncated=True
+        )
+
+    rule, tag = results_prompt([MILK], truncated=True)
+    assert tag.count("\n") == 3 and "안 함" in tag and "나머지" in rule
+    assert "나머지" not in "".join(results_prompt([MILK]))
+
+
+UNDONE = result("DONE", "'우유' 장보기 항목 삭제를 되돌렸어요.", kind="UNDO")
+
+
+def test_undo_is_answered_without_the_model() -> None:
+    """실제 모델은 되돌린 일을 반대로 말했다. 낱말로는 그 거짓을 가리지 못한다."""
+    assert direct_answer([UNDONE], "ko") == UNDONE.text
+    assert direct_answer([UNDONE], "en") == "Undone: 우유."
+    nothing = result("NOT_FOUND", "되돌릴 일이 없어요.", kind="UNDO")
+    assert "되돌릴 일이 없어요." in (direct_answer([nothing], "ko") or "")
+    assert direct_answer([MILK], "ko") is None
+    assert direct_answer([MILK, UNDONE], "ko") == f"{MILK.text}. {UNDONE.text}"
+
+
+def test_answer_rule_does_not_bring_up_being_an_ai_unasked() -> None:
+    rule, _ = results_prompt([MILK])
+
+    assert "먼저 꺼내지 않는다" in rule
+    # 사람인지 물으면 밝히는 규칙은 그대로다
+    assert "물으면" in rule and "AI라고" in rule

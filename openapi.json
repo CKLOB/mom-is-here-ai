@@ -2271,6 +2271,12 @@
             ],
             "title": "Actionresults",
             "description": "이번 메시지가 시킨 일을 server가 실행한 결과. 있으면 답변은 여기 적힌 사실만 말한다. plan이 실패했으면 FAILED 결과를 넣는다. 되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
+          },
+          "actionsTruncated": {
+            "type": "boolean",
+            "title": "Actionstruncated",
+            "description": "`/v1/actions/plan`의 `truncated` 그대로. true면 답변이 나머지는 하지 못했다고 말한다. actionResults가 없으면 쓰지 않는다",
+            "default": false
           }
         },
         "type": "object",
@@ -4030,6 +4036,12 @@
             "maxItems": 5,
             "title": "Commands",
             "description": "말한 차례대로. 시킨 일이 없으면 빈 목록"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "시킨 일이 5개를 넘어 뒤의 것을 뺐는지. `/v1/chat`의 `actionsTruncated`로 그대로 넘기면 답변이 나머지는 하지 못했다고 말한다",
+            "default": false
           }
         },
         "type": "object",

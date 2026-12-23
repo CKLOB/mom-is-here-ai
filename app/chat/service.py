@@ -21,6 +21,7 @@ from app.actions.results import (
     CHECK_APP_LINE,
     ActionResult,
     agrees,
+    direct_answer,
     fixed_answer,
     mentions,
     results_prompt,
@@ -1088,10 +1089,16 @@ def _result_answer(
             logger.error("앱이 한 일의 답을 만들지 못했다 reason=%s", reason)
             return ""
 
-    text = guarded(chunks)
-    if not agrees(text, results, _now().date()):
-        logger.warning("답이 앱의 결과와 달라 고정 문장으로 바꾼다")
-        fixed = guarded(iter([fixed_answer(results, req.language)])) or CHECK_APP_LINE[req.language]
+    cut = req.actions_truncated
+    # 위급하면 긴급 안내가 빠지지 않게 모델의 답을 본다
+    direct = None if in_danger(req) else direct_answer(results, req.language, truncated=cut)
+    # chunks는 읽기 시작할 때 모델을 부른다
+    text = "" if direct else guarded(chunks)
+    if direct or not agrees(text, results, _now().date(), truncated=cut):
+        if not direct:
+            logger.warning("답이 앱의 결과와 달라 고정 문장으로 바꾼다")
+        line = direct or fixed_answer(results, req.language, truncated=cut)
+        fixed = guarded(iter([line])) or CHECK_APP_LINE[req.language]
         # 버리는 답에 있던 긴급 안내는 남긴다
         text = "\n".join(filter(None, [fixed, lost_line(req, text, fixed)]))
     yield ChatDelta(text=text)
@@ -1161,7 +1168,8 @@ def chat(
     if harmed is not None:
         system = f"{system}\n\n{SELF_HARM_RULE}"
     results = req.action_results or []
-    system = "\n\n".join([system, *_chat_rules(req), *(results_prompt(results) if results else ())])
+    told = results_prompt(results, truncated=req.actions_truncated) if results else ()
+    system = "\n\n".join([system, *_chat_rules(req), *told])
     chunks = stream(system, messages)
     if req.language == "ko":
         # 사용자가 한 말과 참고자료·프로필(system)에 나온 낱말은 섞인 말로 보지 않는다

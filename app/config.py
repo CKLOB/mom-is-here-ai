@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     # 냉장고 사진만 OpenGateway의 이 모델이 본다 (#169). 비우면 main_model이 본다. 집 안
     # 사진이 나가므로 task_model을 따라가지 않는다. 켜는 절차는 docs/bench/fridge-models.md
     vision_model: str = ""
-    # reply_model, task_model, clone_model, vision_model, call_turn_end가 함께 쓴다
+    # reply_model, task_model, clone_model, vision_model, call_turn_end와 말로 앱 바꾸기의 빠른
+    # 판단(app.actions.judge, 키가 있으면 늘 쓴다)이 함께 쓴다
     opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
