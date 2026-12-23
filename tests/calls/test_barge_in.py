@@ -375,6 +375,52 @@ def test_emergency_number_survives_being_cut(monkeypatch: pytest.MonkeyPatch) ->
     assert CUT_IN_RULE not in r.prompts[1][0]
 
 
+@pytest.mark.parametrize(
+    ("first", "heard", "second", "number"),
+    [
+        # 다른 번호만 들었으면 필요한 번호가 남는다 (#152)
+        ("살려줘", "109에 전화해.", "근데 엄마는 지금 어디야", "119"),
+        ("손목을 그어서 피가 안 멈춰", "119에 전화해.", "근데 엄마는 지금 어디야", "109"),
+        ("가스 냄새가 나", "119에 전화해.", "근데 엄마는 지금 어디야", None),
+    ],
+)
+def test_only_numbers_not_heard_before_the_cut_are_owed(
+    monkeypatch: pytest.MonkeyPatch, first: str, heard: str, second: str, number: str | None
+) -> None:
+    replies = [f"{heard} 그리고 천천히 숨을 쉬어 봐.", "나는 AI라서 집에 없어."]
+    r = talk(
+        monkeypatch,
+        [(1.0, first), (4.0, second)],
+        None,
+        end=20,
+        sentence_seconds=2.0,
+        replies=replies,
+        barge_in=True,
+    )
+    assert r.interrupted == [4.0]
+    added = [EMERGENCY_LINE[number]["ko"]] if number else []
+    # 답 뒤에 오래 조용하면 읽는 안내는 뺀다
+    spoken = [t for t in r.spoken if t != service.SILENCE_PROMPT["ko"]]
+    after = spoken[spoken.index("나는 AI라서 집에 없어.") :]
+    assert after == ["나는 AI라서 집에 없어.", *added]
+
+
+def test_owed_number_is_added_with_the_new_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """끊긴 말과 끼어든 말에 필요한 번호가 다르면 둘 다 안내한다."""
+    r = talk(
+        monkeypatch,
+        [(1.0, "가스 냄새가 나"), (3.0, "남자친구가 자꾸 때려")],
+        None,
+        end=20,
+        sentence_seconds=4.0,
+        replies=["창문부터 활짝 열어. 바로 119에 전화해.", "많이 무서웠겠다."],
+        barge_in=True,
+    )
+    assert r.interrupted == [3.0]
+    after = r.spoken.index("많이 무서웠겠다.") + 1
+    assert r.spoken[after] == DANGER_RETRY["ko"]
+
+
 def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatch) -> None:
     script = [
         (1.0, "가스 냄새가 나"),
