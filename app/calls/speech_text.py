@@ -21,8 +21,9 @@ _NATIVE_TENS = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일�
 _NATIVE_ONES_BOUND = {0: "", 1: "한", 2: "두", 3: "세", 4: "네"}
 _NATIVE_ONES = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
 
-# 긴급 번호(#130, #152): 자리값이 아니라 한 자리씩 읽는다. 109는 "백구"가 아니라 "일공구"다
-_EMERGENCY = re.compile(r"(?<!\d)(119|112|109)(?!\d)")
+# 긴급 번호(#130, #152): 자리값이 아니라 한 자리씩 읽는다. 109는 "백구"가 아니라 "일공구"다.
+# 119,000원·112.5도·02-112-1234처럼 더 긴 수의 일부면 건드리지 않는다
+_EMERGENCY = re.compile(r"(?<!\d)(?<!\d[.,-])(119|112|109)(?!\d|[.,-]\d)")
 
 # 한자어로 읽는 단위. 숫자 하나당 쓰므로 겹치는 말(분)은 뺀다
 _SINO_COUNTER = (
@@ -34,12 +35,16 @@ _NATIVE_COUNTER = r"개|명|번(?!째)|살|시(?!간|각)|그릇|마리|켤레|�
 
 _COUNTER = re.compile(rf"({_SINO_COUNTER}|{_NATIVE_COUNTER})")
 
-# 범위("2~3분"): 한 자리 숫자 둘을 붙여 읽는다("이삼"). 분은 아래 _MINUTE_WORD로 먼저 바꾼 뒤 본다
-_RANGE = re.compile(rf"(?<!\d)([1-9])\s*[~∼-]\s*([1-9])\s*({_SINO_COUNTER}|분)")
-# 돈 액수 등은 천 단위 쉼표로 쓸 수 있다(5,000원)
+# 소수·범위·이어 쓴 번호는 일부만 바꾸지 않게 숫자 덩어리를 통째로 잡는다
 _NUMBER_WITH_COUNTER = re.compile(
-    rf"(?<!\d)(\d{{1,3}}(?:,\d{{3}})+|\d+)\s*({_SINO_COUNTER}|{_NATIVE_COUNTER}|분)"
+    r"(?<![\d.,~∼\-–—/:])(\d+(?:[\s.,~∼\-–—/:]+\d+)*)"
+    rf"\s*({_SINO_COUNTER}|{_NATIVE_COUNTER}|분)"
 )
+# 그대로 읽을 수 있는 수. 돈 액수 등은 천 단위 쉼표로 쓸 수 있다(5,000원). 010 같은 번호는 뺀다
+_PLAIN_NUMBER = re.compile(r"0?\d|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+")
+# 범위("2~3분"): 이어지는 한 자리 숫자 둘은 붙여 읽는다("이삼")
+_RANGE = re.compile(r"([1-9])\s*[~∼-]\s*([1-9])")
+_MONTH = {6: "유월", 10: "시월"}
 
 # 숫자 "분"은 사람을 세는 글이 아니면 시간으로 본다(애매하지 않은 기본값). 사람 신호가 바로 앞뒤에
 # 있으면 바꾸지 않는다
@@ -56,6 +61,15 @@ _NATIVE_ONES_WORD_TO_SINO = {v: _SINO_DIGIT[k] for k, v in _NATIVE_ONES_BOUND.it
 _NATIVE_MINUTE_WORD = re.compile(
     rf"({'|'.join(_NATIVE_ONES_WORD_TO_SINO)}|{'|'.join(w for w in _NATIVE_TENS if w)})\s*분"
 )
+
+
+def _sino(n: int) -> str:
+    """0~99,999,999를 한자어로 읽는다. "일만"은 "만"으로 줄인다."""
+    high, low = divmod(n, 10_000)
+    if not high:
+        return _sino_small(low)
+    man = ("" if high == 1 else _sino_small(high)) + "만"
+    return f"{man} {_sino_small(low)}" if low else man
 
 
 def _sino_small(n: int) -> str:
@@ -110,30 +124,29 @@ def _is_sino_counter(counter: str) -> bool:
     return re.fullmatch(_SINO_COUNTER, counter) is not None
 
 
-def _read_number(n: int, counter: str) -> str | None:
-    if counter == "분":
-        return _sino_small(n)  # 숫자로 쓴 분은 사람을 세는 글이 아니면 시간이 기본값이다
-    if _is_sino_counter(counter):
-        return _sino_small(n)
-    native = _native_small(n)
-    return native if native is not None else _sino_small(n)
-
-
-def _replace_range(m: re.Match[str]) -> str:
-    a, b, counter = m.group(1), m.group(2), m.group(3)
-    return f"{_SINO_DIGIT[int(a)]}{_SINO_DIGIT[int(b)]} {_spoken_counter(counter)}"
+def _read_number(n: int, counter: str) -> str:
+    # 숫자로 쓴 분은 사람을 세는 글이 아니면 시간이 기본값이다
+    if counter == "분" or _is_sino_counter(counter):
+        return _sino(n)
+    return _native_small(n) or _sino(n)
 
 
 def _replace_numbered(m: re.Match[str]) -> str:
-    digits, counter = m.group(1).replace(",", ""), m.group(2)
-    try:
-        n = int(digits)
-    except ValueError:
-        return m.group()
+    number, counter = m.groups()
+    if pair := _RANGE.fullmatch(number):
+        a, b = int(pair[1]), int(pair[2])
+        if b != a + 1 or not (counter == "분" or _is_sino_counter(counter)):
+            return m.group()
+        return f"{_SINO_DIGIT[a]}{_SINO_DIGIT[b]} {_spoken_counter(counter)}"
+    digits = number.replace(",", "")
+    if not _PLAIN_NUMBER.fullmatch(number) or len(digits) > 8:
+        return m.group()  # 소수·번호·1억 이상은 원문 그대로 둔다
     if counter == "분" and _MINUTE_PERSON_NEARBY.search(m.string, 0, m.start()):
         return m.group()  # "2분이 오셨어요"처럼 사람을 세는 말일 수 있다 - 바꾸지 않는다
-    read = _read_number(n, counter)
-    return f"{read} {_spoken_counter(counter)}" if read is not None else m.group()
+    n = int(digits)
+    if counter == "월" and n in _MONTH:
+        return _MONTH[n]
+    return f"{_read_number(n, counter)} {_spoken_counter(counter)}"
 
 
 def _replace_native_minute(m: re.Match[str]) -> str:
@@ -151,6 +164,5 @@ def _replace_native_minute(m: re.Match[str]) -> str:
 def to_speech(text: str) -> str:
     """말하기 직전에만 쓴다. history·self.said는 원문을 그대로 둔다."""
     text = _EMERGENCY.sub(lambda m: _phone_digits(m.group()), text)
-    text = _RANGE.sub(_replace_range, text)
     text = _NUMBER_WITH_COUNTER.sub(_replace_numbered, text)
     return _NATIVE_MINUTE_WORD.sub(_replace_native_minute, text)

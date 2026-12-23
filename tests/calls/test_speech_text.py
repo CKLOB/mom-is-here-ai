@@ -1,8 +1,10 @@
 """통화 TTS 직전 숫자 읽기 (#152 후속)."""
 
+import re
+
 import pytest
 
-from app.calls.speech_text import to_speech
+from app.calls.speech_text import _NATIVE_COUNTER, _SINO_COUNTER, to_speech
 
 TABLE = [
     ("2분 뒤에 와", "이 분 뒤에 와"),
@@ -42,3 +44,65 @@ def test_idempotent() -> None:
     """이미 한국어로 읽은 문장은 다시 바꾸지 않는다."""
     once = to_speech("2분 뒤에 와")
     assert to_speech(once) == once
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("9,999원", "구천구백구십구 원"),
+        ("10000원이면 돼.", "만 원이면 돼."),
+        ("10,001원", "만 일 원"),
+        ("관리비가 15,000원이야.", "관리비가 만 오천 원이야."),
+        ("110,000원", "십일만 원"),
+        ("119,000원", "십일만 구천 원"),
+        ("월세 500000원", "월세 오십만 원"),
+        ("99,999,999원", "구천구백구십구만 구천구백구십구 원"),
+        ("6월 6일", "유월 육 일"),
+        ("10월 10일", "시월 십 일"),
+        ("16월", "십육 월"),
+        ("2시 05분", "두 시 오 분"),
+        ("119, 112에 전화해", "일일구, 일일이에 전화해"),
+    ],
+)
+def test_large_numbers_and_months(text: str, expected: str) -> None:
+    assert to_speech(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "열이 37.5도면 쉬어.",
+        "물 1.5리터 넣어.",
+        "112.5도",
+        "10~15분 끓여.",
+        "10 ~ 15분 끓여.",
+        "2~5분 끓여.",
+        "2~3개 넣어.",
+        "3-2-1초",
+        "1588-1234번",
+        "1588 1234번",
+        "02-112-1234번",
+        "010번",
+        "1/2개",
+        "-5도",
+        "1,00원",
+        "100000000원",
+        "9" * 5000 + "원",
+    ],
+)
+def test_number_that_cannot_be_read_whole_is_left_as_is(text: str) -> None:
+    assert to_speech(text) == text
+
+
+def test_every_counter_reads_numbers_up_to_100_million() -> None:
+    """어떤 수와 단위도 예외를 내지 않고, 숫자가 일부만 남지 않는다."""
+    # 단위 정규식의 갈래를 그대로 쓴다. "번(?!째)"의 뒤보기는 뗀다
+    counters = re.sub(r"\(\?!.*?\)", "", f"{_SINO_COUNTER}|{_NATIVE_COUNTER}|분").split("|")
+    edges = {10**k + d for k in range(9) for d in (-1, 0, 1)}
+    numbers = sorted(n for n in edges | set(range(0, 10**8, 999_983)) if n <= 10**8)
+    for counter in counters:
+        for n in numbers:
+            for text in (f"{n}{counter}", f"{n:,} {counter}"):
+                spoken = to_speech(text)
+                assert spoken == text or not re.search(r"\d", spoken), text
+                assert (spoken == text) == (n == 10**8), text

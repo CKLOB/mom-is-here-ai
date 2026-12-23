@@ -754,6 +754,19 @@ def test_call_strips_markdown_before_tts(client: TestClient) -> None:
     assert [t for t, _ in fakes.spoken[1:]] == [to_speech("109에 전화해 봐."), "혼자 있지 마."]
 
 
+def test_large_amount_is_spoken_to_the_end(client: TestClient) -> None:
+    """만 원이 넘는 금액이 든 답도 통화를 끊지 않고 끝까지 나간다 (#183)."""
+    fakes = use(Fakes(["관리비가 15,000원이야. ", "이번 주에 내."]))
+    with connect(client, ticket()) as ws:
+        start(ws)
+        ws.send_bytes("final:관리비 얼마야?".encode())
+        assert ws.receive_bytes() == "<관리비가 만 오천 원이야.>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == "<이번 주에 내.>".encode()
+        end(ws)
+    assert [t for t, _ in fakes.spoken[1:]] == ["관리비가 만 오천 원이야.", "이번 주에 내."]
+
+
 @pytest.mark.parametrize(
     ("language", "rule"), [("en", "캐주얼한 영어"), ("ja", "タメ口")], ids=["en", "ja"]
 )
