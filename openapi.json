@@ -1636,6 +1636,15 @@
             },
             "type": "array",
             "title": "Decisions"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryFact"
+            },
+            "type": "array",
+            "title": "Memories",
+            "description": "티켓 remember가 true이고 남길 사실이 있을 때만 있다",
+            "default": []
           }
         },
         "type": "object",
@@ -1765,6 +1774,12 @@
             "description": "true면 통화가 끝나거나 끊긴 뒤 요약과 정한 일을 만들어 server가 가져갈 때까지 잠시 둔다",
             "title": "Keepmemo",
             "type": "boolean"
+          },
+          "remember": {
+            "default": false,
+            "description": "keepMemo와 함께 true면 사용자가 말한 오래가는 생활 사실도 요약과 함께 둔다",
+            "title": "Remember",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1837,6 +1852,15 @@
               }
             ],
             "description": "부모 연결(familyId나 parentProfile)이 있는데 가족 지식과 부모 프로필이 이 질문을 다루지 못했을 때만 있다. 자동으로 보내지 않는다"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryFact"
+            },
+            "type": "array",
+            "title": "Memories",
+            "description": "요청의 remember가 true이고 남길 사실이 있을 때만 있다. 저장은 server가 한다",
+            "default": []
           }
         },
         "type": "object",
@@ -1934,6 +1958,12 @@
               }
             ],
             "description": "사용자 본인의 생활 정보. 통화와 같은 모양이다. 없으면 쓰지 않는다"
+          },
+          "remember": {
+            "type": "boolean",
+            "title": "Remember",
+            "description": "true면 이번 메시지에서 사용자가 말한 오래가는 생활 사실을 memories로 돌려준다",
+            "default": false
           }
         },
         "type": "object",
@@ -2948,6 +2978,23 @@
             ],
             "title": "Recentcalls",
             "description": "지난 AI 통화 요약. 최근 것부터"
+          },
+          "memories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memories",
+            "description": "사용자가 전에 직접 말해 기억해 둔 것 (예: 못 먹거나 안 먹는 음식: 오이)"
           }
         },
         "type": "object",
@@ -3087,6 +3134,27 @@
         ],
         "title": "Listening",
         "type": "object"
+      },
+      "MemoryFact": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "FOOD_AVOID(못 먹거나 안 먹는 음식), FOOD_LIKE(좋아하는 음식), HOME_TYPE(사는 집), WASHER(세탁기), COOKTOP(조리기구). 늘어날 수 있으니 모르는 값은 버린다"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "description": "음식이나 물건 이름. 15자 안팎의 낱말이고 문장이 아니다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "MemoryFact",
+        "description": "사용자가 자기 이야기로 직접 말한 오래가는 생활 사실 하나 (ADR 0009). server가 저장한다."
       },
       "NagRequest": {
         "properties": {

@@ -48,7 +48,8 @@ from app.errors import Problem, ProblemError
 from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import life_tag
+from app.life import MemoryFact, life_tag
+from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import untagged
 from app.safety import (
     CRISIS,
@@ -96,6 +97,10 @@ class CallMemoDraft(CallSummary):
     decisions: list[str]
 
 
+class CallMemoFoodDraft(CallMemoDraft, MemoryDraft):
+    """사용자가 음식 이야기를 한 통화에서 기억할 음식 이름도 함께 뽑는 스키마."""
+
+
 # (system, prompt) -> 요약. 스키마에 맞는 응답이 없으면 None. 동기 호출이라 스레드에서 부른다
 Summarize = Callable[[str, str], CallSummary | None]
 
@@ -117,8 +122,8 @@ class CallDeps:
     # AI가 말하는 중에 온 새 말에 멈추고 답한다 (#130). 끄면 모아 뒀다가 말이 끝난 뒤 답한다.
     # 위급한 말에는 이 값과 상관없이 멈춘다
     barge_in: bool = False
-    # 요약을 남기는 통화에서 summarize 대신 쓴다. 정한 일까지 한 번에 뽑는다
-    summarize_memo: Callable[[str, str], CallMemoDraft | None] | None = None
+    # 요약을 남기는 통화에서 summarize 대신 쓴다. 정한 일과 기억할 음식까지 한 번에 뽑는다
+    summarize_memo: Callable[[str, str, type[CallMemoDraft]], CallMemoDraft | None] | None = None
 
 
 CALL_RULE = (
@@ -1229,8 +1234,14 @@ class Call:
             or has_self_harm([*self.ctx.history, *self.history])
         )
 
-    def _keep(self, summary: str = "", decisions: Sequence[str] = ()) -> None:
-        keep(self.ticket.sid, self.ticket.sub, CallMemo(summary=summary, decisions=list(decisions)))
+    def _keep(
+        self,
+        summary: str = "",
+        decisions: Sequence[str] = (),
+        remembered: Sequence[MemoryFact] = (),
+    ) -> None:
+        memo = CallMemo(summary=summary, decisions=list(decisions), memories=list(remembered))
+        keep(self.ticket.sid, self.ticket.sub, memo)
 
     async def keep_memo(self) -> None:
         """end 없이 끊기거나 오류로 끝난 통화의 요약을 남긴다. 켜지 않은 통화면 아무것도 안 한다."""
@@ -1284,19 +1295,25 @@ class Call:
         보내기 전에 남긴다: 앱이 먼저 끊을 수 있다."""
         memo = self.deps.summarize_memo
         if not self.ticket.keep_memo or not memo or self._private():
-            message, _ = await self._summarize(turns, self.deps.summarize, _SUMMARY)
+            message, *_ = await self._summarize(turns, self.deps.summarize, _SUMMARY)
             if self.ticket.keep_memo:
                 self._keep()
             return message
-        message, decisions = await self._summarize(turns, memo, _SUMMARY + _MEMO)
-        self._keep(message.summary, decisions)
+        facts = own_facts(turns, self.ctx.history) if self.ticket.remember else []
+        rules, output, tag = _SUMMARY + _MEMO, CallMemoDraft, ""
+        if asks_food(facts):
+            rules, output, tag = rules + FOOD_RULE, CallMemoFoodDraft, food_tag(facts)
+        message, decisions, foods = await self._summarize(
+            turns, lambda system, prompt: memo(system, prompt + tag, output), rules
+        )
+        self._keep(message.summary, decisions, memories(facts, foods, self.language))
         return message
 
     async def _summarize(
         self, turns: list[ChatTurn], summarize: Summarize, rules: str
-    ) -> tuple[CallSummaryMessage, list[str]]:
-        """앱에 보낼 요약과, 통화에서 정한 일(CallMemoDraft를 돌려주는 요약일 때만)."""
-        empty = CallSummaryMessage(summary="", task_candidates=[]), list[str]()
+    ) -> tuple[CallSummaryMessage, list[str], list[MemoryFact]]:
+        """앱에 보낼 요약, 정한 일(CallMemoDraft일 때만), 음식(CallMemoFoodDraft일 때만)."""
+        empty = CallSummaryMessage(summary="", task_candidates=[]), list[str](), list[MemoryFact]()
         if not any(t.role == "user" for t in turns):
             return empty
         lines = "\n".join(f"{'사용자' if t.role == 'user' else 'AI'}: {t.content}" for t in turns)
@@ -1326,7 +1343,8 @@ class Call:
         decisions = [
             d.strip() for d in found if d.strip() and not chat.blocked(d, language=self.language)
         ]
-        return message, decisions[:5]
+        foods = out.memories if isinstance(out, CallMemoFoodDraft) else None
+        return message, decisions[:5], foods or []
 
     async def _play(self, pcm: bytes) -> None:
         """오디오를 보내고 앱 재생이 끝날 시각을 늘린다.

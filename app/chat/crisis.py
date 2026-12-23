@@ -20,6 +20,18 @@ from app.safety import heard_words
 logger = logging.getLogger(__name__)
 
 
+def _turns(req: ChatRequest) -> list[ChatTurn]:
+    return [
+        ChatTurn(role=t.role, content=expose_danger(t.content))
+        for t in [*req.history, ChatTurn(role="user", content=req.message)]
+    ]
+
+
+def in_danger(req: ChatRequest) -> bool:
+    """이번 메시지나 최근 대화에 위험 신호가 있는지."""
+    return has_danger(_turns(req))
+
+
 def with_crisis_line(
     req: ChatRequest, events: Iterator[ChatDelta | ChatDone]
 ) -> Iterator[ChatDelta | ChatDone]:
@@ -36,10 +48,7 @@ def with_crisis_line(
                 sent += event.text
             yield event
     except Exception as e:  # 무엇이 실패하든 위급한 사람에게 오류만 보내지 않는다
-        turns = [
-            ChatTurn(role=t.role, content=expose_danger(t.content))
-            for t in [*req.history, ChatTurn(role="user", content=req.message)]
-        ]
+        turns = _turns(req)
         if not has_danger(turns):
             raise
         # 예외 본문과 traceback에는 대화가 섞일 수 있어 코드나 예외 종류만 남긴다
