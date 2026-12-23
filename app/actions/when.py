@@ -342,6 +342,27 @@ def later(text: str, now: dt.datetime) -> dt.datetime | None:
     return (now + dt.timedelta(minutes=minutes)).replace(second=0, microsecond=0)
 
 
+_HOURS_KO = rf"(?:\d{{1,2}}|{_KO_NATIVE})\s*시간(?:\s*반)?"
+_MINUTES_KO = rf"(?:\d{{1,3}}|{_SINO})\s*분"
+_SPAN_EN = (
+    rf"(?:half an hour|(?:\d{{1,3}}|{_EN_NUMBER})\s*(?:hours?|hrs?|minutes?|mins?)"
+    r"(?:\s+and a half)?)"
+)
+_SOON = re.compile(
+    # "30분 뒤로 미뤄"는 원래 시각에서 세는 말이고, "밥 먹고 30분 뒤"는 지금부터가 아니다
+    rf"(?<![고면]\s)(?<![후음]\s)(?:{_HOURS_KO}(?:\s*{_MINUTES_KO})?|{_MINUTES_KO})\s*"
+    r"(?:뒤|후|있다|이따)(?!\s*로)"
+    rf"|(?:(?:\d{{1,2}}|{_KANJI})時間半?|(?:\d{{1,3}}|{_KANJI})分)後"
+    rf"|\bin\s+{_SPAN_EN}|\b{_SPAN_EN}\s+(?:later|from now)\b"
+)
+
+
+def soon(message: str, now: dt.datetime) -> dt.datetime | None:
+    """말 전체에서 찾은 "30분 뒤". 하나로 정할 수 없으면 None이다."""
+    found = _SOON.findall(_plain(message))
+    return later(found[0], now) if len(found) == 1 else None
+
+
 _NAMED_DAY = r"(?:월|화|수|목|금|토|일)요일|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _EVERY = (
     (1, re.compile(rf"(?P<n>\d{{1,3}}|{_SINO})\s*일\s*(?:마다|에\s*한\s*번)")),
@@ -380,3 +401,15 @@ def every(text: str) -> int | None:
     except Unclear:
         return None
     return next((days for days, p in _EVERY_NAMED if p.search(text)), None)
+
+
+_WEEKLY_ON = re.compile(
+    rf"매\s*주\s*(?P<ko>[월화수목금토일]\s*요일)|(?P<ko2>[월화수목금토일]\s*요일)\s*마다"
+    rf"|\bevery\s+(?P<en>{_NAMED_DAY})|毎週の?(?P<ja>[月火水木金土日]曜)"
+)
+
+
+def first_weekly_day(message: str, today: dt.date) -> dt.date | None:
+    """ "매주 월요일"의 첫 날. 요일이 없거나 여럿이면 None이다."""
+    found = [next(g for g in m.groups() if g) for m in _WEEKLY_ON.finditer(_plain(message))]
+    return day(found[0], today, "add") if len(found) == 1 else None

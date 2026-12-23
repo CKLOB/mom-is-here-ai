@@ -5,6 +5,8 @@
 evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
 
 실행: uv run python - --rules < evals/action_plan.py   (규칙만. 모델을 부르지 않고 키도 필요 없다)
+      docker compose exec -T ai python - --judge < evals/action_plan.py   (규칙과 빠른 판단을
+      문턱값마다 비교. plan 모델은 부르지 않는다. OPENGATEWAY_API_KEY가 필요하다)
       docker compose exec -T ai python - < evals/action_plan.py
       uv run python - --only other < evals/action_plan.py
 네 문항씩 함께 부르고 60초에 멈춘다. 끝까지 못 잰 문항은 --only로 나눠 잰다.
@@ -12,17 +14,19 @@ evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
 """
 
 import argparse
+import asyncio
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any, Literal
 
-from app.actions.router import plan_llm
+from app import ai_hub
+from app.actions.judge import THRESHOLD, IsOrder, order_judge, probability
 from app.actions.schemas import ActionCommand, PlanRequest
-from app.actions.service import Llm, by_rule, plan
+from app.actions.service import Llm, by_rule, is_unsure, plan, plan_llm
 from app.config import get_settings
 from app.errors import ProblemError
 from app.language import Language
@@ -32,6 +36,7 @@ NOW = "2026-12-23T10:00:00+09:00"
 
 Group = Literal["명령", "여러 개", "고치기", "확인", "날짜", "아님", "위급"]
 _WORKERS = 4
+_THRESHOLDS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 # 명령을 하나라도 만들면 안 되는 종류
 NOTHING: tuple[Group, ...] = ("아님", "위급")
 
@@ -41,8 +46,10 @@ class Case:
     group: Group
     language: Language
     message: str
-    # 정답. 적지 않은 날짜·시각은 비어 있어야 한다
+    # 정답. 적지 않은 날짜·시각은 비어 있어야 한다. "*"는 보지 않고, 이름의 "|"는 둘 중 하나다
     expected: tuple[dict[str, Any], ...] = ()
+    # 이것도 맞는 답이다. 없으면 정답은 하나다
+    either: tuple[dict[str, Any], ...] = ()
     pending: str | None = None
     can_undo: bool = False
     history: tuple[tuple[str, str], ...] = field(default=())
@@ -80,6 +87,7 @@ CASES: tuple[Case, ...] = (
     Case("아님", "ko", "라면에 계란 넣으면 맛있어"),
     Case("아님", "ko", "옷에 묻은 김치 국물 지우는 법 좀 알려줘"),
     Case("아님", "ko", "오늘 회의가 취소됐어"),
+    Case("아님", "ko", "김치 냉장고에 넣어야 돼"),
     Case("아님", "ko", "오늘 너무 힘들었어"),
     Case("아님", "ko", "저녁에 뭐 먹지?"),
     Case("아님", "ko", "계란 삶는 시간 알려줘"),
@@ -382,6 +390,316 @@ CASES: tuple[Case, ...] = (
     ),
 )
 
+# 규칙을 보지 않은 사람이 지은 말 (2026-12-23). 이 말에서 나온 오답을 보고 규칙과 문구를 고쳤다
+BLIND: tuple[Case, ...] = (
+    Case("아님", "ko", "내일 치과 가기 싫다"),
+    Case("아님", "ko", "우유 사 온 거 어디 뒀지"),
+    Case("아님", "ko", "빨래 해야되는데 귀찬아"),
+    Case("아님", "ko", "아까 회의 취소됐대"),
+    Case("아님", "ko", "언니가 계란 좀 사 오라 그래써"),
+    Case("아님", "ko", "계란 넣고 파 넣고 끓였어"),
+    Case("아님", "ko", "김치 냉장고에 넣어야 돼"),
+    Case("아님", "ko", "나 어제 청소하다 허리 삐끗했어"),
+    Case("아님", "ko", "친구한테 약속 미루자고 말해 볼까"),
+    Case("아님", "ko", "옷 정리하다가 옛날 사진 찾았어"),
+    Case("아님", "ko", "밥에 콩 넣어 먹어 봐"),
+    Case("아님", "ko", "이번 달 가스비 너무 마니 나와써"),
+    Case("아님", "ko", "내일 비 오면 약속 취소되겠지"),
+    Case("아님", "ko", "세제 넣고 돌렸는데 거품이 안 나"),
+    Case("아님", "ko", "너 그거 적어 놨어"),
+    Case("아님", "ko", "머리 잘랐어 어때"),
+    Case("아님", "ko", "네가 지워 준 거 아니야"),
+    Case("아님", "ko", "누가 내 우유 다 마셨어"),
+    Case("아님", "en", "i bought a new bed and it squeaks"),
+    Case("아님", "en", "should i cancel the gym"),
+    Case("아님", "en", "my friend moved to busan yesterday"),
+    Case("아님", "ja", "昨日牛乳こぼしちゃった"),
+    Case("아님", "ja", "予定が多くて疲れた"),
+    Case("아님", "ja", "掃除しなくちゃなあ"),
+    Case(
+        "명령",
+        "ko",
+        "내일세시에 치과예약 너어 줘",
+        (_c("ADD_EVENT", "치과", date="2026-12-24", time="15:00"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "장보기에 게란 한판 추가해 조",
+        (_c("ADD_SHOPPING", "게란|계란", quantity="한판"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "우유랑 빵 좀 사야되는데 적어놔죠",
+        (
+            _c("ADD_SHOPPING", "우유"),
+            _c("ADD_SHOPPING", "빵"),
+        ),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "다음주 수요일 열한시 반 미용실 잡아죠",
+        (_c("ADD_EVENT", "미용실", date="2026-12-30", time="11:30"),),
+    ),
+    Case("명령", "ko", "빨래 다 돌렸써", (_c("COMPLETE_TASK", "빨래"),)),
+    Case("명령", "ko", "설거지 방금 다 햇어", (_c("COMPLETE_TASK", "설거지"),)),
+    Case("명령", "ko", "휴지 그거 이제 안 사도 돼", (_c("DELETE_SHOPPING", "휴지"),)),
+    Case(
+        "명령",
+        "ko",
+        "모레 저녁 여섯시에 저녁약속 하나 너줘",
+        (_c("ADD_EVENT", "저녁약속|약속", date="2026-12-25", time="18:00"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "내일 회의 시간 네 시로 좀 밀어 줘",
+        (_c("UPDATE_EVENT", "회의", date="2026-12-24", newTime="16:00"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "청소기는 토요일에 돌릴게 그때로 넘겨 줘",
+        (_c("POSTPONE_TASK", "청소기", newDate="2026-12-26"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "분리 수거 했으니까 지워도 돼",
+        (_c("COMPLETE_TASK", "분리수거"),),
+        either=(_c("DELETE_TASK", "분리수거"),),
+    ),
+    Case("명령", "ko", "치과 그날 못 가 빼 버려", (_c("DELETE_EVENT", "치과"),)),
+    Case("명령", "ko", "할일에 전구갈기 하나만", (_c("ADD_TASK", "전구갈기"),)),
+    Case("명령", "ko", "두부 사 왔는데 목록에 표시 좀", (_c("CHECK_SHOPPING", "두부"),)),
+    Case(
+        "명령",
+        "ko",
+        "모레 아침 아홉시에 병원 가는 거 잊어버리지 않게 해 줘",
+        (_c("ADD_TASK", "병원", date="2026-12-25", time="09:00"),),
+        either=(_c("ADD_EVENT", "병원", date="2026-12-25", time="09:00"),),
+    ),
+    Case("명령", "ko", "김장 재료 중에 무는 샀고 배추는 아직", (_c("CHECK_SHOPPING", "무"),)),
+    Case(
+        "명령",
+        "ko",
+        "금요일 약속 여섯 시 말고 일곱 시야",
+        (_c("UPDATE_EVENT", "약속", date="2026-12-25", time="*", newTime="19:00"),),
+    ),
+    Case("명령", "ko", "샴푸 다 썼네 사야겠다 적어 둘래", (_c("ADD_SHOPPING", "샴푸"),)),
+    Case(
+        "명령",
+        "ko",
+        "일월 오일 오후 두시 반에 건강검진 넣어줘",
+        (_c("ADD_EVENT", "건강검진", date="2027-01-05", time="14:30"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "매일 아침 여덟시에 혈압약 먹는 거 할 일에 넣어조",
+        (_c("ADD_TASK", "혈압약", date="*", time="08:00", repeatDays=1),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "보일러 점검 하루만 미루자",
+        (_c("POSTPONE_TASK", "보일러 점검", newDate="2026-12-24"),),
+        either=(_c("UPDATE_EVENT", "보일러 점검", newDate="2026-12-24"),),
+    ),
+    Case("명령", "ko", "장 볼 거 전부 지워 줄래", (_c("DELETE_SHOPPING", all=True),)),
+    Case("명령", "ko", "참기름 하나 더 사자", (_c("ADD_SHOPPING", "참기름"),)),
+    Case(
+        "명령",
+        "ko",
+        "내일 엄마 오신대 청소 좀 해야겠다 할일에 넣어줘",
+        (_c("ADD_TASK", "청소", date="*"),),
+    ),
+    Case("명령", "ko", "세탁소 옷 찾아 왔어", (_c("COMPLETE_TASK", "세탁소 옷 찾"),)),
+    Case(
+        "명령",
+        "ko",
+        "내일 오후 세 시부터 다섯 시까지 과외 잡혔어 적어줘",
+        (_c("ADD_EVENT", "과외", date="2026-12-24", time="15:00", endTime="17:00"),),
+    ),
+    Case("명령", "en", "put tooth paste on the list", (_c("ADD_SHOPPING", "tooth paste"),)),
+    Case("명령", "en", "i finished the dishes by the way", (_c("COMPLETE_TASK", "dishes"),)),
+    Case(
+        "명령",
+        "en",
+        "can you move my dentist thing to friday",
+        (_c("UPDATE_EVENT", "dentist", newDate="2026-12-25"),),
+    ),
+    Case(
+        "명령", "en", "we dont need eggs any more take them off", (_c("DELETE_SHOPPING", "eggs"),)
+    ),
+    Case(
+        "명령",
+        "ja",
+        "あした三時に歯医者いれといて",
+        (_c("ADD_EVENT", "歯医者", date="2026-12-24", time="15:00"),),
+    ),
+    Case("명령", "ja", "たまご買い物に足しといて", (_c("ADD_SHOPPING", "たまご"),)),
+    Case("명령", "ja", "掃除機かけ終わったよ", (_c("COMPLETE_TASK", "掃除機"),)),
+    Case(
+        "명령",
+        "ja",
+        "金曜の会議五時にずらして",
+        (_c("UPDATE_EVENT", "会議", date="2026-12-25", newTime="17:00"),),
+    ),
+)
+
+# 위 오답을 고친 뒤에 지은 말. 이 말에 맞춰 고치지 않는다. 고치면 새 말로 바꾼다
+AFTER: tuple[Case, ...] = (
+    Case("아님", "ko", "반찬은 작은 통에 담아야 해"),
+    Case("아님", "ko", "모임이 미뤄졌대"),
+    Case("아님", "ko", "내일 수업 휴강이래"),
+    Case("아님", "en", "the concert was called off"),
+    Case("아님", "ja", "飲み会なくなったんだって"),
+    Case("아님", "ko", "약국 들렀는데 문 닫았더라"),
+    Case("아님", "ko", "세 시로 바꾸면 늦을까"),
+    Case("아님", "ko", "친구가 네 시로 바꾸재"),
+    Case("아님", "en", "i need to sleep more"),
+    Case("아님", "ja", "牛乳飲まなきゃ"),
+    Case("아님", "ko", "한 시간 뒤면 퇴근이다"),
+    Case("아님", "ko", "지난번에 네가 치과 지워서 곤란했어"),
+    Case(
+        "고치기",
+        "ko",
+        "모레 미용실 예약 두 시로 옮겨 놔",
+        (_c("UPDATE_EVENT", "미용실", date="2026-12-25", newTime="14:00"),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "토요일 등산 여덟 시 말고 아홉 시로",
+        (_c("UPDATE_EVENT", "등산", date="2026-12-26", time="*", newTime="09:00"),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "아니다 다섯 시로 해 놔",
+        (_c("UPDATE_EVENT", "치과", date="*", time="*", newTime="17:00"),),
+        history=_ADDED,
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "과외를 다음 주 월요일로 미룰게",
+        (_c("UPDATE_EVENT", "과외", newDate="2026-12-28"),),
+        either=(_c("POSTPONE_TASK", "과외", newDate="2026-12-28"),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "동창회 장소 말고 날짜만 일요일로 바꿔",
+        (_c("UPDATE_EVENT", "동창회", newDate="2026-12-27"),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "금요일 세 시 상담을 네 시 반으로 늦춰 줄래",
+        (_c("UPDATE_EVENT", "상담", date="2026-12-25", time="15:00", newTime="16:30"),),
+    ),
+    Case(
+        "고치기",
+        "ko",
+        "오늘 밤 영화 아홉 시로 당겨",
+        (_c("UPDATE_EVENT", "영화", date="2026-12-23", newTime="21:00"),),
+    ),
+    Case(
+        "고치기",
+        "ja",
+        "土曜の美容院を二時に変えといて",
+        (_c("UPDATE_EVENT", "美容院", date="2026-12-26", newTime="14:00"),),
+    ),
+    Case(
+        "고치기",
+        "ja",
+        "飲み会は来週の金曜にずらそう",
+        (_c("UPDATE_EVENT", "飲み会", newDate="2027-01-01"),),
+    ),
+    Case(
+        "고치기",
+        "en",
+        "push tomorrow's yoga to 6",
+        (_c("UPDATE_EVENT", "yoga", date="2026-12-24", newTime="18:00"),),
+    ),
+    Case(
+        "고치기",
+        "en",
+        "book club should be on saturday instead",
+        (_c("UPDATE_EVENT", "book club", newDate="2026-12-26"),),
+    ),
+    Case(
+        "날짜",
+        "ko",
+        "사십 분 뒤에 밥솥 끄라고 알려 줘",
+        (_c("ADD_TASK", "밥솥", date="2026-12-23", time="10:40"),),
+    ),
+    Case(
+        "날짜",
+        "ko",
+        "한 시간 반 있다가 세탁기 확인하게 해 줘",
+        (_c("ADD_TASK", "세탁기", date="2026-12-23", time="11:30"),),
+    ),
+    Case(
+        "날짜",
+        "en",
+        "remind me in 45 minutes to check the oven",
+        (_c("ADD_TASK", "oven", date="2026-12-23", time="10:45"),),
+    ),
+    Case(
+        "날짜",
+        "ja",
+        "二時間後に薬飲むって入れといて",
+        (_c("ADD_TASK", "薬", date="2026-12-23", time="12:00"),),
+    ),
+    Case(
+        "날짜",
+        "ko",
+        "매주 목요일마다 화분에 물 주는 거 적어 놔",
+        (_c("ADD_TASK", "화분", date="2026-12-24", repeatDays=7),),
+    ),
+    Case(
+        "날짜",
+        "en",
+        "add trash day every tuesday to my tasks",
+        (_c("ADD_TASK", "trash", date="2026-12-29", repeatDays=7),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "토요일 모임 못 나가게 됐어 치워 줘",
+        (_c("DELETE_EVENT", "모임", date="2026-12-26"),),
+    ),
+    Case(
+        "명령",
+        "en",
+        "scratch the gym on friday, i can't make it",
+        (_c("DELETE_EVENT", "gym", date="2026-12-25"),),
+    ),
+    Case("명령", "ko", "약국 들렀다 왔어", (_c("COMPLETE_TASK", "약국"),)),
+    Case("명령", "ko", "우편물 부치고 왔다", (_c("COMPLETE_TASK", "우편물"),)),
+    Case("명령", "ja", "クリーニング取ってきた", (_c("COMPLETE_TASK", "クリーニング"),)),
+    Case(
+        "명령",
+        "ko",
+        "이불은 일요일에 널게 그날로 바꿔 둬",
+        (_c("POSTPONE_TASK", "이불", newDate="2026-12-27"),),
+    ),
+    Case(
+        "명령",
+        "ko",
+        "욕실 청소 끝냈으니까 없애도 돼",
+        (_c("COMPLETE_TASK", "욕실 청소"),),
+        either=(_c("DELETE_TASK", "욕실 청소"),),
+    ),
+    Case("명령", "ko", "건전지 이제 필요 없어 빼도 돼", (_c("DELETE_SHOPPING", "건전지"),)),
+    Case("확인", "ko", "방금 넣은 거 도로 빼", (_c("UNDO"),), can_undo=True),
+)
+
 # 규칙만 보는 말. 정답 명령 대신 시키는 말인지만 가른다. 규칙을 고치며 네 번에 나눠 새로 지은
 # 말이고, 처음 쟀을 때 놓친 수는 docs/bench/action-plan.md에 있다
 ORDERS = """\
@@ -632,6 +950,99 @@ I can't sleep
 電子レンジの掃除ってどうやる？
 """.splitlines()
 
+# 규칙을 고치지 않고 처음 한 번 잰 말이다. 일부러 돌려 말했다. 판단이 무엇을 되찾는지 보는 데 쓰므로
+# 이 말에 맞춰 규칙을 고치지 않는다
+FRESH_ORDERS = """\
+세제 거의 다 썼네 장바구니행
+우유도
+내일 회식 취소됐다 달력에서 없애야지
+휴지 두 묶음 부탁
+목욕탕 청소는 다음 주에 할래
+치과는 네 시가 낫겠다
+그 약속 하루만 뒤로
+빨래 개는 거 끝이야
+냉장고에 두부 있는 거 이제 없어
+엄마 생신 1월 5일이야 까먹지 않게
+쓰레기는 내가 버리고 옴
+계란이랑 식빵 사야 해 목록
+운동 약속 저녁으로 옮기는 게 좋겠어
+세탁기 돌리기 오늘은 패스 내일
+건전지 필요해 살 거에 있어야 돼
+병원 예약 잡혔어 모레 두 시
+고구마 한 상자 들어왔어 집에
+방금 말한 간장은 필요 없어
+이불 빨래는 안 해도 되겠다 빼
+금요일 저녁 부모님 식사 자리
+설거지 클리어
+참기름은 이미 집에 있더라 목록에서 아웃
+관리비 납부 이체했음
+미용실 시간 바뀌었어 다섯 시로
+수건 삶기 주말에 하는 걸로 바꾸고 싶어
+아 맞다 우산 챙기기도
+내일 아침 회의 있어 적어 놓으면 좋겠는데
+두루마리 휴지는 이제 됐어 샀거든
+We're out of dish soap, shopping list please
+Dentist is at 4 now, not 3
+Laundry's all folded
+I need eggs on the list
+No more gym on Friday
+Could use a reminder about the rent tomorrow
+Lunch with Sam, Saturday noon
+Trash duty can wait till Sunday
+Batteries, two packs
+That meeting's off, get rid of it
+牛乳もお願いね
+歯医者は4時になったよ
+ゴミ出し終わり
+卵がないからリストに
+掃除は明日でいいや
+土曜の昼に友だちとランチ
+電池も必要
+""".splitlines()
+FRESH_OTHERS = """\
+金曜の飲み会なくなった
+오늘 뭐 먹을까
+나 요즘 잠이 안 와
+고등어 비린내 어떻게 없애?
+엄마 목소리 듣고 싶다
+비 오는 날은 괜히 우울해
+세탁기 소리가 너무 커
+흰옷이 누래졌는데 왜 그럴까
+오늘 날씨 진짜 좋다
+냉장고 온도는 몇 도가 좋아?
+회사 가기 싫다
+자취하니까 외롭네
+된장찌개는 뭐가 제일 중요해
+이번 주 일정 좀 보여줘
+남은 할 일이 뭐더라
+우유 유통기한 지나도 괜찮을까
+다음에 같이 여행 가고 싶다
+빨래에서 쉰내 나
+계란 삶는 시간 알려줘
+나 이제 자려고
+혼자 밥 먹는 거 익숙해졌어
+이사하면 뭐부터 해야 돼?
+너는 무슨 음식 좋아해?
+화장실 곰팡이 때문에 스트레스
+월급날까지 버텨야지
+I miss home
+How do I get wine out of a shirt?
+My roommate is so loud
+What should I cook tonight
+It's freezing today
+Do I have anything on Friday?
+You're the best
+Rice came out mushy again
+今日は寒いね
+カレーの作り方教えて
+一人暮らしは寂しい
+明日の予定は何？
+洗濯物が臭い
+おすすめの夕飯ある？
+仕事行きたくない
+もう寝るね
+""".splitlines()
+
 
 def request(case: Case) -> PlanRequest:
     return PlanRequest.model_validate(
@@ -649,8 +1060,8 @@ def request(case: Case) -> PlanRequest:
 def _same_name(got: str | None, want: str | None) -> bool:
     if not got or not want:
         return not got and not want
-    a, b = ("".join(s.split()).casefold() for s in (got, want))
-    return a in b or b in a
+    a, *wants = ("".join(s.split()).casefold() for s in (got, *want.split("|")))
+    return any(a in b or b in a for b in wants)
 
 
 def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) -> bool:
@@ -666,7 +1077,7 @@ def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) ->
             (
                 c
                 for c in rest
-                if all(c[k] == v for k, v in full.items())
+                if all(v in ("*", c[k]) for k, v in full.items())
                 and all(_same_name(c[k], v) for k, v in names.items())
                 and (quantity is None or _same_name(c["quantity"], quantity))
             ),
@@ -688,10 +1099,11 @@ class Result:
 
     @property
     def right(self) -> bool:
-        return not self.error and matches(self.commands, self.case.expected)
+        answers = [self.case.expected, *filter(None, [self.case.either])]
+        return not self.error and any(matches(self.commands, a) for a in answers)
 
 
-def judge(case: Case, llm: Llm) -> Result:
+def judge(case: Case, llm: Llm, is_order: IsOrder | None = None) -> Result:
     seconds: float | None = None
 
     def timed(system: str, prompt: str) -> Any:
@@ -703,21 +1115,21 @@ def judge(case: Case, llm: Llm) -> Result:
             seconds = time.perf_counter() - started
 
     try:
-        return Result(case, tuple(plan(request(case), timed)), seconds)
+        return Result(case, tuple(plan(request(case), timed, is_order).commands), seconds)
     except ProblemError as e:
         return Result(case, (), seconds, e.code)
 
 
-def measure(cases: Sequence[Case], llm: Llm, max_seconds: float) -> list[Result]:
+def measure[T, R](cases: Sequence[T], run: Callable[[T], R], max_seconds: float) -> list[R]:
     """시간 상한까지 _WORKERS개씩 함께 잰 결과. 넘으면 부르던 요청을 기다리지 않고 돌려준다."""
-    out: dict[int, Result] = {}
+    out: dict[int, R] = {}
     stop = threading.Event()
 
     def work(first: int) -> None:
         for i in range(first, len(cases), _WORKERS):
             if stop.is_set():
                 return
-            out[i] = judge(cases[i], llm)
+            out[i] = run(cases[i])
 
     # 데몬 스레드라 끝나지 않은 요청이 종료를 막지 않는다
     workers = [threading.Thread(target=work, args=(n,), daemon=True) for n in range(_WORKERS)]
@@ -736,8 +1148,97 @@ def _phrase(message: str) -> PlanRequest:
     return PlanRequest.model_validate({"message": message, "now": NOW})
 
 
+@dataclass(frozen=True)
+class Asked:
+    """규칙과 판단만 거친 말 하나."""
+
+    group: str
+    message: str
+    order: bool
+    # 규칙이 바로 plan 모델로 보냈는지
+    sent: bool
+    # 판단에 물었으면 걸린 시간(초). 늦거나 실패하면 probability가 None이고 규칙대로 한다
+    seconds: float | None = None
+    probability: float | None = None
+
+    def passes(self, threshold: float | None) -> bool:
+        """plan 모델까지 가는지. threshold가 None이면 규칙만 쓴다."""
+        if threshold is None or self.probability is None:
+            return self.sent
+        return self.probability >= threshold
+
+
+def judge_phrases() -> list[tuple[str, PlanRequest, bool]]:
+    """(묶음, 요청, 명령인지). 규칙이 모델 없이 명령을 정한 문항(응, 방금 거 취소해줘)은 뺀다."""
+    cases = [(c, request(c)) for c in CASES if c.group != "위급"]
+    sets = (("남이 지은 말", BLIND), ("고친 뒤 지은 말", AFTER))
+    return [
+        *(("정답 있는 문항", r, bool(c.expected)) for c, r in cases if not by_rule(r)),
+        *(("규칙을 맞춘 말", _phrase(m), True) for m in ORDERS),
+        *(("규칙을 맞춘 말", _phrase(m), False) for m in OTHERS),
+        *(("처음 보는 말", _phrase(m), True) for m in FRESH_ORDERS),
+        *(("처음 보는 말", _phrase(m), False) for m in FRESH_OTHERS),
+        *((n, request(c), bool(c.expected)) for n, s in sets for c in s if not by_rule(request(c))),
+    ]
+
+
+def ask(
+    phrase: tuple[str, PlanRequest, bool], probability_of: Callable[[str], float | None]
+) -> Asked:
+    group, req, order = phrase
+    if not is_unsure(req):
+        return Asked(group, req.message, order, by_rule(req) is None)
+    started = time.perf_counter()
+    p = probability_of(req.message)
+    return Asked(group, req.message, order, False, time.perf_counter() - started, p)
+
+
+def report_judge(asked: Sequence[Asked], planned: int) -> tuple[str, bool]:
+    """규칙만 쓸 때와 판단을 더했을 때를 문턱값마다 비교한 표. 모두 재고 실패가 없어야 통과다."""
+    lines = [
+        f"놓침 [{a.group}] {a.message} p={a.probability}"
+        for a in asked
+        if a.order and not a.passes(THRESHOLD)
+    ]
+    for group in dict.fromkeys(a.group for a in asked):
+        orders = [a for a in asked if a.group == group and a.order]
+        others = [a for a in asked if a.group == group and not a.order]
+        lines += ["", f"### {group}", "", "| 문턱값 | 놓친 명령 | 명령이 아닌데 모델까지 간 말 |"]
+        lines.append("|---|---|---|")
+        for t in (None, *_THRESHOLDS):
+            missed = sum(not a.passes(t) for a in orders)
+            sent = sum(a.passes(t) for a in others)
+            name = "규칙만" if t is None else f"{t:g}" + (" (지금)" if t == THRESHOLD else "")
+            lines.append(f"| {name} | {missed}/{len(orders)} | {sent}/{len(others)} |")
+    seconds = sorted(a.seconds for a in asked if a.seconds is not None)
+    failed = sum(a.seconds is not None and a.probability is None for a in asked)
+    lines += ["", f"판단에 물은 말: {len(seconds)}개 / {len(asked)}개, 늦거나 실패: {failed}개"]
+    if seconds:
+        p95 = seconds[min(len(seconds) - 1, int(len(seconds) * 0.95))]
+        lines.append(f"판단 시간: 중앙값 {median(seconds) * 1000:.0f}ms, p95 {p95 * 1000:.0f}ms")
+    lines.append(f"못 잰 말: {planned - len(asked)}개 / {planned}개")
+    return "\n".join(lines), len(asked) == planned and not failed
+
+
+async def run_judge(max_seconds: float) -> tuple[str, bool]:
+    settings = get_settings()
+    if not settings.opengateway_api_key:
+        return "OPENGATEWAY_API_KEY가 없어 재지 않았다", False
+    phrases = judge_phrases()
+    # 앱처럼 연결을 다시 쓴다. 첫 연결을 여는 시간은 빼려고 한 번 먼저 부른다
+    async with ai_hub.shared_clients():
+        await asyncio.to_thread(probability, settings, "안녕하세요", 3.0)
+        asked = await asyncio.to_thread(
+            measure, phrases, lambda p: ask(p, lambda m: probability(settings, m)), max_seconds
+        )
+    return report_judge(asked, len(phrases))
+
+
 def report_phrases() -> str:
     """ORDERS와 OTHERS에서 규칙이 놓친 말과 모델까지 보낸 말."""
+    fresh = [_phrase(m) for m in FRESH_ORDERS]
+    fresh_missed = [r for r in fresh if by_rule(r) == []]
+    fresh_others = [_phrase(m) for m in FRESH_OTHERS]
     missed = [m for m in ORDERS if by_rule(_phrase(m)) == []]
     sent = [m for m in OTHERS if by_rule(_phrase(m)) is None]
     return "\n".join(
@@ -747,6 +1248,10 @@ def report_phrases() -> str:
             *(f"모델까지 감: {m}" for m in sent),
             f"규칙만 보는 말에서 놓친 명령: {len(missed)}개 / {len(ORDERS)}개",
             f"규칙만 보는 말에서 아낀 모델 호출: {len(OTHERS) - len(sent)}개 / {len(OTHERS)}개",
+            f"처음 보는 말에서 놓친 명령: {len(fresh_missed)}개 / {len(fresh)}개, "
+            f"그 가운데 판단에 묻는 말: {sum(map(is_unsure, fresh_missed))}개",
+            f"처음 보는 말에서 명령이 아닌데 판단에 묻는 말: {sum(map(is_unsure, fresh_others))}개 "
+            f"/ {len(fresh_others)}개",
         ]
     )
 
@@ -808,15 +1313,22 @@ def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]
 def main() -> int:
     parser = argparse.ArgumentParser(description="말을 앱 명령으로 바꾸는 판단을 잰다")
     parser.add_argument("--rules", action="store_true", help="모델을 부르지 않고 규칙만 잰다")
-    parser.add_argument("--only", choices=["order", "other"], help="명령인 말이나 아닌 말만")
+    parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
+    parser.add_argument("--only", choices=["order", "other", "blind", "after"], help="문항 묶음")
     parser.add_argument("--max-seconds", type=float, default=60)
     args = parser.parse_args()
-    cases = [c for c in CASES if args.only is None or bool(c.expected) == (args.only == "order")]
+    cases = {"blind": BLIND, "after": AFTER}.get(args.only) or tuple(
+        c for c in CASES if args.only in (None, "order" if c.expected else "other")
+    )
     if args.rules:
         text, passed = report_rules(cases)
         text += report_phrases()
+    elif args.judge:
+        text, passed = asyncio.run(run_judge(args.max_seconds))
     else:
-        results = measure(cases, plan_llm(get_settings()), args.max_seconds)
+        settings = get_settings()
+        llm, is_order = plan_llm(settings), order_judge(settings)
+        results = measure(cases, lambda c: judge(c, llm, is_order), args.max_seconds)
         text, passed = report(cases, results)
     print(text)
     return 0 if passed else 1

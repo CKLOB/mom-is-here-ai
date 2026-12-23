@@ -55,3 +55,10 @@ class PlanResponse(CamelModel):
     commands: list[ActionCommand] = Field(
         max_length=5, description="말한 차례대로. 시킨 일이 없으면 빈 목록"
     )
+    truncated: bool = Field(
+        default=False,
+        description=(
+            "시킨 일이 5개를 넘어 뒤의 것을 뺐는지. `/v1/chat`의 `actionsTruncated`로 그대로 "
+            "넘기면 답변이 나머지는 하지 못했다고 말한다"
+        ),
+    )
