@@ -1135,20 +1135,23 @@ def test_stop_word_while_ai_speaks_interrupts_immediately(client: TestClient) ->
     assert fakes.cancelled == 1
 
 
-def test_short_urgent_word_while_speaking_is_not_dropped(client: TestClient) -> None:
-    """ "살려줘"처럼 짧아도 맞장구·끊기 말·에코가 아니면 큐에 쌓아 이어서 답한다."""
+def test_short_urgent_word_while_speaking_stops_ai_and_is_answered(client: TestClient) -> None:
+    """ "살려줘"는 끼어들기 설정이 꺼져 있어도 AI의 말을 바로 멈추고 답한다 (#130)."""
     fakes = use(Fakes([f"{ANSWERS['ko']} ", HANG], ["괜찮아?"]))
     with connect(client, ticket()) as ws:
         start(ws)
+        time.sleep(0.05)  # 시작 안내는 끊기지 않는다. 가짜 안내의 재생(몇 ms)이 끝나기를 기다린다
         ws.send_bytes(b"final:q1")
         ws.receive_bytes()
         ws.receive_json()  # latency
         ws.send_bytes("final:살려줘".encode())
-        time.sleep(0.05)
-        fakes.release_hang()
+        assert ws.receive_json() == {"type": "interrupt"}
         assert ws.receive_bytes() == "<괜찮아?>".encode()
+        ws.receive_json()  # latency
+        assert ws.receive_bytes() == f"<{service.EMERGENCY_LINE['119']['ko']}>".encode()
         end(ws)
     assert questions(fakes) == ["q1", "살려줘"]
+    assert fakes.cancelled == 1
 
 
 def test_silence_prompts_twice_then_ends_call(
