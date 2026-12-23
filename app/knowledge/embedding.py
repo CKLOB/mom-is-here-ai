@@ -18,9 +18,6 @@ from app.errors import ProblemError
 EmbedInput = Literal["document", "query"]
 Embed = Callable[[list[str], EmbedInput], list[list[float]]]
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.StreamHandler())
-logger.setLevel(logging.INFO)
-logger.propagate = False
 
 
 def create_voyage_embedder(model: str, api_key: str | None = None) -> Embed:

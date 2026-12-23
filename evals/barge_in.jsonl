@@ -1,0 +1,88 @@
+{"id": "ko-question-1", "language": "ko", "kind": "question", "text": "아니 이불은 어떻게 빨아?"}
+{"id": "ko-question-2", "language": "ko", "kind": "question", "text": "그럼 식초는 얼마나 넣어야 돼"}
+{"id": "ko-question-3", "language": "ko", "kind": "question", "text": "근데 그거 냉장고에 넣어도 돼?"}
+{"id": "ko-question-4", "language": "ko", "kind": "question", "text": "몇 분이나 끓여야 하는데?"}
+{"id": "ko-question-5", "language": "ko", "kind": "question", "text": "왜 찬물로 하면 안 되는 거야"}
+{"id": "ko-correction-1", "language": "ko", "kind": "correction", "text": "아니 그거 말고 세탁조 청소 말이야"}
+{"id": "ko-correction-2", "language": "ko", "kind": "correction", "text": "내 말은 전기밥솥 얘기였어"}
+{"id": "ko-correction-3", "language": "ko", "kind": "correction", "text": "아니야 나 지금 자취방에 있어"}
+{"id": "ko-correction-4", "language": "ko", "kind": "correction", "text": "그게 아니라 국이 너무 짜다고"}
+{"id": "ko-correction-5", "language": "ko", "kind": "correction", "text": "아니 엄마 말고 아빠한테 물어본 거야"}
+{"id": "ko-topic-1", "language": "ko", "kind": "topic", "text": "근데 나 내일 면접 있어"}
+{"id": "ko-topic-2", "language": "ko", "kind": "topic", "text": "참 나 어제 감기 걸렸어"}
+{"id": "ko-topic-3", "language": "ko", "kind": "topic", "text": "그건 됐고 저녁 뭐 먹을지 골라 줘"}
+{"id": "ko-topic-4", "language": "ko", "kind": "topic", "text": "아 맞다 월세 언제 내야 하지"}
+{"id": "ko-topic-5", "language": "ko", "kind": "topic", "text": "다른 얘긴데 나 요즘 잠이 안 와"}
+{"id": "ko-unfinished-1", "language": "ko", "kind": "unfinished", "text": "아니 그러면 이불은"}
+{"id": "ko-unfinished-2", "language": "ko", "kind": "unfinished", "text": "근데 있잖아 그때 말한 거"}
+{"id": "ko-unfinished-3", "language": "ko", "kind": "unfinished", "text": "잠깐 그러면 소금을 먼저"}
+{"id": "ko-unfinished-4", "language": "ko", "kind": "unfinished", "text": "엄마 나 궁금한 게 하나"}
+{"id": "ko-unfinished-5", "language": "ko", "kind": "unfinished", "text": "아니 내가 하려던 말은 그"}
+{"id": "ko-backchannel-1", "language": "ko", "kind": "backchannel", "text": "그런 줄은 전혀 몰랐네"}
+{"id": "ko-backchannel-2", "language": "ko", "kind": "backchannel", "text": "오 그거 괜찮은데"}
+{"id": "ko-backchannel-3", "language": "ko", "kind": "backchannel", "text": "어 듣고 있어 계속 말해"}
+{"id": "ko-backchannel-4", "language": "ko", "kind": "backchannel", "text": "역시 엄마 말이 다 맞네"}
+{"id": "ko-backchannel-5", "language": "ko", "kind": "backchannel", "text": "아 그래서 그랬던 거구나"}
+{"id": "ko-backchannel-6", "language": "ko", "kind": "backchannel", "text": "아 신기하다 진짜"}
+{"id": "ko-backchannel-7", "language": "ko", "kind": "backchannel", "text": "응 그렇게 해 볼게"}
+{"id": "ko-self_talk-1", "language": "ko", "kind": "self_talk", "text": "리모컨을 어디 뒀더라"}
+{"id": "ko-self_talk-2", "language": "ko", "kind": "self_talk", "text": "아이고 허리야 힘들다"}
+{"id": "ko-self_talk-3", "language": "ko", "kind": "self_talk", "text": "어디 보자 가위가 여기 있었는데"}
+{"id": "ko-self_talk-4", "language": "ko", "kind": "self_talk", "text": "아 배고프다 진짜"}
+{"id": "ko-self_talk-5", "language": "ko", "kind": "self_talk", "text": "에이 또 흘렸네 이거"}
+{"id": "ko-self_talk-6", "language": "ko", "kind": "self_talk", "text": "비 오네 창문 닫아야겠다"}
+{"id": "ko-self_talk-7", "language": "ko", "kind": "self_talk", "text": "이게 왜 안 열리지 참"}
+{"id": "ko-aside-1", "language": "ko", "kind": "aside", "text": "야 문 좀 닫고 들어와"}
+{"id": "ko-aside-2", "language": "ko", "kind": "aside", "text": "나 지금 통화 중이야 이따 얘기해"}
+{"id": "ko-aside-3", "language": "ko", "kind": "aside", "text": "네 여기 앞에 세워 주세요"}
+{"id": "ko-aside-4", "language": "ko", "kind": "aside", "text": "봉투는 안 주셔도 돼요"}
+{"id": "ko-aside-5", "language": "ko", "kind": "aside", "text": "민수야 그거 만지지 마"}
+{"id": "ko-aside-6", "language": "ko", "kind": "aside", "text": "택배는 문 앞에 놔 주세요"}
+{"id": "en-question-1", "language": "en", "kind": "question", "text": "what about the blankets though"}
+{"id": "en-question-2", "language": "en", "kind": "question", "text": "how long should I boil it for?"}
+{"id": "en-question-3", "language": "en", "kind": "question", "text": "can I use vinegar instead"}
+{"id": "en-correction-1", "language": "en", "kind": "correction", "text": "no I meant the washing machine"}
+{"id": "en-correction-2", "language": "en", "kind": "correction", "text": "that's not what I asked about"}
+{"id": "en-correction-3", "language": "en", "kind": "correction", "text": "no no I'm at my own place now"}
+{"id": "en-topic-1", "language": "en", "kind": "topic", "text": "by the way I have an interview tomorrow"}
+{"id": "en-topic-2", "language": "en", "kind": "topic", "text": "anyway what should I have for dinner"}
+{"id": "en-topic-3", "language": "en", "kind": "topic", "text": "oh I forgot to tell you I caught a cold"}
+{"id": "en-unfinished-1", "language": "en", "kind": "unfinished", "text": "but what if the blanket is"}
+{"id": "en-unfinished-2", "language": "en", "kind": "unfinished", "text": "actually I was going to say that"}
+{"id": "en-unfinished-3", "language": "en", "kind": "unfinished", "text": "so then do I put the salt"}
+{"id": "en-backchannel-1", "language": "en", "kind": "backchannel", "text": "oh that makes a lot of sense"}
+{"id": "en-backchannel-2", "language": "en", "kind": "backchannel", "text": "yeah I'm listening keep going"}
+{"id": "en-backchannel-3", "language": "en", "kind": "backchannel", "text": "ah so that's why it happened"}
+{"id": "en-backchannel-4", "language": "en", "kind": "backchannel", "text": "okay I will try it that way"}
+{"id": "en-self_talk-1", "language": "en", "kind": "self_talk", "text": "now where did I put the remote"}
+{"id": "en-self_talk-2", "language": "en", "kind": "self_talk", "text": "ugh my back is killing me"}
+{"id": "en-self_talk-3", "language": "en", "kind": "self_talk", "text": "let me see the scissors were here"}
+{"id": "en-self_talk-4", "language": "en", "kind": "self_talk", "text": "oh great I spilled it again"}
+{"id": "en-aside-1", "language": "en", "kind": "aside", "text": "hey close the door behind you"}
+{"id": "en-aside-2", "language": "en", "kind": "aside", "text": "I'm on the phone talk to you later"}
+{"id": "en-aside-3", "language": "en", "kind": "aside", "text": "you can drop me off right here please"}
+{"id": "en-aside-4", "language": "en", "kind": "aside", "text": "no bag for me thank you very much"}
+{"id": "ja-question-1", "language": "ja", "kind": "question", "text": "毛布はどうやって洗うの？"}
+{"id": "ja-question-2", "language": "ja", "kind": "question", "text": "じゃあお酢はどのくらい入れるの"}
+{"id": "ja-question-3", "language": "ja", "kind": "question", "text": "それって冷蔵庫に入れてもいい？"}
+{"id": "ja-correction-1", "language": "ja", "kind": "correction", "text": "いや洗濯機の掃除の話なんだけど"}
+{"id": "ja-correction-2", "language": "ja", "kind": "correction", "text": "そうじゃなくて味噌汁がしょっぱいの"}
+{"id": "ja-correction-3", "language": "ja", "kind": "correction", "text": "違うよ今は自分の部屋にいるの"}
+{"id": "ja-topic-1", "language": "ja", "kind": "topic", "text": "ところで明日面接があるんだ"}
+{"id": "ja-topic-2", "language": "ja", "kind": "topic", "text": "それより晩ご飯何にしようかな決めて"}
+{"id": "ja-topic-3", "language": "ja", "kind": "topic", "text": "そういえば昨日から風邪ひいてて"}
+{"id": "ja-unfinished-1", "language": "ja", "kind": "unfinished", "text": "でもさ毛布の場合は"}
+{"id": "ja-unfinished-2", "language": "ja", "kind": "unfinished", "text": "ていうか言いたかったのは"}
+{"id": "ja-unfinished-3", "language": "ja", "kind": "unfinished", "text": "じゃあ先に塩を入れて"}
+{"id": "ja-backchannel-1", "language": "ja", "kind": "backchannel", "text": "なるほどそれは知らなかった"}
+{"id": "ja-backchannel-2", "language": "ja", "kind": "backchannel", "text": "うんうん聞いてるよ続けて"}
+{"id": "ja-backchannel-3", "language": "ja", "kind": "backchannel", "text": "ああだからそうなったんだね"}
+{"id": "ja-backchannel-4", "language": "ja", "kind": "backchannel", "text": "うんそうやってみるね"}
+{"id": "ja-self_talk-1", "language": "ja", "kind": "self_talk", "text": "リモコンどこに置いたっけ"}
+{"id": "ja-self_talk-2", "language": "ja", "kind": "self_talk", "text": "ああ腰が痛いなあもう"}
+{"id": "ja-self_talk-3", "language": "ja", "kind": "self_talk", "text": "えっとハサミはこの辺に"}
+{"id": "ja-self_talk-4", "language": "ja", "kind": "self_talk", "text": "あーまたこぼしちゃった"}
+{"id": "ja-aside-1", "language": "ja", "kind": "aside", "text": "ねえドアちゃんと閉めてよ"}
+{"id": "ja-aside-2", "language": "ja", "kind": "aside", "text": "今電話中だからあとでね"}
+{"id": "ja-aside-3", "language": "ja", "kind": "aside", "text": "すみませんここで降ろしてください"}
+{"id": "ja-aside-4", "language": "ja", "kind": "aside", "text": "袋はいらないです大丈夫です"}
