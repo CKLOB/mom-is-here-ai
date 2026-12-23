@@ -1020,6 +1020,7 @@ def listen(ws: WebSocketTestSession) -> None:
     ws.send_text(CTX)
     ws.receive_bytes()
     assert ws.receive_json() == {"type": "listening"}
+    time.sleep(0.02)
 
 
 def questions(fakes: Fakes) -> list[Any]:
