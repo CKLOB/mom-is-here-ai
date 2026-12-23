@@ -53,6 +53,8 @@ class Talk:
 
     answered: list[tuple[float, str]] = field(default_factory=list)
     judged: list[str] = field(default_factory=list)
+    # 끼어든 말인지 물은 말
+    asked: list[str] = field(default_factory=list)
     spoken: list[str] = field(default_factory=list)
     spoken_at: list[float] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
@@ -88,10 +90,13 @@ def talk(
     replies: list[str] | None = None,
     sentence_seconds: float = 0.0,
     greeting_seconds: float = 0.0,
+    cut_ins: list[tuple[float, bool | None]] | None = None,
+    interrupt_seconds: float = 0.0,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
-    judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다."""
+    judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다. cut_ins는 끼어든 말인지 물을 때마다
+    (걸리는 초, 판단)이고 None이면 묻지 않는다. interrupt_seconds는 앱에 멈춤을 보내는 시간이다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -104,6 +109,7 @@ def talk(
         began = loop.time()
         left = iter(verdicts or [])
         answers = iter(replies or [])
+        cut_in_verdicts = iter(cut_ins or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -137,6 +143,12 @@ def talk(
             await asyncio.sleep(seconds)
             return verdict
 
+        async def cuts_in(text: str) -> bool | None:
+            result.asked.append(text)
+            seconds, verdict = next(cut_in_verdicts)
+            await asyncio.sleep(seconds)
+            return verdict
+
         def summarize(system: str, prompt: str) -> CallSummary:
             result.summarized.append(prompt)
             return CallSummary(summary="요약", tasks=[])
@@ -150,6 +162,7 @@ def talk(
                 result.sent.append(json.loads(data))
                 if result.sent[-1]["type"] == "interrupt":
                     result.interrupted.append(round(loop.time() - began, 2))
+                    await asyncio.sleep(interrupt_seconds)
 
             async def close(self) -> None: ...
 
@@ -178,12 +191,14 @@ def talk(
                 summarize=summarize,
                 finished=None if verdicts is None else finished,
                 barge_in=barge_in,
+                cuts_in=None if cut_ins is None else cuts_in,
             ),
             max_seconds,
         )
         if judge:
             async with turn_end.open_judge(SETTINGS, judge) as real:
-                object.__setattr__(call.deps, "finished", real)
+                assert real is not None
+                object.__setattr__(call.deps, "finished", real.finished)
                 await call.run()
         else:
             await call.run()
@@ -437,9 +452,9 @@ def ask(
 ) -> list[bool]:
     async def run() -> list[bool]:
         transport = httpx.MockTransport(cast(Any, respond))
-        async with turn_end.open_judge(settings, transport) as finished:
-            assert finished is not None
-            verdicts = [await finished(text) for text in texts]
+        async with turn_end.open_judge(settings, transport) as judge:
+            assert judge is not None
+            verdicts = [await judge.finished(text) for text in texts]
         assert len(asyncio.all_tasks()) == 1
         return verdicts
 
@@ -517,15 +532,15 @@ def test_slow_judge_gives_up_in_400ms_but_lets_request_finish() -> None:
             done.append(loop.time())
             return _probability(1.0)
 
-        async with turn_end.open_judge(SETTINGS, httpx.MockTransport(respond)) as finished:
-            assert finished is not None
+        async with turn_end.open_judge(SETTINGS, httpx.MockTransport(respond)) as judge:
+            assert judge is not None
             began = loop.time()
-            assert await finished("응") is False
+            assert await judge.finished("응") is False
             assert loop.time() - began == pytest.approx(0.4, abs=0.01)
             await asyncio.sleep(0.5)
             assert len(done) == 1
             # 통화가 끝날 때 남은 요청은 취소한다
-            assert await finished("응") is False
+            assert await judge.finished("응") is False
         assert len(asyncio.all_tasks()) == 1
 
     with asyncio.Runner(loop_factory=FakeTimeLoop) as runner:
