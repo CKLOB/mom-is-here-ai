@@ -58,10 +58,10 @@ def _systems(name: str, **language: str) -> list[str]:
         list(guide(guide_req, lambda q: [], r.returns(["ok"]), r.returns(None)))
     elif name == "nag":
         nag = {"situation": {"task": "t"}, "style": "gentle", "intensity": 1, **language}
-        generate_nag(NagRequest.model_validate(nag), r.returns("ok"))
+        generate_nag(NagRequest.model_validate(nag), r.returns("1"))
     elif name == "briefing":
         briefing = {"date": "2026-12-08", "style": "gentle", **language}
-        draft = BriefingDraft(summary="ok", suggestions=[])
+        draft = BriefingDraft(summary="1", suggestions=[])
         build_briefing(BriefingRequest.model_validate(briefing), r.returns(draft))
     elif name == "tip":
         judged = TipJudgement(reliability="verified", safety_related=False, reason="ok")

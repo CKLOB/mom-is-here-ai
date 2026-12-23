@@ -1,6 +1,6 @@
 import pytest
 
-from app.calls.fragments import has_english_or_code, remove_fragments
+from app.fragments import has_english_or_code, has_foreign_or_code, remove_fragments
 
 
 @pytest.mark.parametrize(
@@ -107,3 +107,41 @@ def test_check_in_accepts_korean_and_english_the_user_said() -> None:
     assert has_english_or_code("USB랑 LED는 샀어?", "USB를 사야 해")
     # 코드 기호는 사용자가 썼어도 걸린다
     assert has_english_or_code("A/S는 맡겼어?", "A/S 맡겨야 해")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 운영 모델에서 나온 브리핑 문구 (#121)
+        "길이 slowed 될 수 있습니다",
+        "out길은 미끄러워요",
+        "평소보다elay 느릴 수 있어요",
+        "산성的东西을 섞지 마세요",
+        "오늘은 とても 추워요",
+        "오늘은 очень 추워요",
+        "저녁=time쯤 돌려요",
+        "빨래/세탁 해요",
+    ],
+)
+def test_notice_rejects_unsaid_foreign_or_code(text: str) -> None:
+    assert has_foreign_or_code(text, "빨래")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "최저 -3℃, 최고 5.5°C예요. 강수확률 80%!",
+        "10:00~11:30 치과, 12/8 오후 3시 · 우산 챙겨요 ☂️",
+        "① 빨래ㆍ청소 ½만 해도 돼요 ㅎㅎ",
+    ],
+)
+def test_notice_accepts_normal_symbols(text: str) -> None:
+    assert not has_foreign_or_code(text)
+
+
+def test_notice_accepts_foreign_words_the_user_wrote() -> None:
+    user_text = "A/S 맡기기\nNetflix 해지\n東京駅 カフェ"
+    assert not has_foreign_or_code("a/s 맡기고 netflix도 해지해요. 東京 カフェ도요.", user_text)
+    # 낱말의 일부만 같거나 사용자가 쓰지 않은 글자는 걸린다
+    assert has_foreign_or_code("net 해지해요", user_text)
+    assert has_foreign_or_code("京東 가요", user_text)
