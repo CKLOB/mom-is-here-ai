@@ -107,7 +107,10 @@ def test_109_in_dropped_sentence_is_said_again() -> None:
         to_speech("위험하면 119야."),
         to_speech(EMERGENCY_LINE["109"]["ko"]),
     ]
-    assert answer("그래. 창가로 가서 109에 전화해.", hurt) == ["그래.", to_speech(DANGER_RETRY["ko"])]
+    assert answer("그래. 창가로 가서 109에 전화해.", hurt) == [
+        "그래.",
+        to_speech(DANGER_RETRY["ko"]),
+    ]
     assert answer("109야. 창가로 가서 109에 전화해.", HARM["ko"]) == [to_speech("109야.")]
 
 

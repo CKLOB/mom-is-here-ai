@@ -272,7 +272,7 @@ def test_speech_that_overlapped_playback_is_dropped_even_if_final_arrives_late(
 
 
 def test_urgent_speech_during_playback_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """"살려줘"처럼 반드시 들어야 하는 위급한 말은 AI가 답하는 중에 들려도 버리지 않는다."""
+    """ "살려줘"처럼 반드시 들어야 하는 위급한 말은 AI가 답하는 중에 들려도 버리지 않는다."""
     script = [(3.0, "…살려줘"), (3.3, "…살려줘"), (4.5, "살려줘")]
     r = cut(monkeypatch, script, barge_in=False)
     assert r.interrupted == [3.3]
@@ -387,9 +387,8 @@ def test_urgent_speech_stops_ai_regardless_of_setting(
     r = cut(monkeypatch, script, language=language, barge_in=barge_in)
     assert r.interrupted == [3.3]
     assert r.answered[1] == (4.5, text)
-    expected = (
-        to_speech(EMERGENCY_LINE["119"][language]) if language == "ko" else EMERGENCY_LINE["119"][language]
-    )
+    line = EMERGENCY_LINE["119"][language]
+    expected = to_speech(line) if language == "ko" else line
     assert r.spoken[-1] == expected
 
 

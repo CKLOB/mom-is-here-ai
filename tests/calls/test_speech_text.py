@@ -28,7 +28,7 @@ def test_table(text: str, expected: str) -> None:
 
 
 def test_person_counting_two_minutes_word_is_untouched() -> None:
-    """"분"이 사람을 세는 말이면(부모님 두 분) 시간으로 잘못 바꾸지 않는다."""
+    """ "분"이 사람을 세는 말이면(부모님 두 분) 시간으로 잘못 바꾸지 않는다."""
     assert to_speech("부모님 두 분") == "부모님 두 분"
     assert to_speech("오늘 손님 두 분 오셨어") == "오늘 손님 두 분 오셨어"
 
