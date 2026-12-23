@@ -98,6 +98,8 @@ def test_recipes_accepts_manual_ingredients_and_returns_camel_case(
         {"name": "쪽파", "quantity": None, "unit": None}
     ]
     assert res.json()["dishes"][0]["cookMinutes"] is None
+    assert res.json()["dishes"][0]["usedIngredients"] is None
+    assert res.json()["notFoodIngredients"] == []
 
 
 def test_recipes_accepts_time_limit_and_excluded_titles(

@@ -79,11 +79,21 @@ class Dish(CamelModel):
         "값이라 '약 N분'으로 보여 줍니다. 가족 레시피에 가족이 적은 시간이 있으면 그 값을 그대로 "
         "줍니다. 모르면 null입니다",
     )
+    used_ingredients: list[str] | None = Field(
+        default=None,
+        description="이 요리에 쓰는 보유 재료입니다. 요청에 적힌 이름 그대로이고 같은 이름은 한 "
+        "번만 나옵니다. 어떤 재료를 썼는지 모르면 null입니다",
+    )
 
 
 class RecipeResponse(CamelModel):
     dishes: list[Dish] = Field(
         description="가족 레시피가 먼저 온다. 조건에 맞는 요리가 없으면 빈 목록이다"
+    )
+    not_food_ingredients: list[str] = Field(
+        default_factory=list,
+        description="보유 재료 가운데 음식 재료가 아닌 것입니다. 요청에 적힌 이름 그대로이고 어떤 "
+        "요리에도 쓰지 않습니다. 보유 재료가 모두 여기에 있으면 dishes는 빈 목록입니다",
     )
 
 
@@ -111,10 +121,23 @@ def _number_or_none(value: object) -> object:
     return value if type(value) in (int, float) else None
 
 
+def _numbers_or_none(value: object) -> object:
+    """번호만 남긴다. 번호가 하나도 없는 답(재료 이름을 적은 경우 등)은 모르는 것으로 본다."""
+    if not isinstance(value, list):
+        return None
+    numbers = [int(n) for n in value if type(n) in (int, str) and str(n).isdecimal()]
+    return numbers if numbers or not value else None
+
+
+# 스키마를 강제하지 못하는 모델이 빼먹거나 이름으로 답해도 추천 전체를 버리지 않는다
+_Numbers = Annotated[list[int] | None, BeforeValidator(_numbers_or_none)]
+
+
 class DishDraft(CamelModel):
     family_recipe: int | None = Field(description="가족 레시피 번호. 일반 요리면 null")
     name: str
     ingredients: list[AmountDraft]
+    used: _Numbers = Field(default=None, description="이 요리에 쓰는 보유 재료의 번호")
     missing_ingredients: list[AmountDraft]
     steps: list[str]
     # 스키마를 강제하지 못하는 모델이 빼먹거나 "15분"처럼 적어도 추천 전체를 버리지 않는다
@@ -124,4 +147,7 @@ class DishDraft(CamelModel):
 
 
 class RecipeDraft(CamelModel):
+    not_food: _Numbers = Field(
+        default=None, description="음식 재료가 아닌 보유 재료의 번호. 없으면 빈 목록"
+    )
     dishes: list[DishDraft]

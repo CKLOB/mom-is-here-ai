@@ -2166,6 +2166,21 @@
             ],
             "title": "Cookminutes",
             "description": "손질부터 완성까지 걸리는 시간. 단위는 분입니다. AI가 어림해 5분 단위로 올린 값이라 '약 N분'으로 보여 줍니다. 가족 레시피에 가족이 적은 시간이 있으면 그 값을 그대로 줍니다. 모르면 null입니다"
+          },
+          "usedIngredients": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usedingredients",
+            "description": "이 요리에 쓰는 보유 재료입니다. 요청에 적힌 이름 그대로이고 같은 이름은 한 번만 나옵니다. 어떤 재료를 썼는지 모르면 null입니다"
           }
         },
         "type": "object",
@@ -3931,6 +3946,14 @@
             "type": "array",
             "title": "Dishes",
             "description": "가족 레시피가 먼저 온다. 조건에 맞는 요리가 없으면 빈 목록이다"
+          },
+          "notFoodIngredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notfoodingredients",
+            "description": "보유 재료 가운데 음식 재료가 아닌 것입니다. 요청에 적힌 이름 그대로이고 어떤 요리에도 쓰지 않습니다. 보유 재료가 모두 여기에 있으면 dishes는 빈 목록입니다"
           }
         },
         "type": "object",

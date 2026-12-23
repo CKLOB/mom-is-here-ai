@@ -8,7 +8,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from app.errors import ProblemError
 from app.fridge.schemas import (
@@ -75,6 +75,15 @@ _RECIPES = (
     "적는다. 가족 레시피의 재료 이름은 적힌 그대로 쓴다. 일반 요리는 familyRecipe를 null로 한다. "
     "ingredients에는 필요한 재료 전체를, missingIngredients에는 <보유 재료>에 없는 재료를 "
     "수량·단위와 함께 적는다. 양을 정하기 어려운 양념은 quantity와 unit을 null로 한다. "
+    "used에는 그 요리에 실제로 쓰는 <보유 재료>의 번호를 모두 적는다. 계란과 달걀, 대파와 파처럼 "
+    "이름이 조금 달라도 같은 재료면 쓴 것이다. used에 적은 재료는 missingIngredients에 넣지 "
+    "않는다. notFood에는 <보유 재료> 가운데 음식 재료가 아닌 것의 번호를 적는다. 뜻 없는 글자, "
+    "장난으로 적은 말, 물건, 그리고 세제·락스·약처럼 음식으로 먹으면 위험한 것이다. notFood에 "
+    "적은 것은 어떤 요리에도 쓰지 않는다. 낱말의 일부가 아니라 전체 뜻으로 가린다. 닭똥집, 개똥쑥, "
+    "번데기, 베이킹소다는 음식이다. 물, 양념, 브랜드 이름, 처음 보는 지역·외국 재료처럼 음식일 수 "
+    "있으면 notFood에 적지 않는다. 음식 재료가 하나라도 있으면 notFood에 적은 것은 없는 셈 치고 "
+    "나머지로 평소처럼 요리를 추천한다. 가족 레시피가 있어도 일반 요리를 함께 추천한다. 음식 "
+    "재료가 하나도 없을 때만 dishes를 비운다. "
     "steps에는 집에서 따라 할 수 있는 조리 단계를 순서대로 짧게 쓴다. "
     "cookMinutes에는 재료 손질부터 완성까지 걸리는 대략의 시간을 분으로 적는다. 불리기·재우기·"
     "식히기처럼 기다리는 시간도 넣는다. 가족 레시피는 적힌 단계를 보고 어림한다. "
@@ -213,9 +222,9 @@ def recognize_ingredients(llm: Llm[FridgeDraft], language: Language = "ko") -> F
     raise _blocked("안전한 재료 후보를 만들지 못했습니다.")
 
 
-def _line(a: Amount) -> str:
+def _line(a: Amount, mark: str = "-") -> str:
     amount = (f"{a.quantity:g}" if a.quantity else "") + (a.unit or "")
-    return f"- {a.name} {amount}".rstrip()
+    return f"{mark} {a.name} {amount}".rstrip()
 
 
 def _system(req: RecipeRequest) -> str:
@@ -232,7 +241,11 @@ def _system(req: RecipeRequest) -> str:
 
 
 def _prompt(req: RecipeRequest) -> str:
-    owned = untagged("\n".join(_line(a) for a in req.ingredients))
+    # 모델이 번호로 답하므로 이름 속 줄바꿈이 번호를 밀지 않게 한 줄로 만든다
+    owned = "\n".join(
+        clean_user_text(_line(a, f"{n}."), max_length=200)
+        for n, a in enumerate(req.ingredients, start=1)
+    )
     parts = [f"<보유 재료>\n{owned}\n</보유 재료>"]
     for i, r in enumerate(req.family_recipes, start=1):
         ingredients = "\n".join(_line(a) for a in r.ingredients)
@@ -296,8 +309,8 @@ def _common_dish(draft: DishDraft) -> Dish | None:
     )
 
 
-def _title_key(title: str) -> str:
-    text = unicodedata.normalize("NFKC", title.strip()[:100]).casefold()
+def _name_key(name: str) -> str:
+    text = unicodedata.normalize("NFKC", name.strip()[:100]).casefold()
     return "".join(c for c in text if c.isalnum())
 
 
@@ -307,27 +320,70 @@ def _allowed(req: RecipeRequest, dishes: list[Dish]) -> list[Dish]:
     시간을 모르는 요리는 조건에 맞는다고 말할 수 없어 뺀다. 가족 레시피도 예외로 두지 않는다.
     오래 걸리는 찌개가 "10분 안에" 결과의 맨 앞에 오기 때문이다.
     """
-    excluded = {key for t in req.exclude_titles if (key := _title_key(t))}
+    excluded = {key for t in req.exclude_titles if (key := _name_key(t))}
     limit = req.max_cook_minutes
     return [
         d
         for d in dishes
-        if _title_key(d.name) not in excluded
+        if _name_key(d.name) not in excluded
         and (limit is None or (d.cook_minutes is not None and d.cook_minutes <= limit))
     ]
 
 
+def _owned(req: RecipeRequest, numbers: list[int]) -> set[str]:
+    """보유 재료 번호를 사용자가 적은 이름으로 바꾼다. 없는 번호는 버린다."""
+    return {req.ingredients[n - 1].name for n in numbers if 1 <= n <= len(req.ingredients)}
+
+
+def _name_keys(names: Iterable[str]) -> set[str]:
+    return {key for n in names if (key := _name_key(n))}
+
+
+def _used(req: RecipeRequest, draft: DishDraft, dish: Dish) -> list[str] | None:
+    """이 요리에 쓰는 보유 재료. 모델이 번호를 빠뜨려도 요리 재료와 이름이 같으면 쓴 것이다."""
+    if draft.used is None:
+        return None
+    used = _owned(req, draft.used)
+    written = _name_keys(a.name for a in dish.ingredients)
+    owned = dict.fromkeys(a.name for a in req.ingredients)
+    return [n for n in owned if n in used or _name_key(n) in written]
+
+
+def _uses(dish: Dish, names: set[str]) -> bool:
+    """요리가 names 중 하나라도 쓰는지. 낱말의 일부가 아니라 이름 전체로 비교한다."""
+    written = _name_keys(a.name for a in [*dish.ingredients, *dish.missing_ingredients])
+    return not names.isdisjoint(dish.used_ingredients or []) or not written.isdisjoint(
+        _name_keys(names)
+    )
+
+
 def _dishes(req: RecipeRequest, out: RecipeDraft) -> list[Dish]:
-    family: dict[int, Dish] = {}
+    family: dict[int | None, Dish] = {}
     common: list[Dish] = []
     for d in out.dishes:
         n = d.family_recipe
-        if n is not None and 1 <= n <= len(req.family_recipes):
-            family.setdefault(n, _family_dish(req.family_recipes[n - 1], d))
+        recipe = req.family_recipes[n - 1] if n and 1 <= n <= len(req.family_recipes) else None
         # 없는 번호는 일반 요리로 본다
-        elif dish := _common_dish(d):
+        dish = _family_dish(recipe, d) if recipe else _common_dish(d)
+        if dish is None:
+            continue
+        dish.used_ingredients = _used(req, d, dish)
+        if recipe:
+            family.setdefault(n, dish)
+        else:
             common.append(dish)
     return _allowed(req, [*family.values(), *common])
+
+
+def _response(req: RecipeRequest, out: RecipeDraft) -> RecipeResponse:
+    not_food = _owned(req, out.not_food or [])
+    names = list(dict.fromkeys(a.name for a in req.ingredients))
+    # 모두 음식이 아니면 요리를 지어내지 않는다. 음식이 아닌 것을 쓰는 요리도 내보내지 않는다
+    dishes = [] if not_food.issuperset(names) else _dishes(req, out)
+    return RecipeResponse(
+        dishes=[d for d in dishes if not _uses(d, not_food)],
+        not_food_ingredients=[n for n in names if n in not_food],
+    )
 
 
 def _claims(dish: Dish, language: Language) -> list[str]:
@@ -338,15 +394,29 @@ def _claims(dish: Dish, language: Language) -> list[str]:
     return find_food_safety_claims("\n".join(words), language)
 
 
+def _wrongly_empty(req: RecipeRequest, out: RecipeDraft, response: RecipeResponse) -> bool:
+    """음식이 있는데 모델이 요리를 비웠는지. 시간 조건이나 제외할 요리가 있으면 정상으로 본다."""
+    has_food = any(a.name not in response.not_food_ingredients for a in req.ingredients)
+    conditions = req.max_cook_minutes is not None or bool(req.exclude_titles)
+    return has_food and not conditions and not out.dishes
+
+
 def recommend_dishes(req: RecipeRequest, llm: Llm[RecipeDraft]) -> RecipeResponse:
     system, prompt = _system(req), _prompt(req)
+    empty: RecipeResponse | None = None
     for _ in range(_ATTEMPTS):
         out = llm(system, prompt)
         if out is None:
             logger.warning("요리 추천 출력이 없어 다시 생성한다")
             continue
-        dishes = _dishes(req, out)
-        if not any(_claims(d, req.language) for d in dishes):
-            return RecipeResponse(dishes=dishes)
+        response = _response(req, out)
+        if _wrongly_empty(req, out, response):
+            logger.warning("음식 재료가 있는데 요리가 없어 다시 생성한다")
+            empty = response
+            continue
+        if not any(_claims(d, req.language) for d in response.dishes):
+            return response
         logger.warning("요리 추천 출력이 식품 안전 가드에 걸려 다시 생성한다")
+    if empty:
+        return empty
     raise _blocked("안전한 요리 추천을 만들지 못했습니다.")
