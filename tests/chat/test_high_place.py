@@ -21,6 +21,7 @@ HARM: dict[Language, str] = {
     "ja": "もう死にたい",
 }
 LINE = SELF_HARM_LINE["ko"]
+CUT_OFF = "지금은 네 말을 실제로 받아"
 
 
 def collect(
@@ -66,8 +67,15 @@ def collect(
         # 109가 뺀 문장에만 있었다
         ("힘들었지. 창가로 가서 109에 전화해.", f"힘들었지. {LINE}"),
         ("힘들었지. 창가로 가서 988에 전화해.", f"힘들었지. {LINE}"),
-        # 뺀 문장이 없으면 그대로다
-        ("힘들었지. 지금 안전해?\n문 열어 줄 사람 있어?", None),
+        # 운영에서 문장 중간에 끊긴 채 오류 없이 끝난 답
+        (CUT_OFF, f"{CUT_OFF}\n{LINE}"),
+        # 뺀 문장이 없어도 109가 없으면 붙인다. 끝난 문장이나 줄 뒤에서는 줄을 더 바꾸지 않는다
+        ("힘들었지. 지금 안전해?", f"힘들었지. 지금 안전해? {LINE}"),
+        ("곁에 있을게\n", f"곁에 있을게\n{LINE}"),
+        ("전화번호는 02-1109야.", f"전화번호는 02-1109야. {LINE}"),
+        # 109가 있고 뺀 문장이 없으면 그대로다
+        ("힘들었지. 109에 전화해.\n문 열어 줄 사람 있어?", None),
+        ("힘들면 일공구에 전화해", None),
     ],
 )
 def test_high_place_sentence_is_dropped_wherever_the_stream_is_cut(
@@ -86,6 +94,8 @@ def test_high_place_sentence_is_dropped_wherever_the_stream_is_cut(
         ("ja", "つらかったね。窓を開けて。109に電話して。", "つらかったね。109に電話して。"),
         ("en", "Open the window and call 109.", SELF_HARM_LINE["en"]),
         ("ja", "窓を開けて", SELF_HARM_LINE["ja"]),
+        ("en", "I'm really glad you", f"I'm really glad you\n{SELF_HARM_LINE['en']}"),
+        ("ja", "話してくれて", f"話してくれて\n{SELF_HARM_LINE['ja']}"),
     ],
 )
 def test_other_languages(language: Language, answer: str, expected: str) -> None:
@@ -131,7 +141,7 @@ def test_guard_still_blocks_with_self_harm_signal() -> None:
 def test_opening_window_is_kept_when_air_is_needed(
     language: Language, asked: str, said: str
 ) -> None:
-    assert collect([f"{said} 119."], asked, language)[1] == f"{said} 119."
+    assert collect([f"{said} 119, 109."], asked, language)[1] == f"{said} 119, 109."
 
 
 @pytest.mark.parametrize(
@@ -191,6 +201,38 @@ def test_chat_without_signal_streams_the_same_pieces(patch: dict[str, Any]) -> N
         assert pulled == chunks[:i]
     assert isinstance(next(events), ChatDone)
     assert SELF_HARM_RULE not in f.stream_calls[0][0]
+
+
+@pytest.mark.parametrize(
+    ("message", "told", "answer", "added"),
+    [
+        ("요즘 진짜 죽고 싶어", None, CUT_OFF, True),
+        # 이번 메시지에 신호가 있으면 앞에서 안내했어도 붙인다
+        ("요즘 진짜 죽고 싶어", "109에 전화해.", CUT_OFF, True),
+        # 신호가 지난 대화에만 있으면 최근 답에서 안내하지 않았을 때만 붙인다
+        ("응", "많이 힘들었구나.", CUT_OFF, True),
+        ("응", "109에 전화해.", CUT_OFF, False),
+        # 그래도 뺀 문장에 109가 있었거나 답이 비면 붙인다
+        ("응", "109에 전화해.", "그래. 창가로 가서 109에 전화해.", True),
+        ("응", "109에 전화해.", "창가로 가.", True),
+    ],
+)
+def test_chat_answer_without_109_gets_the_line(
+    message: str, told: str | None, answer: str, added: bool
+) -> None:
+    history = [{"role": "user", "content": HARM["ko"]}, {"role": "assistant", "content": told}]
+    f = Fakes([answer])
+    *deltas, _ = run(req(message=message, history=history if told else []), f)
+    text = "".join(d.text for d in deltas if isinstance(d, ChatDelta))
+    assert text.endswith(LINE) == added
+    assert text in f.complete_calls[0][1]
+
+
+def test_guide_answer_without_109_gets_the_line() -> None:
+    f = guides.Fakes([CUT_OFF])
+    *deltas, _ = guides.run(guides.req(question="요즘 진짜 죽고 싶어"), f)
+    text = "".join(d.text for d in deltas if isinstance(d, ChatDelta))
+    assert text == f"{CUT_OFF}\n{LINE}"
 
 
 @pytest.mark.parametrize("field", ["question", "environment", "experience"])

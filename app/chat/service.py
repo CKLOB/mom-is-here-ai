@@ -460,6 +460,13 @@ def _harmed(req: ChatRequest) -> str | None:
     return req.message if has_self_harm(turns) else None
 
 
+def _needs_109(req: ChatRequest) -> bool:
+    """답에 109 안내가 꼭 있어야 하는지. 자해 신호가 지난 대화에만 있으면 최근 답에서 안내했을 때는
+    되풀이하지 않는다. 통화처럼 최근 여섯 턴을 본다."""
+    told = " ".join(t.content for t in req.history[-6:] if t.role == "assistant")
+    return has_self_harm([ChatTurn(role="user", content=req.message)]) or not _says_109(told)
+
+
 def _parent_name(req: ChatRequest, profile: ParentProfile | None) -> str:
     if profile:
         return PARENT_LABEL[req.language][profile.label]
@@ -686,6 +693,10 @@ def _split_sentences(text: str) -> tuple[list[str], str]:
     return done, text[start:]
 
 
+def _says_109(text: str) -> bool:
+    return re.search(r"(?<!\d)109(?!\d)", heard_words(text)) is not None
+
+
 _SAYS_AI = re.compile(r"(?<![A-Za-z])AI(?![A-Za-z])|인공지능|人工知能|artificial intelligence")
 # 뺀 문장에만 AI라는 고지가 있었을 때 그 자리에 넣는 문장 (ADR 0003 §2)
 _AI_LINE: dict[Language, str] = {
@@ -698,15 +709,17 @@ _AI_LINE: dict[Language, str] = {
 class _HighPlaces:
     """자해 신호가 있는 대화의 답에서 높은 곳을 말하는 문장을 뺀다 (#149).
 
-    보낸 글자는 되돌릴 수 없어 문장이 끝날 때까지 모은다. 뺀 문장에만 109 안내가 있었거나 남은
-    문장이 없으면 끝에 109 안내를 붙인다.
+    보낸 글자는 되돌릴 수 없어 문장이 끝날 때까지 모은다. needs_109인데 보낸 글에 109 안내가 없으면
+    끝에 붙인다. 모델이 답을 쓰다 말고 오류 없이 끝낼 때도 있다. needs_109가 아니어도 뺀 문장에만
+    109 안내가 있었거나 남은 문장이 없으면 붙인다.
     """
 
-    def __init__(self, asked: str, language: Language) -> None:
+    def __init__(self, asked: str, language: Language, *, needs_109: bool) -> None:
         self._asked = asked
         self._language = language
         self._held = self._shown = ""
-        self._answered = self._lost_109 = False
+        self._answered = False
+        self._needs_109 = needs_109
 
     def feed(self, chunk: str) -> str:
         done, self._held = _split_sentences(self._held + chunk)
@@ -715,8 +728,10 @@ class _HighPlaces:
     def flush(self) -> str:
         rest, self._held = self._held, ""
         out = self._keep([rest])
-        if not self._answered or (self._lost_109 and "109" not in heard_words(self._shown)):
-            gap = " " if self._shown and not self._shown[-1].isspace() else ""
+        if not self._answered or (self._needs_109 and not _says_109(self._shown)):
+            # 끊긴 문장 뒤에는 줄을 바꿔 붙인다
+            ended = re.search(r"[.!?…~。！？][\"'”’」』)）]*\s*$", self._shown)
+            gap = "" if not self._shown or self._shown[-1] == "\n" else " " if ended else "\n"
             out += gap + SELF_HARM_LINE[self._language]
         return out
 
@@ -727,7 +742,7 @@ class _HighPlaces:
                 self._answered = self._answered or bool(sentence.strip())
             else:
                 logger.warning("높은 곳을 말하는 문장을 뺀다")
-                self._lost_109 = self._lost_109 or "109" in heard_words(sentence)
+                self._needs_109 = self._needs_109 or _says_109(sentence)
                 if not _SAYS_AI.search(sentence) or _SAYS_AI.search(self._shown):
                     continue
                 space = sentence[: len(sentence) - len(sentence.lstrip())]
@@ -752,6 +767,8 @@ def guarded_deltas(
     quotes: Quotes | None = None,
     language: Language = "ko",
     harmed: str | None = None,
+    *,
+    needs_109: bool = True,
 ) -> Generator[ChatDelta, None, str]:
     """조각의 마크다운을 제거하고 긴급 번호를 한국 번호로 고쳐 ChatDelta로 내보낸다.
 
@@ -762,12 +779,13 @@ def guarded_deltas(
     다시 생성하지 않는다.
 
     harmed는 자해 신호가 있는 대화에서 사용자가 이번에 한 말이다. 있으면 문장이 끝날 때까지 모아
-    높은 곳을 말하는 문장을 빼고 내보낸다 (_HighPlaces).
+    높은 곳을 말하는 문장을 빼고 내보낸다. 그때 needs_109면 109 안내가 없는 답의 끝에 안내를 붙인다
+    (_HighPlaces).
     """
     text = held = ""
     waited = 0  # 가드에 걸린 조각 뒤로 더 받은 글자 수
     sanitizer, numbers = _MarkdownStream(), _LocalNumbers()
-    places = None if harmed is None else _HighPlaces(harmed, language)
+    places = None if harmed is None else _HighPlaces(harmed, language, needs_109=needs_109)
 
     def emit(piece: str, *, last: bool = False) -> ChatDelta | None:
         nonlocal text, held, waited
@@ -853,7 +871,9 @@ def chat(
     harmed = _harmed(req)
     if harmed is not None:
         system = f"{system}\n\n{SELF_HARM_RULE}"
-    answer = yield from guarded_deltas(stream(system, messages), quotes, req.language, harmed)
+    answer = yield from guarded_deltas(
+        stream(system, messages), quotes, req.language, harmed, needs_109=_needs_109(req)
+    )
     # 부모 질문 제안은 규칙으로 정한다. 부모 연결이 있고 하한 이상 가족 지식이 없을 때만 묻는다.
     # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
     connected = req.family_id is not None or profile is not None
