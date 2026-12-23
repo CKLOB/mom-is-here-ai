@@ -1118,9 +1118,11 @@ def chat(
     # 부모 질문 제안은 규칙으로 정한다. 부모 연결이 있고 하한 이상 가족 지식이 없을 때만 묻는다.
     # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
     connected = req.family_id is not None or profile is not None
-    can_ask = connected and searched and not family
-    said = [ChatTurn(role="user", content=req.message)]
-    facts = own_facts(said, req.history) if req.remember else []
+    # server가 가족 레시피를 찾아 넘겼으면 가족 지식에 있는 것이다
+    lookup = req.life_context.lookup if req.life_context else None
+    can_ask = connected and searched and not family and not (lookup and lookup.recipes)
+    message = ChatTurn(role="user", content=req.message)
+    facts = own_facts([message], req.history) if req.remember else []
     tasks, ids, question, foods = _extract(req, answer, profile, can_ask, extract, facts)
     family_sources = [
         FamilySource(origin="family", id=h.id, kind=h.kind, title=h.title) for h in family

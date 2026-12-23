@@ -32,7 +32,7 @@ def found(
         ("엄마 나 매운 거 잘 못 먹어", "매운 거"),
         ("고수 너무 싫어해", "고수"),
         ("오이 같은 거 안 먹어", "오이"),
-        # 이유는 버리고 음식 이름만 남긴다 (ADR 0009)
+        # 이유는 버리고 음식 이름만 남긴다 (ADR 0010)
         ("나 땅콩 알레르기 있어", "땅콩"),
         ("I can't eat cilantro, so what else works?", "cilantro"),
         ("Mom, I'm allergic to peanuts", "peanuts"),
