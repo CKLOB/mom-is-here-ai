@@ -8,6 +8,7 @@ from fastapi.sse import EventSourceResponse
 from app import llm
 from app.auth import require_service_token
 from app.chat import service
+from app.chat.crisis import with_crisis_line
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
 from app.config import SettingsDep
 from app.db import ConnDep
@@ -62,6 +63,9 @@ FamilyRetrieverDep = Annotated[FamilyRetrieve, Depends(get_family_retriever)]
         "- `done`: `ChatDone`. 근거, 작업 후보, 부모 질문 전달 제안. 성공하면 마지막에 한 번\n"
         "- `error`: `Problem`. 스트림 도중 실패. 이 이벤트 뒤 스트림이 닫힌다. "
         "그때까지 받은 `delta`는 버린다\n\n"
+        "대화에 위험 신호(자해·폭력·가스·화재·응급 등)가 있으면 답변이 실패해도 `error` 대신 긴급 "
+        "번호 고정 안내를 `delta`로 보내고 `done`으로 끝낸다. 이때 `done`의 목록은 비어 있다. "
+        "이미 보낸 `delta`에 필요한 번호가 있었으면 안내를 더하지 않는다\n\n"
         "인증·입력 오류처럼 스트림을 열기 전 실패는 `application/problem+json`으로 답한다."
     ),
 )
@@ -88,4 +92,4 @@ def create_chat(
         extract,
         knowledge_min_score=settings.knowledge_min_score,
     )
-    yield from sse_events(events, ChatDelta, request)
+    yield from sse_events(with_crisis_line(body, events), ChatDelta, request)
