@@ -1,13 +1,18 @@
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from fastapi import Depends
-from pydantic import BeforeValidator, Field, SecretStr
+from pydantic import BeforeValidator, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        # 설정 오류 메시지에 다른 환경변수의 비밀값이 실리지 않게 한다
+        hide_input_in_errors=True,
+    )
 
     service_token: SecretStr
     # 무중단 교체용 직전 토큰 (ADR 0002 §2)
@@ -24,6 +29,10 @@ class Settings(BaseSettings):
     # 문구 생성·분류 같은 대량 경량 작업 모델 (ADR 0001)
     light_model: str = "claude-haiku-5-5"
     main_model: str = "claude-sonnet-5-5"
+    # 통화·채팅·가이드의 스트리밍 답변만 OpenGateway의 이 모델로 만든다 (#140). 비우면 꺼진다.
+    # 대화가 OpenGateway와 모델 제공자로 나간다. 켜기 전에 docs/policy/reply-model-data.md
+    reply_model: str = ""
+    opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
     # None이면 voyageai가 VOYAGE_API_KEY 환경변수를 읽는다
@@ -67,6 +76,13 @@ class Settings(BaseSettings):
     call_ticket_secret: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
+
+    @model_validator(mode="after")
+    def _reply_model_needs_key(self) -> Self:
+        key = self.opengateway_api_key
+        if self.reply_model and not (key and key.get_secret_value()):
+            raise ValueError("REPLY_MODEL을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다")
+        return self
 
 
 @lru_cache
