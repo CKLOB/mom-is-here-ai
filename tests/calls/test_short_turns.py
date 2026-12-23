@@ -154,12 +154,28 @@ SAFETY_LINES = [
 ]
 
 
+def batched(sentences: Sequence[str]) -> list[str]:
+    """say()/flush()가 문장을 묶는 방식 그대로 묶는다: 쌓인 글자(공백·부호 제외)가
+    _TTS_BATCH_MIN_LETTERS 이상이면 그 묶음을 내보내고, 마지막 남은 묶음은 길이와
+    상관없이 내보낸다."""
+    groups: list[str] = []
+    batch = ""
+    for sentence in sentences:
+        batch = f"{batch} {sentence}" if batch else sentence
+        if service._speakable_length(batch) >= service._TTS_BATCH_MIN_LETTERS:
+            groups.append(batch)
+            batch = ""
+    if batch:
+        groups.append(batch)
+    return groups
+
+
 def test_danger_answer_close_to_danger_rule_is_spoken() -> None:
     # corpus에 DANGER_RULE이 들어가면 실제로 걸리는 문장이어야 이 검사가 뜻이 있다
     assert any(service.clean_or_none(line, DANGER_RULE) is None for line in SAFETY_LINES)
     call, seen, read = leak_call(" ".join(SAFETY_LINES))
     asyncio.run(call._turn(DANGER["ko"], 0.0))
-    assert read == [to_speech(line) for line in SAFETY_LINES] and len(seen) == 1
+    assert read == [to_speech(group) for group in batched(SAFETY_LINES)] and len(seen) == 1
 
 
 def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
@@ -167,7 +183,7 @@ def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
     asyncio.run(call._turn(DANGER["ko"], 0.0))
     assert len(seen) == 2 and seen[0] == seen[1]
     assert DANGER_RULE in seen[1] and SHORT_TURN_RULE not in seen[1]
-    assert read == [to_speech(line) for line in SAFETY_LINES]
+    assert read == [to_speech(group) for group in batched(SAFETY_LINES)]
 
 
 def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:
