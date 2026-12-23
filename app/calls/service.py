@@ -79,8 +79,8 @@ Retrieve = Callable[[str, str | None], Sequence[SearchHit]]
 # 페르소나별 ElevenLabs voice_settings 시작값(청취 테스트 전). style>0은 지연이 늘 수 있어
 # 0으로 둔다. 복제 음색·커스텀 페르소나·AI 고지용 중립 음성에는 적용하지 않는다
 VOICE_SETTINGS: dict[str, dict[str, float]] = {
-    "mom": {"stability": 0.40, "similarity_boost": 0.75, "style": 0.0, "speed": 1.0},
-    "dad": {"stability": 0.50, "similarity_boost": 0.75, "style": 0.0, "speed": 0.95},
+    "mom": {"stability": 0.55, "similarity_boost": 0.75, "style": 0.0, "speed": 1.0},
+    "dad": {"stability": 0.60, "similarity_boost": 0.75, "style": 0.0, "speed": 0.95},
 }
 
 
@@ -663,6 +663,11 @@ _TTS_BATCH_MIN_LETTERS = 20
 _TTS_FIRST_BATCH_MIN_LETTERS = 6
 # 다음 조각이 이 시간 안에 안 오면(생성이 느리거나 멎어도) 모인 만큼 먼저 들려준다
 _TTS_BATCH_GAP_SECONDS = 0.3
+# 음성 합성이 (VOICE_NOT_FOUND 말고) 실패하면 음성은 그대로 두고 이만큼 다시 시도한다
+_TTS_RETRIES = 2
+# 고정 안전 문장(119·112·109)은 음성 실패로 빠지면 안 되니 더 끈질기게 다시 시도한다
+_SAFETY_TTS_RETRIES = 5
+_TTS_RETRY_SECONDS = 0.3
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -1125,30 +1130,55 @@ class Call:
         # 되돌아간다 - 그래야 안내 뒤에도 전처럼 완전한 침묵 시간을 다시 기다린다
         self._silence_prompts = 0
 
-    async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
-        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 다시 시도하고, 이어지는 답부터는
-        쭉 대체 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다.
+    async def _speak_safely(
+        self, text: str, *, retries: int = _TTS_RETRIES
+    ) -> AsyncGenerator[bytes]:
+        """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성을 차례로 시도하고, 그 뒤로는 통화가
+        끝날 때까지 쭉 바꾼 음성을 쓴다. 복제 음색에는 대체가 없어 바로 올라간다.
+
+        음성이 아니라 합성 자체가 실패하면(제공자 네트워크 오류 등) 음성은 바꾸지 않고
+        같은 음성으로 retries만큼 다시 시도한다. 이미 조각을 하나라도 보낸 뒤에 실패하면
+        다시 시도하지 않는다 - 처음부터 다시 부르면 들은 부분이 겹쳐 나간다.
 
         말하기 바로 직전에 숫자를 자연스러운 한국어로 읽는다(to_speech). history·self.said·
         self.spoken에는 원문을 그대로 남긴다 - 숫자 읽기는 음성 합성에만 쓴다.
         """
         spoken = to_speech(text) if self.language == "ko" else text
+        attempt = 0
         while True:
+            sent_any = False
             try:
                 async for pcm in self.deps.speak(
                     spoken, self.voice_id, self.language, self.voice_settings
                 ):
+                    sent_any = True
                     yield pcm
                 return
             except ProblemError as e:
-                if e.code != "VOICE_NOT_FOUND" or not self._voice_fallbacks:
+                if sent_any:
                     raise
+                if e.code == "VOICE_NOT_FOUND":
+                    # 음성이 없는 건 다시 불러도 그대로다 - 남은 대체가 있으면 다음 것으로 바꾸고,
+                    # 없으면 바로 올린다(같은 음성으로 재시도하지 않는다)
+                    if not self._voice_fallbacks:
+                        raise
+                    logger.warning(
+                        "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
+                        self.ticket.sid,
+                        exc_info=True,
+                    )
+                    self.voice_id = self._voice_fallbacks.pop(0)
+                    continue  # 바꾼 음성으로 다시 - 재시도 횟수에 넣지 않는다
+                if attempt >= retries:
+                    raise
+                attempt += 1
                 logger.warning(
-                    "통화 음성을 찾을 수 없어 기존 음성으로 이어간다 sid=%s",
+                    "통화 음성 합성이 실패해 같은 음성으로 다시 시도한다 sid=%s try=%d",
                     self.ticket.sid,
+                    attempt,
                     exc_info=True,
                 )
-                self.voice_id = self._voice_fallbacks.pop(0)
+                await asyncio.sleep(_TTS_RETRY_SECONDS)
 
     def _retry_line(self, danger: bool) -> str:
         """답을 만들지 못했을 때 읽는 문장."""
@@ -1338,8 +1368,9 @@ class Call:
             if not self._guarded():
                 self._guard_from = max(time.perf_counter(), self.playing_until)
             self._guard_until = float("inf")
+        retries = _SAFETY_TTS_RETRIES if guarded else _TTS_RETRIES
         try:
-            async for pcm in self._speak_safely(sentence):
+            async for pcm in self._speak_safely(sentence, retries=retries):
                 await self._play(pcm)
                 self._audible = True
                 yield
