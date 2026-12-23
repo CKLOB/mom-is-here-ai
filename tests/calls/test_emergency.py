@@ -8,7 +8,13 @@ import pytest
 
 from app.calls import service
 from app.calls.phone import vet_numbers
-from app.calls.service import DANGER_RETRY, EMERGENCY_LINE, emergency_line, has_danger
+from app.calls.service import (
+    DANGER_RETRY,
+    EMERGENCY_LINE,
+    emergency_line,
+    emergency_numbers,
+    has_danger,
+)
 from app.chat.schemas import ChatTurn, ParentProfile
 from app.chat.service import blocked
 from app.knowledge.schemas import KnowledgeHit
@@ -118,11 +124,11 @@ def test_number_from_source_is_kept_but_not_from_user(source: str) -> None:
     ],
 )
 def test_emergency_line_matches_the_danger(text: str, number: str) -> None:
-    assert emergency_line(text, [], "ko") == EMERGENCY_LINE[number]["ko"]
+    assert emergency_line(emergency_numbers(text), "ko") == EMERGENCY_LINE[number]["ko"]
 
 
 def test_mixed_danger_uses_all_numbers() -> None:
-    line = emergency_line("남편한테 맞아서 피가 안 멈춰", [], "ko")
+    line = emergency_line(emergency_numbers("남편한테 맞아서 피가 안 멈춰"), "ko")
     assert line == DANGER_RETRY["ko"]
 
 
@@ -150,7 +156,7 @@ def test_mixed_danger_uses_all_numbers() -> None:
     ],
 )
 def test_danger_that_has_not_happened_gets_no_line(text: str) -> None:
-    assert emergency_line(text, [], "ko") is None
+    assert emergency_line(emergency_numbers(text), "ko") is None
 
 
 def test_emergency_line_is_not_repeated_in_following_turns() -> None:
@@ -165,6 +171,48 @@ def test_emergency_line_is_not_repeated_in_following_turns() -> None:
 
 def test_no_line_when_answer_already_has_a_number() -> None:
     assert turn("가스 냄새가 나", "나가서 119에 전화해.") == ["나가서 119에 전화해."]
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "reply"),
+    [
+        # 운영 모델이 실제로 한 답 (#152)
+        ("ko", "살려줘", "지금 위험한 상황이면 그냥 109에 전화해, 그게 제일 먼저야."),
+        ("en", "Help me!", "Just call 109 first."),
+        ("ja", "助けて", "まず109に電話して。"),
+    ],
+)
+def test_line_is_added_when_answer_has_only_another_number(
+    language: Language, text: str, reply: str
+) -> None:
+    assert turn(text, reply, language=language) == [reply, EMERGENCY_LINE["119"][language]]
+
+
+@pytest.mark.parametrize(
+    ("language", "text"),
+    [
+        ("ko", "손목을 그어서 피가 안 멈춰"),
+        ("en", "I cut myself and I'm bleeding"),
+        ("ja", "手首を切って血が止まらない"),
+    ],
+)
+def test_only_the_missing_number_is_added(language: Language, text: str) -> None:
+    for said, missing in (("109.", "119"), ("119.", "109")):
+        assert turn(text, said, language=language) == [said, EMERGENCY_LINE[missing][language]]
+    assert turn(text, "119, 109.", language=language) == ["119, 109."]
+    assert turn(text, "OK.", language=language) == ["OK.", DANGER_RETRY[language]]
+
+
+def test_numbers_said_in_recent_answers_are_not_added() -> None:
+    call, _, read = leak_call("119에 전화해.", "109에 전화해.", "109에 전화해.")
+    for text in ("가스 냄새가 나", "손목을 그어서 피가 안 멈춰", "살려줘"):
+        asyncio.run(call._turn(text, 0.0))
+    assert read == ["119에 전화해.", "109에 전화해.", "109에 전화해."]
+
+
+@pytest.mark.parametrize("text", ["불이 나면 어떻게 해?", "배고파 죽겠다"])
+def test_what_if_and_idiom_get_no_line_whatever_number_is_said(text: str) -> None:
+    assert turn(text, "109에 전화해.") == ["109에 전화해."]
 
 
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])

@@ -459,11 +459,10 @@ def has_danger(turns: Sequence[ChatTurn]) -> bool:
     )
 
 
-def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) -> str | None:
-    """사용자의 이번 말이 지금 일어난 위험이면, 답에 긴급 번호가 없을 때 끝에 붙일 고정 문장.
+def emergency_numbers(text: str) -> set[str]:
+    """사용자의 말이 지금 일어난 위험이면 안내해야 하는 긴급 번호(119·112·109)들.
 
-    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 None이다. 같은
-    번호를 최근 답(recent)에서 이미 안내했으면 되풀이하지 않는다.
+    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 비어 있다.
     """
     text = heard_words(text)
     what_if = _WHAT_IF.search(text) is not None and not _HAPPENED.search(text)
@@ -471,21 +470,25 @@ def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) ->
     def found(*tables: dict[Language, re.Pattern[str]]) -> bool:
         return any(p.search(text) for table in tables for p in table.values())
 
-    kinds = []
+    numbers = set()
     if found(CRISIS, SELF_HARM):
-        kinds.append("109")
+        numbers.add("109")
     if found(_VIOLENCE):
-        kinds.append("112")
+        numbers.add("112")
     if (
         found(_HELP)
         or not what_if
         and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text)))
     ):
-        kinds.append("119")
-    told = " ".join(t.content for t in recent if t.role == "assistant")
-    if all(number in told for number in kinds):
+        numbers.add("119")
+    return numbers
+
+
+def emergency_line(missing: set[str], language: Language) -> str | None:
+    """안내하지 못한 긴급 번호들을 채우려고 답 끝에 붙일 고정 문장. 없으면 None."""
+    if not missing:
         return None
-    return EMERGENCY_LINE[kinds[0]][language] if len(kinds) == 1 else DANGER_RETRY[language]
+    return EMERGENCY_LINE[min(missing)][language] if len(missing) == 1 else DANGER_RETRY[language]
 
 
 def expose_danger(text: str) -> str:
@@ -501,7 +504,7 @@ def expose_danger(text: str) -> str:
 def urgent_words(text: str) -> list[str]:
     """지금 일어난 위험을 알리는 낱말들. 위급하지 않으면("불이 나면 어떻게 해?" 등) 비어 있다."""
     text = expose_danger(text)
-    if not emergency_line(text, [], "ko"):
+    if not emergency_numbers(text):
         return []
     plain = heard_words(text)
     tables = (CRISIS, SELF_HARM, _VIOLENCE, _DANGER, _HELP, {"ko": _BLEACH_MIXED})
@@ -1102,7 +1105,7 @@ class Call:
         # 바로 앞 답을 말하던 중에 끊겼는지
         self._was_cut = False
         # 긴급 번호를 듣기 전에 답이 끊긴 위급한 말. 다음 답에서도 번호를 빠뜨리지 않게 한다
-        self._owed = ""
+        self._owed = set[str]()
         # 덜 끝나서 아직 답하지 않은 말, 그 마지막 확정 전사를 받은 시각, 답할 때를 기다리는 태스크
         self._held = ""
         self._held_at = 0.0
@@ -1313,7 +1316,7 @@ class Call:
         self.playing_until = now
         self._guard_until = 0.0
         self._was_cut = False
-        self._owed = ""
+        self._owed = set[str]()
         # 명시적으로 끊었으니 말하는 중에 모아 둔 대기 질문도 같이 비운다
         self._pending_text = None
         await _send(self.ws, Interrupt())
@@ -1335,12 +1338,10 @@ class Call:
         함께 답하게 한다."""
         question, waiting, owed = self._question, self._pending_text or "", self._owed
         await self._interrupt()
-        if _HOTLINE.search(" ".join(t for t, _ in self.said)):
-            owed = ""
-        elif urgent_words(question):
-            owed = self._join(owed, question)
-        # 앞말과 합치면 "불이 나면 어떡해"에 가려질 수 있어 위급한 말은 따로도 남긴다
-        self._owed = self._join(owed, text) if urgent_words(text) else owed
+        heard = _HOTLINE.findall(" ".join(t for t, _ in self.said))
+        owed = (owed | emergency_numbers(expose_danger(question))).difference(heard)
+        # 앞말과 합치면 "불이 나면 어떡해"에 가려질 수 있어 끼어든 말에 필요한 번호는 따로도 남긴다
+        self._owed = owed | emergency_numbers(expose_danger(text))
         self._was_cut = self._audible
         if self._audible:
             question = ""  # 이미 답을 듣던 말이다. 다시 묻지 않는다
@@ -1828,23 +1829,23 @@ class Call:
             else:
                 self.reply_failures = 0
 
-            # 위험한 말에 긴급 번호 없이 답했으면 고정 문장으로 채운다. 틀린 번호를 뺀 답도 그렇다
-            told = " ".join(t for t, _ in self.said)
-            line = None
-            if not check_in and not _HOTLINE.search(told):
-                before = self.history[-7:-1]
-                line = emergency_line(req.message, before, self.language)
-                if not line and self._owed:
-                    line = emergency_line(self._owed, before, self.language)
-            if lost_109 and "109" not in f"{told} {line}":
-                line = (DANGER_RETRY if line else EMERGENCY_LINE["109"])[self.language]
-            if line:
+            # 위험한 말에 필요한 긴급 번호를 이번 답과 최근 답에서 말하지 않았으면 고정 문장으로
+            # 채운다. 틀린 번호를 뺀 답도 그렇다. 뺀 109 안내는 최근에 말했어도 채운다
+            missing = set[str]()
+            if not check_in:
+                before = " ".join(t.content for t in self.history[-7:-1] if t.role == "assistant")
+                missing = emergency_numbers(req.message) | self._owed
+                missing.difference_update(_HOTLINE.findall(before))
+            if lost_109:
+                missing.add("109")
+            missing.difference_update(_HOTLINE.findall(" ".join(t for t, _ in self.said)))
+            if line := emergency_line(missing, self.language):
                 await say(line)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
                 await asyncio.sleep(left)
-            self._owed = ""
+            self._owed = set[str]()
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
             heard_at = time.perf_counter()

@@ -93,6 +93,11 @@ def test_109_in_dropped_sentence_is_said_again() -> None:
     assert answer(reply, HARM["ko"], "응 혼자 있어") == ["그래.", EMERGENCY_LINE["109"]["ko"]]
     reply = "위험하면 119야. 창가로 가서 109에 전화해."
     assert answer(reply, HARM["ko"]) == ["위험하면 119야.", EMERGENCY_LINE["109"]["ko"]]
+    # 이번 말에 필요한 번호와 겹쳐도 안내는 한 번만 붙인다 (#152)
+    hurt = "손목을 그어서 피가 안 멈춰"
+    assert answer(reply, hurt) == ["위험하면 119야.", EMERGENCY_LINE["109"]["ko"]]
+    assert answer("그래. 창가로 가서 109에 전화해.", hurt) == ["그래.", DANGER_RETRY["ko"]]
+    assert answer("109야. 창가로 가서 109에 전화해.", HARM["ko"]) == ["109야."]
 
 
 def test_signal_lasts_through_the_call_and_past_chat() -> None:
