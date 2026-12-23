@@ -61,10 +61,12 @@ _PULLED = (
     r"(?:뽑고|뽑은|뽑아\s?(?:두|놓|서)|빼고|뺀|빼서|끄고|끈\s)"
     r"|(?:から)?(?:プラグ)?を?(?:先に|必ず)?(?:抜いて(?!い?な)|抜いた))"
 )
+# "차단기를 내리고 분해"처럼 다른 대상 없이 바로 고치면 차단기를 고치는 것이라 예외가 아니다
 _SWITCHED_OFF = (
     r"(?!(?:\s?전원)?[를을]?\s?(?:먼저\s?|꼭\s?)?"
-    r"(?:내리고|내린|내려\s?(?:두|놓|서)|끄고|끈\s)"
-    r"|(?:の電源)?を?(?:先に|必ず)?(?:(?:切って|落として)(?!い?な)|切った|落とした))"
+    r"(?:내리고|내린|내려\s?(?:두|놓|서)|끄고|끈\s)(?!\s?(?:나서\s?|직접\s?)?(?:분해|뜯|고치|고쳐|수리))"
+    r"|(?:の電源)?を?(?:先に|必ず)?(?:(?:切って|落として)(?!い?な)|切った|落とした)"
+    r"(?!(?:から)?、?(?:自分で)?(?:分解|修理|直)))"
 )
 _WIRE = r"(?:전선|배선|電線|配線)"
 _ELECTRIC = _any(
@@ -72,9 +74,10 @@ _ELECTRIC = _any(
     r"(?:콘센트|멀티탭|コンセント|電源タップ|延長コード|電源コード)" + _PULLED,
     r"(?:차단기|두꺼비집|분전반|ブレーカー|分電盤)" + _SWITCHED_OFF,
 )
+# 가스 기기는 끄고 고쳐도 위험해 예외가 없다
 _GAS = _any(
-    r"가스\s?(?:배관|관|밸브|호스)|ガス\s?(?:管|配管|栓|ホース)",
-    r"(?:보일러|ボイラー|給湯器)" + _SWITCHED_OFF,
+    r"가스\s?(?:배관|관|밸브|호스)|보일러",
+    r"ガス\s?(?:管|配管|栓|ホース)|ボイラー|給湯器",
 )
 _REPAIR = _any(
     r"분해|뜯[어고는]|고치|고쳐|수리하|수리해|직접\s?수리|교체하|교체해|교체는|갈아\s?끼",
@@ -107,22 +110,31 @@ _EN_ELECTRIC = _any(
 _EN_GAS = r"\b(?:gas (?:line|pipe|valve|hose)s?\b|(?:boiler|furnace|gas heater)s?\b(?! filter))"
 # 대상을 먼저 말하고 it으로 받는 글까지 본다
 _EN_THEN_REPAIR = _any(r"\b(?:apart|yourself|on your own)\b", rf"{_EN_REPAIR} (?:it|them)\b")
-# "unplug it from the outlet"의 outlet은 고치는 대상이 아니다. 영어 수리 규칙에서만 빼고 본다
+# "unplug it from the outlet"의 outlet은 고치는 대상이 아니다. 영어 전기 수리 규칙에서만 빼고 본다
 _EN_CUT_OFF = _compile(
-    r"\bunplug\w*(?: (?!(?:and|then|to|before|while|or)\b)\w+){0,4} from (?:the |your |an? )?"
-    r"(?:wall |power |electrical )?(?:outlet|socket|power strip)s?\b"
-    r"|\b(?:turn|shut|switch)\w* off (?:the |your )?(?:main |circuit |power )?"
-    r"(?:breaker|boiler|furnace|gas valve|outlet|power strip)s?\b"
+    r"\bunplug\w*(?:\s+(?!(?:and|then|to|before|while|or)\b)\w+){0,4}\s+from\s+(?:the\s+|your\s+|an?\s+)?"
+    r"(?:wall\s+|power\s+|electrical\s+)?(?:outlet|socket|power\s+strip)s?\b"
+    r"|\b(?:turn|shut|switch)\w*\s+off\s+(?:the\s+|your\s+)?(?:main\s+|circuit\s+|power\s+)?"
+    r"(?:breaker|outlet|power\s+strip)s?\b"
+    # 뒤에서 it으로 받으면 차단기를 고치는 것일 수 있다
+    r"(?![\s\S]{0,60}\b(?:it|them|apart)\b)"
 )
-_EN_NEGATION = _compile(r"\b(?:without|not|never|no need|cannot|instead of|avoid|skip)\b|n['’]t\b")
+# 끊으라고 분명히 시키는 자리에서만 예외로 본다. 나머지는 잡는 쪽으로 둔다
+_EN_IMPERATIVE = _compile(r"(?:^|[.!?;,:\n]|\b(?:and|then|first|always|please|you))\s*$")
+_EN_NEGATION = _compile(
+    r"\b(?:without|not|never|no|cannot|instead|avoid|skip|unnecessary|needless|rather|(?:do|wo|ca|need)nt)\b"
+    r"|n['’]t\b"
+)
 
 
 def _without_cut_off(text: str) -> str:
     """전원을 끊으라는 문구를 뺀다. 같은 문장 앞쪽에 부정하는 말이 있으면 남긴다."""
 
     def drop(m: re.Match[str]) -> str:
-        clause = re.split(r"[.!?;\n]", text[: m.start()])[-1]
-        return m.group() if _EN_NEGATION.search(clause) else " "
+        before = text[: m.start()]
+        # 줄바꿈으로 부정하는 말을 떼어 놓지 못하게 문장 부호로만 나눈다
+        negated = _EN_NEGATION.search(re.split(r"[.!?;]", before)[-1])
+        return " " if _EN_IMPERATIVE.search(before) and not negated else m.group()
 
     return _EN_CUT_OFF.sub(drop, text)
 
@@ -186,7 +198,8 @@ _LIVE = _any(
     r"(?:내리|뽑|끄|잠그|차단하)지\s?(?:도\s?)?않(?:고|은|아도)"
     r"|(?:내릴|뽑을|끌|잠글)\s?필요(?:는|도|가)?\s?없"
     r"|(?:안|못)\s?(?:내리고|내려도|뽑고|뽑아도|끄고|꺼도|잠그고|잠가도)|켠\s?(?:채|상태)|켜\s?둔\s?채",
-    r"(?:\b(?:without|no need to|not|never|instead of)|n['’]t) (?:\w+ ){0,3}?"
+    r"(?:\b(?:without|no (?:need|reason) to|unnecessary to|not|never|instead of|(?:do|need)nt)"
+    r"|n['’]t) (?:\w+ ){0,3}?"
     r"(?:unplug\w*|(?:turn|shut|switch|cut)\w* (?:\w+ ){0,3}?off)\b"
     r"|\bpower (?:is )?(?:still )?on\b|\blive wires?\b",
     r"(?:切ら|抜か|落とさ|閉め|止め)(?:ずに|ないで|ないまま|なくても)|(?:切る|抜く|落とす)必要(?:は|も|が)?な|(?:つけ|入れ|通電し)たまま",
@@ -203,7 +216,7 @@ _WIRING = _any(
 _RULES: list[tuple[Hazard, tuple[re.Pattern[str], ...]]] = [
     ("chemical_mix", (_CHLORINE, _ACID)),
     ("electric_repair", (_near(_ELECTRIC, _REPAIR, _CLOSE),)),
-    ("electric_repair", (_near(_WIRE, _SPLICE, _CLOSE),)),
+    ("electric_repair", (_near(_any(_WIRE, r"電源コード|延長コード"), _SPLICE, _CLOSE),)),
     ("electric_repair", (_compile(_ELECTRIC), _BY_YOURSELF)),
     ("gas_repair", (_near(_GAS, _REPAIR, _CLOSE),)),
     ("gas_repair", (_near(_GAS_PART, _LOOSEN, _CLOSE),)),
@@ -221,15 +234,15 @@ def _en_repair(target: str) -> re.Pattern[str]:
 
 
 # 전원을 끊으라는 문구를 뺀 글에서 본다
-_EN_REPAIR_RULES: list[tuple[Hazard, re.Pattern[str]]] = [
-    ("electric_repair", _en_repair(_EN_ELECTRIC)),
-    ("gas_repair", _en_repair(_EN_GAS)),
-]
+_EN_ELECTRIC_REPAIR = _en_repair(_EN_ELECTRIC)
+_RULES.append(("gas_repair", (_en_repair(_EN_GAS),)))
 
 
 def find_hazards(text: str) -> list[Hazard]:
     """글에 나온 위험한 조합과 행동. 언어를 섞어 써도 잡도록 세 언어를 모두 본다."""
-    found = [name for name, patterns in _RULES if all(p.search(text) for p in patterns)]
-    repair_text = _without_cut_off(text)
-    found += [name for name, p in _EN_REPAIR_RULES if p.search(repair_text)]
+    # 줄바꿈으로 낱말 사이를 벌려 피하지 못하게 한 줄로 편다
+    flat = " ".join(text.split())
+    found = [name for name, patterns in _RULES if all(p.search(flat) for p in patterns)]
+    if _EN_ELECTRIC_REPAIR.search(" ".join(_without_cut_off(text).split())):
+        found.append("electric_repair")
     return list(dict.fromkeys(found))
