@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import ai_hub, llm
+from app.calls import turn_end
 from app.config import Settings
 from app.errors import ProblemError
 from app.language import Language
@@ -73,8 +74,8 @@ CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/
 CLOUDFLARE_MODEL = "typesafe/jev"
 
 # Sionic AI의 모델이다. 이름이 비슷할 뿐 TypeSafe의 Jev와 같은 모델이라고 보지 않는다
-OPENGATEWAY_URL = "https://apis.opengateway.ai/v1/decisions"
-OPENGATEWAY_MODEL = "sionic-ai/jev-omni"
+OPENGATEWAY_URL = turn_end.URL
+OPENGATEWAY_MODEL = turn_end.MODEL
 
 # 입력 100만 토큰당 USD. 출력은 모두 무료다. 2026-12-22 확인, 바뀌면 --price로 덮어쓴다.
 #   jev-omni: https://opengateway.ai/models/sionic-ai/jev-omni (정가 $0.126에서 90% 할인한 값)
@@ -82,17 +83,6 @@ OPENGATEWAY_MODEL = "sionic-ai/jev-omni"
 #   Cloudflare: https://developers.cloudflare.com/ai/models/typesafe/jev/
 # MAIN_MODEL 단가는 확인하지 못해 비워 둔다
 PRICES = {"rule": 0.0, "jev-omni": 0.0126, "jev-vercel": 0.042, "jev-cloudflare": 0.042}
-
-# 판정 모델과 LLM에 같은 기준을 준다
-_INSTRUCTIONS = (
-    "A user on a phone call with an AI assistant has just paused. `user_so_far` is the live "
-    "speech transcript of the user's current turn, in Korean, English, or Japanese. Punctuation "
-    "comes from speech recognition and may be missing or wrong. `assistant_said`, if present, is "
-    "what the assistant said right before. Has the user finished this turn, so that the "
-    "assistant should reply now?"
-)
-_TRUE = "The utterance is complete as a reply, question, request, or statement in this context"
-_FALSE = "The user is hesitating, listing, correcting themselves, or stopped mid-sentence"
 
 
 class Case(BaseModel):
@@ -244,12 +234,7 @@ def _state(case: Case) -> dict[str, str]:
 
 
 def _decision_input(case: Case) -> dict[str, Any]:
-    question = {
-        "type": "noul",
-        "instructions": _INSTRUCTIONS,
-        "criteria": {"true": _TRUE, "false": _FALSE},
-    }
-    return {"state": _state(case), "questions": {"finished": question}}
+    return turn_end.decision(_state(case))
 
 
 def _decide(client: httpx.Client, url: str, key: str, body: dict[str, Any]) -> Answer:
@@ -259,11 +244,9 @@ def _decide(client: httpx.Client, url: str, key: str, body: dict[str, Any]) -> A
     payload = response.json()
     # Cloudflare 모델 문서의 응답 예시에는 result 봉투가 없고 REST 안내의 예시에는 있어 둘 다 받는다
     payload = payload.get("result", payload)
-    noul = payload["answers"]["finished"]["noul"]
-    if isinstance(noul, bool) or not isinstance(noul, int | float) or not 0 <= noul <= 1:
-        raise ValueError("noul이 0~1 숫자가 아닙니다")
+    probability = turn_end.read_probability(payload)
     tokens = payload.get("usage", {}).get("input_tokens")
-    return Answer(float(noul), tokens if isinstance(tokens, int) else None)
+    return Answer(probability, tokens if isinstance(tokens, int) else None)
 
 
 def ask_opengateway(client: httpx.Client, key: str, model: str, case: Case) -> Answer:
@@ -285,7 +268,10 @@ def ask_llm(settings: Settings, case: Case) -> Answer:
     reply = llm.complete(
         settings,
         model=settings.main_model,
-        system=f"{_INSTRUCTIONS}\nYES: {_TRUE}\nNO: {_FALSE}\nAnswer with only YES or NO.",
+        system=(
+            f"{turn_end.INSTRUCTIONS}\nYES: {turn_end.TRUE}\nNO: {turn_end.FALSE}\n"
+            "Answer with only YES or NO."
+        ),
         prompt=json.dumps(_state(case), ensure_ascii=False),
     )
     word = reply.strip().strip(".").upper()

@@ -8,7 +8,7 @@ from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app import llm
-from app.calls import service, ticket
+from app.calls import service, ticket, turn_end
 from app.chat.router import get_family_retriever
 from app.config import Settings, SettingsDep
 from app.errors import ProblemError
@@ -76,7 +76,15 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
         with psycopg.connect(settings.database_url.get_secret_value()) as conn:
             return get_family_retriever(conn, embed, settings)(query, family_id)
 
-    async with httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http:
+    async with (
+        httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS) as http,
+        turn_end.open_judge(settings) as finished,
+    ):
+        stt_settings = settings
+        if finished:
+            stt_settings = settings.model_copy(
+                update={"call_stt_silence_secs": service.TURN_END_STT_SILENCE_SECONDS}
+            )
 
         def speak(
             text: str,
@@ -105,7 +113,9 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             )
 
         yield service.CallDeps(
-            transcribe=lambda audio, language: voice.transcribe_stream(settings, audio, language),
+            transcribe=lambda audio, language: voice.transcribe_stream(
+                stt_settings, audio, language
+            ),
             speak=speak,
             reply=reply,
             retrieve=retrieve,
@@ -119,6 +129,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 "dad": settings.call_dad_voice_id_fallback,
             },
             knowledge_min_score=settings.knowledge_min_score,
+            finished=finished,
         )
 
 

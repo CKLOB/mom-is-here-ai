@@ -37,6 +37,7 @@ from app.calls.schemas import (
     Listening,
 )
 from app.calls.ticket import CallTicket
+from app.calls.turn_end import Finished
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
@@ -90,6 +91,8 @@ class CallDeps:
     # 기본 음성이 실패했을 때 이어갈 음성 ID. 없는 persona는 대체 없이 그대로 오류를 올린다
     persona_voice_fallbacks: Mapping[str, str | None] = field(default_factory=dict)
     knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
+    # 말이 끝났는지 판단한다 (#129). None이면 확정 전사가 올 때마다 바로 답한다
+    finished: Finished | None = None
 
 
 CALL_RULE = (
@@ -346,6 +349,13 @@ _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
     "ja": re.compile(r"(?:終わったら|できたら).{0,4}(?:言って|教えて|呼んで)"),
 }
+# 말 끝 판단(#129)을 켰을 때 STT가 발화를 확정하는 침묵
+TURN_END_STT_SILENCE_SECONDS = 0.4
+# 덜 끝난 말에 답하기까지의 침묵. STT 침묵을 포함한다
+_HOLD_SILENCE_SECONDS = 1.5
+# 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
+_RESUME_SECONDS = 3.0
+_NOT_WORD = re.compile(r"[^\w\s]")
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -714,6 +724,10 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
+        # 덜 끝나서 아직 답하지 않은 말, 그 마지막 확정 전사를 받은 시각, 답할 때를 기다리는 태스크
+        self._held = ""
+        self._held_at = 0.0
+        self._holding: asyncio.Task[None] | None = None
         # 침묵 감지 기준 시각. 사용자가 말하거나 AI가 말을 마치면 뒤로 민다
         self._last_activity = time.perf_counter()
         # 자해·자살 위험 신호가 있었는지. 있으면 침묵으로 자동 종료하지 않는다. 저장하지 않는다
@@ -785,6 +799,8 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self._record_said()
+        if self._held:
+            self.history.append(ChatTurn(role="user", content=self._held[:2000]))
         await _send(self.ws, await self._summary(self.history))
         await self.ws.close()
 
@@ -803,7 +819,7 @@ class Call:
         prompts = 0
         while True:
             await asyncio.sleep(0.5)
-            if self.muted or self._speaking():
+            if self.muted or self._speaking() or self._held:
                 continue
             idle = self._idle_seconds()
             if prompts < _MAX_SILENCE_PROMPTS:
@@ -929,19 +945,25 @@ class Call:
         중이 아니면 바로 답하고, 말하는 중이면 맞장구는 버리고 멈춰 달라는 말은 끊고
         (listening_verdict), 그 밖은 끊지 않고 모아 뒀다가 재생이 끝나면 이어서 답한다
         (_turn 참고). 사용자가 명시적으로 끊고 싶으면 앱의 interrupt 제어 메시지를 쓴다.
+        말 끝 판단(deps.finished)이 켜져 있으면 말하는 중이 아닐 때 온 전사는 _hold로 넘긴다.
+        판단은 다른 태스크가 기다리므로 여기서는 계속 듣는다.
         """
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
-            if not heard.final:
-                continue
             text = heard.text.strip()
+            if not heard.final:
+                if self._held and text:  # 다시 말하기 시작했다. 확정 전사를 기다린다
+                    self._answer_later(time.perf_counter() + _RESUME_SECONDS)
+                continue
             if not text:
+                self._keep_deadline()
                 continue
             if _CRISIS[self.language].search(text):
                 self._crisis = True
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
             if self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
+                self._keep_deadline()
                 continue
             if self._speaking():
                 verdict = listening_verdict(text, self.language)
@@ -953,11 +975,50 @@ class Call:
                 self._pending_text = f"{self._pending_text} {text}" if self._pending_text else text
                 continue
             self._last_activity = time.perf_counter()
+            if self.deps.finished:
+                self._hold(text)
+                continue
             self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
         # STT 세션이 끝나면(제공자 시간 제한 등) 더 들을 수 없으므로 통화를 오류로 닫는다
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
+
+    def _hold(self, text: str) -> None:
+        """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
+        _HOLD_SILENCE_SECONDS가 될 때 답한다."""
+        gap = "" if self.language == "ja" else " "
+        self._held = f"{self._held}{gap}{text}" if self._held else text
+        self._held_at = self._last_activity
+        # 짧은 침묵에 위기 표현이 두 전사로 갈릴 수 있다. STT가 찍은 문장부호를 빼고 이어서 본다
+        if _CRISIS[self.language].search(_NOT_WORD.sub("", self._held)):
+            self._crisis = True
+        self._answer_later(self._hold_deadline(), self.deps.finished)
+
+    def _hold_deadline(self) -> float:
+        return self._held_at + _HOLD_SILENCE_SECONDS - TURN_END_STT_SILENCE_SECONDS
+
+    def _keep_deadline(self) -> None:
+        """부분 전사가 사용자의 말이 아니었다(빈 확정, 에코). 원래 기한으로 돌아간다."""
+        if self._held:
+            self._answer_later(self._hold_deadline())
+
+    def _answer_later(self, deadline: float, finished: Finished | None = None) -> None:
+        """deadline에, finished가 끝났다고 하면 바로 보류한 말에 답한다. 앞서 걸어 둔 판단과
+        타이머는 취소하므로 늦게 온 옛 판단이 새 말에 적용되지 않는다."""
+        assert self.group is not None
+        if self._holding:
+            self._holding.cancel()
+        self._holding = self.group.create_task(self._answer_held(deadline, finished))
+
+    async def _answer_held(self, deadline: float, finished: Finished | None) -> None:
+        if finished is None or not await finished(self._held):
+            await asyncio.sleep(max(0.0, deadline - time.perf_counter()))
+        text, self._held = self._held, ""
+        # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
+        self.turn, self._holding = self._holding, None
+        # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
+        await self._turn(text, self._held_at)
 
     async def _reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         """답변 조각. 재시도 가능한 생성 오류면 reply_failures만 늘리고 거기서 끝낸다.
