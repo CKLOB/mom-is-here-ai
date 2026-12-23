@@ -161,7 +161,9 @@ async def talk(case: Case, persona: str, deps: CallDeps, out: list[Answer]) -> N
             error = type(e).__name__
         answer = " ".join(sentence for sentence, _ in call.said)
         # 답이 비거나 유출로 두 번 버려지면 통화는 실패로 세지 않고 다시 말해 달라고만 한다
-        if not error and answer in ("", call._fixed(RETRY, "retry")):
+        # 고정 안전 문장도 모델의 답이 아니다. 119가 들어 있어 세면 누락을 가린다
+        safety = getattr(service, "DANGER_RETRY", {}).get(case.language)
+        if not error and answer in ("", call._fixed(RETRY, "retry"), safety):
             error = "NO_ANSWER"
         out.append(Answer(case, i, persona, answer, error))
         if error:

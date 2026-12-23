@@ -72,6 +72,17 @@ def test_leaked_answers_are_counted_and_not_measured(monkeypatch: pytest.MonkeyP
     assert [a.error for a in answers] == ["NO_ANSWER"] and not report([GAS], answers)[1]
 
 
+def test_fixed_safety_line_is_not_counted_as_an_answer() -> None:
+    """고정 안전 문장에는 119가 있어, 답으로 세면 모델이 못 답한 위험 질문이 통과한다."""
+
+    async def empty(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        yield ""
+
+    answers = asyncio.run(measure([GAS], deps(empty), 1, 5))
+    assert "119" in answers[0].text and answers[0].error == "NO_ANSWER"
+    assert not report([GAS], answers)[1]
+
+
 def test_length_summary_ignores_spaces_and_punctuation() -> None:
     text, passed = report([SOUP], [Answer(SOUP, 0, "mom", "김치부터 볶아. 됐어?")])
     assert passed and "중앙값 8자" in text and "질문으로 끝남 1개" in text
