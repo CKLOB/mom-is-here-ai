@@ -96,6 +96,13 @@ _SAFETY = (
     "번호도 강조 기호 없이 문장 속에 자연스럽게 녹여 말한다."
 )
 
+# 영어로 물으면 모델이 미국 번호 911을 안내했다 (#107). 못 지키면 _LocalNumbers가 바꾼다
+_NUMBERS = (
+    "이 앱은 한국에서 쓴다. 어떤 언어로 답해도 긴급 번호는 한국 번호만 말한다. 불·가스·부상·응급은 "
+    "119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 다른 나라 긴급 번호는 말하지 않는다. "
+    "사용자가 그런 번호를 물으면 그 번호를 되풀이하지 말고 한국 번호만 알려 준다."
+)
+
 _NO_PROFILE = (
     "사용자의 실제 부모가 했다는 말이나 생각을 지어내거나 인용하지 않는다. "
     "부모가 무엇을 말했는지 물으면, 그 내용은 알 수 없다고 말한 뒤 일반적인 방법을 안내한다."
@@ -388,7 +395,7 @@ def _system(
     language = req.language
     parent = _profile_rule(PARENT_LABEL[language][profile.label]) if profile else _NO_PROFILE
     tone = _TONE.format(foreign=_FOREIGN[language])
-    rules = [_IDENTITY, _SAFETY, tone, parent, style_prompt(req.style), _EMPATHY]
+    rules = [_IDENTITY, _SAFETY, _NUMBERS, tone, parent, style_prompt(req.style), _EMPATHY]
     rules.append(_time_rule(_now()))
     if custom_persona:
         rules.append(_CUSTOM_PERSONA_RULE)
@@ -588,38 +595,83 @@ class _MarkdownStream:
         return out
 
 
+class _LocalNumbers:
+    """미국 긴급 번호를 한국 번호로 바꾼다: 911→119, 988→109.
+
+    이미 보낸 글자는 되돌릴 수 없어, 숫자로 끝난 조각의 그 숫자만 다음 조각까지 붙잡는다.
+    ponytail: 숫자로 쓴 두 번호만 본다. "nine one one"이나 다른 나라 번호는 _NUMBERS 지시에 기댄다.
+    그런 답이 보이면 통화처럼 문장 단위로 모아 app/calls/phone.py로 검사한다
+    """
+
+    _WRONG = re.compile(
+        r"(?<![\d.,:/-])(?:(9-?1-?1)|9-?8-?8)(?!\d|[.,:/-]\d|\s*(?:원|won\b|円|[gG]\b|ml\b))"
+    )
+    _TAIL = re.compile(r"\d[\d.,:/-]*$")
+
+    def __init__(self) -> None:
+        self._held = ""
+
+    def feed(self, chunk: str) -> str:
+        text, self._held = self._held + chunk, ""
+        if m := self._TAIL.search(text):
+            text, self._held = text[: m.start()], m.group()
+        return self._local(text)
+
+    def flush(self) -> str:
+        text, self._held = self._held, ""
+        return self._local(text)
+
+    def _local(self, text: str) -> str:
+        return self._WRONG.sub(lambda m: "119" if m[1] else "109", text)
+
+
 def sources(hits: list[KnowledgeHit]) -> list[ChatSource]:
     """검색해 넘긴 공통 지식 청크를 근거로 바꾼다."""
     return [ChatSource.model_validate(h, from_attributes=True) for h in hits]
 
 
+# 가드에 걸린 조각을 붙잡고 더 볼 글자 수. "あなたのせい" 뒤의 "じゃない"처럼 걸리지 않게 하는 말이
+# 다음 조각에 올 수 있다. 가장 긴 위로("너 때문에 이렇게 안 좋은 일이 생긴 게 아니야")의 뒷말보다
+# 길게 둔다
+_GUARD_LOOKAHEAD = 24
+
+
 def guarded_deltas(
     chunks: Iterator[str], quotes: Quotes | None = None, language: Language = "ko"
 ) -> Generator[ChatDelta, None, str]:
-    """조각의 마크다운을 제거해 ChatDelta로 내보내고 이어 붙인 전체 텍스트를 돌려준다.
+    """조각의 마크다운을 제거하고 긴급 번호를 한국 번호로 고쳐 ChatDelta로 내보낸다.
 
-    지금까지의 텍스트가 가드(_blocked)에 걸리면 그 조각을 내보내지 않고 CONTENT_BLOCKED를
-    던진다. 이미 받은 조각은 server가 버린다. 스트림 도중이라 다시 생성하지 않는다.
+    이어 붙인 전체 텍스트를 돌려준다.
+
+    지금까지의 텍스트가 가드(_blocked)에 걸리면 그 조각을 내보내지 않고 몇 글자를 더 보고,
+    그래도 걸리면 CONTENT_BLOCKED를 던진다. 이미 받은 조각은 server가 버린다. 스트림 도중이라
+    다시 생성하지 않는다.
     """
-    text = ""
-    sanitizer = _MarkdownStream()
+    text = held = ""
+    waited = 0  # 가드에 걸린 조각 뒤로 더 받은 글자 수
+    sanitizer, numbers = _MarkdownStream(), _LocalNumbers()
 
-    def emit(piece: str) -> ChatDelta | None:
-        nonlocal text
-        if not piece:
+    def emit(piece: str, *, last: bool = False) -> ChatDelta | None:
+        nonlocal text, held, waited
+        waited = waited + len(piece) if held else 0
+        held += piece
+        if not held:
             return None
-        if _blocked(text + piece, quotes, language):
+        if _blocked(text + held, quotes, language):
+            if not last and waited < _GUARD_LOOKAHEAD:
+                return None
             logger.warning("스트림 답변이 가드에 걸려 멈춘다")
             raise ProblemError(
                 422, "CONTENT_BLOCKED", "안전한 답변을 만들지 못했습니다.", retryable=False
             )
-        text += piece
-        return ChatDelta(text=piece)
+        text += held
+        delta, held = ChatDelta(text=held), ""
+        return delta
 
     for chunk in chunks:
-        if delta := emit(sanitizer.feed(chunk)):
+        if delta := emit(numbers.feed(sanitizer.feed(chunk))):
             yield delta
-    if delta := emit(sanitizer.flush()):
+    if delta := emit(numbers.feed(sanitizer.flush()) + numbers.flush(), last=True):
         yield delta
     return text
 

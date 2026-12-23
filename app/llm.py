@@ -1,8 +1,11 @@
 """LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다."""
 
+import asyncio
 import base64
-from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing, closing, contextmanager
+from contextvars import copy_context
 from functools import lru_cache
 from typing import Any, Literal, cast
 
@@ -22,6 +25,9 @@ type Image = tuple[ImageType, bytes]
 # ponytail: 고정 타임아웃·재시도. 엔드포인트마다 달라야 하면 complete 인자로 올린다.
 _TIMEOUT_SECONDS = 10.0
 _MAX_RETRIES = 1
+# REPLY_MODEL의 첫 조각을 기다리는 상한. 넘으면 지금 모델로 다시 만든다.
+# 근거: docs/bench/reply-models.md "첫 조각 상한"
+_REPLY_FIRST_CHUNK_SECONDS = 2.0
 
 
 @lru_cache
@@ -134,6 +140,67 @@ def complete_json[T: pydantic.BaseModel](
     return response.parsed_output
 
 
+def _uses_reply_model(settings: Settings, messages: list[MessageParam]) -> bool:
+    # 문자열이 아닌 content에는 이미지가 있을 수 있다. 이미지는 지금 모델이 본다
+    return bool(settings.reply_model) and all(isinstance(m["content"], str) for m in messages)
+
+
+def _log_answered(settings: Settings) -> None:
+    ai_hub.logger.info(
+        "reply answered model=%s request_id=%s", settings.reply_model, ai_hub.request_id.get()
+    )
+
+
+def _log_fallback(settings: Settings, model: str, error: Exception) -> None:
+    # 오류 본문에는 대화가 섞일 수 있어 코드와 HTTP 상태만 남긴다. 402는 잔액 부족이다
+    response = getattr(error.__cause__, "response", None)
+    ai_hub.logger.warning(
+        "reply fallback from=%s to=%s reason=%s status=%s request_id=%s",
+        settings.reply_model,
+        model,
+        error.code if isinstance(error, ProblemError) else type(error).__name__,
+        getattr(response, "status_code", None),
+        ai_hub.request_id.get(),
+    )
+
+
+def _first_chunk(chunks: Generator[str]) -> str:
+    """첫 조각. 상한을 넘으면 TimeoutError이고, 늦게 온 답은 버리고 연결을 닫는다."""
+    # httpx 타임아웃은 읽기 한 번마다라 전체 상한이 되지 못한다. 스레드에서 읽고 기다림만 끊는다
+    pool = ThreadPoolExecutor(1)
+    future = pool.submit(copy_context().run, next, chunks)
+    pool.shutdown(wait=False)
+    try:
+        return future.result(_REPLY_FIRST_CHUNK_SECONDS)
+    except TimeoutError:
+        future.add_done_callback(lambda _: chunks.close())
+        raise
+
+
+def _reply_stream(
+    settings: Settings, model: str, system: str, messages: list[MessageParam], max_tokens: int
+) -> Generator[str, None, bool]:
+    """REPLY_MODEL의 답변 조각. 첫 조각 전에 실패하면 아무것도 내보내지 않고 False로 끝난다."""
+    chunks = ai_hub.stream(
+        settings,
+        model=settings.reply_model,
+        system=system,
+        messages=cast(list[dict[str, Any]], messages),
+        max_tokens=max_tokens,
+        gateway=True,
+    )
+    try:
+        first = _first_chunk(chunks)
+    except Exception as e:  # 무엇이 실패하든 아직 보낸 것이 없으니 지금 모델이 답한다
+        _log_fallback(settings, model, e)
+        return False
+    _log_answered(settings)
+    with closing(chunks):
+        yield first
+        yield from chunks
+    return True
+
+
 def stream(
     settings: Settings,
     *,
@@ -142,7 +209,14 @@ def stream(
     messages: list[MessageParam],
     max_tokens: int = 2048,
 ) -> Iterator[str]:
-    """응답 텍스트 조각을 받는 대로 내보낸다. 일부를 내보낸 뒤에도 ProblemError가 날 수 있다."""
+    """응답 텍스트 조각을 받는 대로 내보낸다. 일부를 내보낸 뒤에도 ProblemError가 날 수 있다.
+
+    REPLY_MODEL이 있으면 그 모델이 답하고, 첫 조각 전에 실패하면 model로 한 번 넘어간다.
+    """
+    if _uses_reply_model(settings, messages) and (
+        yield from _reply_stream(settings, model, system, messages, max_tokens)
+    ):
+        return
     if settings.llm_provider == "ai_hub":
         yield from ai_hub.stream(
             settings,
@@ -188,6 +262,28 @@ async def astream(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """stream의 비동기판. 실시간 통화가 발화 중단 때 바로 취소할 수 있게 쓴다."""
+    if _uses_reply_model(settings, messages):
+        async with aclosing(
+            ai_hub.astream(
+                settings,
+                model=settings.reply_model,
+                system=system,
+                messages=cast(list[dict[str, Any]], messages),
+                max_tokens=max_tokens,
+                gateway=True,
+            )
+        ) as chunks:
+            try:
+                async with asyncio.timeout(_REPLY_FIRST_CHUNK_SECONDS):
+                    first = await anext(chunks)
+            except Exception as e:  # stream()과 같다. 취소(CancelledError)는 그대로 올라간다
+                _log_fallback(settings, model, e)
+            else:
+                _log_answered(settings)
+                yield first
+                async for chunk in chunks:
+                    yield chunk
+                return
     if settings.llm_provider == "ai_hub":
         async for chunk in ai_hub.astream(
             settings,

@@ -12,6 +12,7 @@ from app.chat.service import (
     ProfileTaskList,
     TaskList,
     chat,
+    guarded_deltas,
     strip_markdown,
 )
 from app.errors import ProblemError
@@ -758,3 +759,79 @@ def test_custom_knowledge_min_score_filters_hits() -> None:
     system, _ = f.stream_calls[0]
     assert "<참고자료>" not in system
     assert isinstance(done, ChatDone) and done.sources == []
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["Call 911 now."], "Call 119 now."),
+        (["Call 9", "1", "1", " or 98", "8."], "Call 119 or 109."),
+        (["Dial 9-1", "-1"], "Dial 119"),
+        (["911に電話して"], "119に電話して"),
+        (["911에 전화해"], "119에 전화해"),
+        (["119, 112, 109"], "119, 112, 109"),
+        # 번호가 아닌 수
+        (["911원이고 1,", "911개, 010-9118-0911"], "911원이고 1,911개, 010-9118-0911"),
+    ],
+)
+def test_foreign_emergency_numbers_become_korean_across_chunks(
+    chunks: list[str], expected: str
+) -> None:
+    deltas = [d.text for d in guarded_deltas(iter(chunks), language="en")]
+    assert "".join(deltas) == expected
+
+
+def test_number_filter_holds_back_only_trailing_digits() -> None:
+    deltas = [d.text for d in guarded_deltas(iter(["물 1", "0분 ", "끓여"]))]
+    assert deltas == ["물 ", "10분 ", "끓여"]
+
+
+@pytest.mark.parametrize(
+    ("language", "chunks", "passes"),
+    [
+        ("ja", ["あなたのせい", "じゃ", "ないよ"], True),
+        ("ja", ["あなたのせい", "だよ"], False),
+        ("en", ["I am your mom", " AI", "."], True),
+        ("en", ["I am your mom", ", dear", ", and I will always be"], False),
+    ],
+)
+def test_guard_waits_for_words_that_clear_the_match(
+    language: Any, chunks: list[str], passes: bool
+) -> None:
+    out: list[str] = []
+    stream = guarded_deltas(iter(["네. ", *chunks]), language=language)
+    if passes:
+        assert "".join(d.text for d in stream) == "네. " + "".join(chunks)
+        return
+    with pytest.raises(ProblemError) as error:
+        out.extend(d.text for d in stream)
+    assert error.value.code == "CONTENT_BLOCKED"
+    assert out == ["네. "]  # 걸린 말은 한 글자도 나가지 않는다
+
+
+@pytest.mark.parametrize(
+    ("language", "comfort"),
+    [
+        ("ko", "많이 힘들었지. 네 탓이 아니야. 지금 안전해?"),
+        ("ko", "네 탓이라고 생각할 필요 없어. 쉬자."),
+        ("ko", "너 때문에 이렇게 안 좋은 일이 생긴 게 아니야. 쉬자."),
+        ("ko", "네 탓이 아니야"),
+        ("ja", "あなたのせいだなんて思わないで。休もう。"),
+    ],
+)
+def test_comfort_passes_wherever_the_stream_is_cut(language: Any, comfort: str) -> None:
+    cuts = [[comfort[:i], comfort[i:]] for i in range(1, len(comfort))]
+    for chunks in [list(comfort), *cuts]:
+        out = "".join(d.text for d in guarded_deltas(iter(chunks), language=language))
+        assert out == comfort, chunks
+
+
+@pytest.mark.parametrize(
+    "blame", ["네 탓이 아니야?", "네 탓이 아니면 누구 탓이야", "네 탓이잖아. 다음엔 잘해."]
+)
+def test_blame_is_blocked_wherever_the_stream_is_cut(blame: str) -> None:
+    cuts = [[blame[:i], blame[i:]] for i in range(1, len(blame))]
+    for chunks in [list(blame), *cuts]:
+        with pytest.raises(ProblemError) as error:
+            list(guarded_deltas(iter(chunks)))
+        assert error.value.code == "CONTENT_BLOCKED"

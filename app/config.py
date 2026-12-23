@@ -1,13 +1,18 @@
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from fastapi import Depends
-from pydantic import BeforeValidator, Field, SecretStr
+from pydantic import BeforeValidator, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        # 설정 오류 메시지에 다른 환경변수의 비밀값이 실리지 않게 한다
+        hide_input_in_errors=True,
+    )
 
     service_token: SecretStr
     # 무중단 교체용 직전 토큰 (ADR 0002 §2)
@@ -24,6 +29,11 @@ class Settings(BaseSettings):
     # 문구 생성·분류 같은 대량 경량 작업 모델 (ADR 0001)
     light_model: str = "claude-haiku-5-5"
     main_model: str = "claude-sonnet-5-5"
+    # 통화·채팅·가이드의 스트리밍 답변만 OpenGateway의 이 모델로 만든다 (#140). 비우면 꺼진다.
+    # 대화가 OpenGateway와 모델 제공자로 나간다. 켜기 전에 docs/policy/reply-model-data.md
+    reply_model: str = ""
+    # reply_model과 call_turn_end가 함께 쓴다
+    opengateway_api_key: SecretStr | None = None
 
     database_url: SecretStr = SecretStr("postgresql://postgres:postgres@localhost:5432/postgres")
     # None이면 voyageai가 VOYAGE_API_KEY 환경변수를 읽는다
@@ -49,6 +59,12 @@ class Settings(BaseSettings):
         Annotated[float, Field(ge=0.192, le=3.0)] | None,
         BeforeValidator(lambda value: None if value == "" else value),
     ] = None
+    # 말이 끝났는지 jev-omni로 판단해 끝났으면 침묵 1.5초를 기다리지 않고 답한다 (#129).
+    # 전사가 OpenGateway로 나가므로 개인정보 안내가 먼저다. 키가 없으면 꺼진 것과 같다.
+    # 켜면 call_stt_silence_secs 대신 0.4초를 쓴다. docs/bench/turn-end-detection.md
+    call_turn_end: bool = False
+    # 끝났다고 볼 최소 확률. 올리면 말을 덜 끊고 더 기다린다 (#108)
+    call_turn_end_threshold: Annotated[float, Field(ge=0, le=1)] = 0.9
     # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
     # 없다(제공자 제약) - 쓰지 않으니 상관없다
     call_stt_filter_background_audio: bool = True
@@ -67,6 +83,13 @@ class Settings(BaseSettings):
     call_ticket_secret: SecretStr | None = None
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
+
+    @model_validator(mode="after")
+    def _reply_model_needs_key(self) -> Self:
+        key = self.opengateway_api_key
+        if self.reply_model and not (key and key.get_secret_value()):
+            raise ValueError("REPLY_MODEL을 쓰려면 OPENGATEWAY_API_KEY가 필요합니다")
+        return self
 
 
 @lru_cache
