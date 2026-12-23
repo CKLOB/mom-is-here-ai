@@ -8,18 +8,21 @@
 # 계획과 최대 비용만 보기 (키 없이 된다)
 uv run python -m evals.task_models --dry-run
 
-# gpt-6-luna, 16문항을 3번씩
+# gpt-6-luna, 23문항을 3번씩
 uv run python -m evals.task_models
 
 # 지금 모델(AI Hub)과 비교. 문항마다 한 번만 부른다
 uv run python -m evals.task_models --baseline --features briefing nag
+
+# 요리 추천에서 쓴 재료와 음식이 아닌 재료를 가려내는지만 (#269)
+uv run python -m evals.task_models --features recipe
 
 # 다른 모델
 uv run python -m evals.task_models --models openai/gpt-6-luna x/new --price x/new=0.2,0.8
 ```
 
 - 키는 `.env`나 환경변수 `OPENGATEWAY_API_KEY`, `AI_HUB_API_KEY`로만 넣는다. 없으면 건너뛴다.
-- `--baseline`은 운영과 AI Hub 하루 한도를 나눠 쓴다. 필요한 기능만 고른다. 16문항을 모두 재면 최대 32번 부른다.
+- `--baseline`은 운영과 AI Hub 하루 한도를 나눠 쓴다. 필요한 기능만 고른다. 23문항을 모두 재면 최대 46번 부른다.
 - 비용 상한은 `--max-cost`(기본 0.3달러), 시간 상한은 `--max-seconds`(기본 600초)다.
 - 입력은 모두 지어낸 것이다. 실제 사용자나 부모의 말을 넣지 않는다.
 - 결과는 `.gitignore`에 있는 `out/task_models/<시각>/`의 `report.md`와 `results.json`(출력 원문)에 쓴다. 실패가 있거나 상한에 닿으면 종료 코드가 1이다.

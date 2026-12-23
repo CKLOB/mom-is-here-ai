@@ -63,6 +63,36 @@ def test_failure_hidden_by_the_app_default_is_counted(
     assert measure(SETTINGS, "x/m", _case(feature), None).error == error
 
 
+@pytest.mark.parametrize(
+    ("not_food", "used", "expected"),
+    [
+        ([4, 5, 6], [1], True),
+        ([4, 5], [1], False),
+        ([1, 4, 5, 6], [2], False),
+        ([4, 5, 6], [], False),
+    ],
+    ids=["right", "missed-not-food", "food-called-not-food", "nothing-used"],
+)
+def test_recipe_case_checks_not_food_and_used_ingredients(
+    monkeypatch: pytest.MonkeyPatch, not_food: list[int], used: list[int], expected: bool
+) -> None:
+    dish = {
+        "familyRecipe": None,
+        "name": "볶음",
+        "ingredients": [],
+        "used": used,
+        "missingIngredients": [],
+        "steps": ["볶는다"],
+        "cookMinutes": None,
+    }
+    _serve(monkeypatch, 200, json.dumps({"notFood": not_food, "dishes": [dish]}))
+    case = next(c for c in CASES if c.name == "장난과 뜻 없는 글자")
+
+    out = measure(SETTINGS, "x/m", case, None)
+
+    assert (out.error, out.expected, out.calls) == ("", expected, 1)
+
+
 def test_every_case_reaches_the_model_and_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = _serve(monkeypatch, 500, "")
 

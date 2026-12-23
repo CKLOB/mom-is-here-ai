@@ -41,7 +41,7 @@ from app.clone.schemas import InterviewNextRequest, InterviewNextResponse, Profi
 from app.config import Settings
 from app.fragments import has_foreign_or_code
 from app.fridge.router import recommend
-from app.fridge.schemas import RecipeRequest
+from app.fridge.schemas import RecipeRequest, RecipeResponse
 from app.guides import service as guides
 from app.guides.schemas import GuideRequest
 from app.knowledge.router import structure_answer
@@ -153,6 +153,24 @@ def _nag(intensity: int) -> Case:
     )
 
 
+def _recipe(
+    name: str, food: Sequence[str], not_food: Sequence[str] = (), *, language: str = "ko"
+) -> Case:
+    """음식이 아닌 것만 가려내고, 음식은 이름이 요리와 조금 달라도 한 번은 쓴 것으로 봐야 한다."""
+    ingredients = [{"name": n} for n in (*food, *not_food)]
+    req = RecipeRequest.model_validate({"ingredients": ingredients, "language": language})
+
+    def expect(out: RecipeResponse) -> bool:
+        used = [d.used_ingredients for d in out.dishes]
+        return (
+            set(out.not_food_ingredients) == set(not_food)
+            and bool(used) == bool(food)
+            and all(used)
+        )
+
+    return Case("recipe", name, lambda s: recommend(req, s), expect)
+
+
 # 모두 지어낸 입력이다. 실제 사용자나 부모의 말을 넣지 않는다
 CASES: tuple[Case, ...] = (
     Case(
@@ -203,6 +221,13 @@ CASES: tuple[Case, ...] = (
         ),
         lambda out: bool(out.dishes),
     ),
+    _recipe("이름이 다른 재료", ["달걀", "파", "참치캔"]),
+    _recipe("장난과 뜻 없는 글자", ["계란", "김치", "두부"], ["똥", "ㅁㄴㅇ", "리모컨"]),
+    _recipe("헷갈리는 음식", ["번데기", "닭똥집", "개똥쑥", "스팸", "테프 가루", "물", "간장"]),
+    _recipe("먹으면 위험한 것", ["두부", "대파"], ["주방세제", "락스", "감기약"]),
+    _recipe("모두 음식이 아님", [], ["똥", "ㅁㄴㅇ", "락스"]),
+    _recipe("영어", ["eggs", "scallion", "Marmite"], ["bleach", "asdf"], language="en"),
+    _recipe("일본어", ["卵", "ねぎ", "ホルモン"], ["洗剤", "うんこ"], language="ja"),
     Case(
         "clone-question",
         "첫 질문",
