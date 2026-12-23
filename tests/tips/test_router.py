@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from app import llm
 from app.config import Settings, get_settings
 from app.main import app
+from app.tips.moderation import ModerationJudgement
 from app.tips.service import TipJudgement
 
 AUTH = {"Authorization": "Bearer token"}
@@ -76,3 +77,41 @@ def test_rejects_invalid_input(client: TestClient, patch: dict[str, Any]) -> Non
 
     assert res.status_code == 422
     assert res.json()["code"] == "INVALID_INPUT"
+
+
+MODERATION = {"title": "수건 냄새 없애기", "body": "바로 널어요.", "source": None}
+
+
+@pytest.mark.parametrize("language", ["ko", "KO", "EN", "JA"])
+def test_moderation_returns_verdict_with_light_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(settings: Settings, **kwargs: Any) -> ModerationJudgement:
+        seen.update(kwargs)
+        return ModerationJudgement(verdict="APPROVE", categories=[], reason=None)
+
+    monkeypatch.setattr(llm, "complete_json", fake)
+
+    res = client.post("/v1/tips/moderation", json=MODERATION | {"language": language}, headers=AUTH)
+
+    assert res.status_code == 200
+    assert res.json() == {"verdict": "APPROVE", "reason": None, "categories": []}
+    assert seen["model"] == "claude-haiku-5-5"
+    assert seen["output"] is ModerationJudgement
+
+
+def test_moderation_requires_service_token(client: TestClient) -> None:
+    assert client.post("/v1/tips/moderation", json=MODERATION).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"title": "가" * 201}, {"body": "가" * 5001}, {"source": "가" * 501}, {"language": "FR"}],
+    ids=["title", "body", "source", "language"],
+)
+def test_moderation_rejects_invalid_input(client: TestClient, patch: dict[str, Any]) -> None:
+    res = client.post("/v1/tips/moderation", json=MODERATION | patch, headers=AUTH)
+
+    assert res.status_code == 422
