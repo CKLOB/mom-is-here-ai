@@ -138,3 +138,16 @@ def test_mask_without_findings_returns_text() -> None:
 
 def test_pii_offsets_index_the_original_text() -> None:
     assert find_pii("메일 a@b.kr") == [Pii(type="email", start=3, end=9)]
+
+
+@pytest.mark.parametrize("ch", ["\ufe0f", "\u3164", "\u200b", "\u2800"], ids=ascii)
+def test_invisible_characters_are_ignored_but_offsets_follow_the_original(ch: str) -> None:
+    secret = ch.join("010-1234-5678")
+    text = f"문의❤️{ch} {secret}{ch}로 연락☀️"
+
+    assert spans(text) == [("phone", secret)]
+    assert mask(text, find_pii(text)) == f"문의❤️{ch} [전화번호]{ch}로 연락☀️"
+
+
+def test_invisible_character_after_a_digit_still_separates_it_from_a_phone_number() -> None:
+    assert spans("1\u3164010-1234-5678") == [("phone", "010-1234-5678")]

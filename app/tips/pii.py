@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from app.tips.invisible import is_invisible, replace_invisible
+
 PiiType = Literal["rrn", "phone", "email", "account", "address"]
 
 LABELS: dict[PiiType, str] = {
@@ -102,15 +104,25 @@ def find_pii(text: str, *, overseas: bool = False) -> list[Pii]:
     """개인정보 위치를 글 순서대로 찾는다. 오프셋은 text의 문자(코드 포인트) 인덱스다.
 
     overseas면 영어·일본어 글의 전화번호와 주소도 찾는다.
+    보이지 않는 문자는 없는 것으로도, 빈칸으로도 본다. 빈칸처럼 보이는 문자를 지우기만 하면
+    앞 숫자와 붙어 놓친다.
     """
+    kept = [i for i, ch in enumerate(text) if not is_invisible(ch)]
+    # (볼 글, 그 글의 위치 -> text의 위치)
+    views = [
+        ("".join(text[i] for i in kept), kept),
+        (replace_invisible(text, " "), range(len(text))),
+    ]
     found: list[Pii] = []
     for kind, pattern in _WITH_OVERSEAS if overseas else _PATTERNS:
-        for m in pattern.finditer(text):
-            if kind == "account" and sum(c.isdigit() for c in m.group()) not in _ACCOUNT_DIGITS:
-                continue
-            if any(m.start() < p.end and p.start < m.end() for p in found):
-                continue
-            found.append(Pii(kind, m.start(), m.end()))
+        for view, at in views:
+            for m in pattern.finditer(view):
+                if kind == "account" and sum(c.isdigit() for c in m.group()) not in _ACCOUNT_DIGITS:
+                    continue
+                start, end = at[m.start()], at[m.end() - 1] + 1
+                if any(start < p.end and p.start < end for p in found):
+                    continue
+                found.append(Pii(kind, start, end))
     return sorted(found, key=lambda p: p.start)
 
 
