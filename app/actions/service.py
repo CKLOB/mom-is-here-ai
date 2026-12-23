@@ -18,12 +18,14 @@ from app import llm as llms
 from app.actions.judge import IsOrder, order_judge
 from app.actions.orders import (
     Change,
+    asks_to_mark,
     hesitates,
     is_clear,
     may_be_order,
     only_canceled,
     only_changed,
     only_duty,
+    only_reported,
     plain_change,
     says_no,
     says_yes,
@@ -198,6 +200,13 @@ _ALL = re.compile(
     r"(?<![가-힣])(?:싹\s*)?다(?![가-힣])|전부|모두|모든|몽땅|전체|싹|통째|[가-힣](?:들|것들)(?![가-힣]{2})"
     r"|\b(?:all|every|everything|both|entire|whole)\b|全部|ぜんぶ|すべて|全て|みんな"
 )
+# 앞뒤에 "에", "on"이 붙은 요일과 주말은 다 했다는 말에서 지난 날이다. "금요일 모임 준비"는 아니다
+_ON_THAT_DAY = re.compile(
+    r"(?:요일|주말)(?:에|엔)|\b(?:on|over)\s+(?:the\s+)?(?:weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+    r"|(?:曜日?|週末)に"
+)
+_LAST = re.compile(r"지난|저번|\blast\b|先[週月]", re.IGNORECASE)
+_LEFT_OVER = re.compile(r"(?:못|안)\s?한|밀린|하려")
 # 하루 가운데 언제인지 말한 낱말
 _PART_OF_DAY = re.compile(
     r"아침|오전|점심|정오|낮|오후|저녁|(?<![가-힣])밤|새벽|자정|[\d한두세네섯곱덟홉열]\s*시(?!간)"
@@ -367,6 +376,22 @@ class _Reader:
         timed = bool(draft.time_text or draft.time or _PART_OF_DAY.search(rest.casefold()))
         return (bool(draft.title), dated, timed) == (bool(title), bool(on), bool(at))
 
+    def was_done_before(self) -> bool:
+        """오늘이 아니라 지난 날에 했다고 한 말인지. 모델이 빠뜨린 날짜는 이번 말에서 찾는다."""
+        if _LEFT_OVER.search(self._message):
+            return False
+        # 이름이 비면 글자마다 공백이 들어가지 않게 바꾸지 않는다
+        title = self._draft.title or "\n"
+        text = self._said(self._draft.date_text) or self._message.replace(title, " ")
+        today = self._now.date()
+        try:
+            on = day(text, today, "find")
+        except Unclear:
+            return _LAST.search(text) is not None and "오늘" not in text
+        if on is None or on == today:
+            return False
+        return on < today or _ON_THAT_DAY.search(self._message.casefold()) is not None
+
     def command(self) -> ActionCommand:
         draft, kind = self._draft, self._draft.kind
         fields = _FIELDS[kind]
@@ -459,6 +484,8 @@ def is_unsure(req: PlanRequest) -> bool:
         and not _in_danger(req)
         and not undo_words(req.message)
         and not is_clear(req.message)
+        # 모델이 명령을 내도 모두 버릴 말이다
+        and not only_reported(req.message, done=True)
     )
 
 
@@ -527,11 +554,20 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
             continue
         if draft.kind.startswith("ADD_") and only_duty(req.message):
             continue
+        if draft.kind not in ("CONFIRM", "CANCEL") and only_reported(
+            req.message, done=draft.kind in ("COMPLETE_TASK", "CHECK_SHOPPING")
+        ):
+            continue
         if draft.kind in ("CONFIRM", "CANCEL") and not req.pending:
             continue
         if draft.kind == "CONFIRM" and hesitates(req.message):
             continue
-        commands.append(_Reader(draft, req, now, only_when=timed < 2, alone=alone).command())
+        reader = _Reader(draft, req, now, only_when=timed < 2, alone=alone)
+        # server는 할 일을 오늘 한 것으로만 표시한다
+        past = draft.kind == "COMPLETE_TASK" and reader.was_done_before()
+        if past and not asks_to_mark(req.message):
+            continue
+        commands.append(reader.command())
     if any(c.kind == "CANCEL" for c in commands):
         commands = [c for c in commands if c.kind != "CONFIRM"]
     elif req.pending and _confirms_too(req.message, [c.kind for c in commands]):

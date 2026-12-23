@@ -32,9 +32,9 @@ IS_ORDER = turn_end.Question(
     "The message only asks a question, asks for advice or information, shares feelings or small "
     "talk, or repeats what someone else said, and nothing in the app would change",
 )
-# 놓치지 않는 쪽으로 낮게 둔다. 잘못 넘긴 말은 plan 모델이 다시 거른다. 0.3까지 놓친 명령이 없었지만
-# 같은 말이 0.28~0.58로 흔들렸다 (docs/bench/action-plan.md)
-THRESHOLD = 0.2
+# 놓치지 않는 쪽으로 낮게 둔다. 잘못 넘긴 말은 plan 모델이 다시 거른다. 0.2에서는 처음 보는
+# 명령 44개 가운데 4개를 놓쳤고 0.1은 두 번 모두 놓치지 않았다 (docs/bench/action-plan.md)
+THRESHOLD = 0.1
 # 넘으면 규칙대로 한다. 같은 모델의 말 끝 판단은 운영에서 p50 109ms, p95 124ms였다
 WAIT_SECONDS = 0.3
 # 기다리기를 그만둔 요청도 여기까지는 둔다. 중간에 끊으면 연결이 닫혀 다음 판단도 늦어진다

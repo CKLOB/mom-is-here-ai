@@ -83,12 +83,47 @@ _TELL_ME = re.compile(
     r"(?:줘|주\S*|줄\S*)(?:\s*(?:있|안)\S*)?"
     r"|(?:教え|見せ|聞い|手伝っ|助け|話し)て(?:くれ\S*|ください|ほしい|よ|ね)?"
 )
-# 다른 사람이 한 말을 옮긴 말과 방법을 묻는 영어
-_REPORTED = re.compile(
-    r"(?:줘|주세요|해|라|자|다)['\"’”」]?\s*(?:이?라고|고)\s*(?:하[더던셨는]|했|해서|그[랬러]|말|부탁했)"
-    r"|(?<![가-힣])(?:엄마|아빠|친구|동생|언니|오빠|형|누나|남편|아내|상사|팀장)\S*\s.*(?:래|대|냐)(?:요|\.|$)"
-    r"|\b(?:told|asked|wants?) me to\b|\b(?:he|she|they|\w+) said\b"
-    r"|て(?:って|と)(?:言|頼)"
+# 다른 사람이 한 말을 옮긴 말. 통화 전사는 "그랬어"를 "그래써"로도 적는다. 한 사람의 말이 다음
+# 사람, "넣어줘" 같은 부탁, 80자를 넘지 않는다고 보아 긴 말에서도 느려지지 않는다
+_WHO_KO = (
+    r"(?<![가-힣])(?:엄마|아빠|친구|동생|언니|오빠|형(?=[이은님\s])|누나|남편|아내|와이프|상사|팀장|사장"
+    r"|부장|과장|선배|후배|선생|교수|집주인|룸메|할머니|할아버지|어머니|아버지|이모|고모|삼촌)"
+)
+_SAID_KO = (
+    r"(?:했|해[써쓰서]|해(?=\s*(?:[.!~,?]|$))|하[셨셔시신더던는네길]|그[랬래러르]|말[했하씀]|말해[써서]"
+    r"|부탁[했하])[가-힣]*"
+)
+# "사 오라고 했어", "사 오라 그래써", "사 오랬어", "사 오라던데"
+_TOLD_KO = (
+    rf"[줘요해라자다냐]['\"”」]?\s*(?:이?라)?[고구]\s*{_SAID_KO}"
+    rf"|라\s*{_SAID_KO}|(?<![그달])랬[가-힣]+|(?<![그빨])래[써쓰]|라(?:던데|더라|더니)[가-힣]*"
+)
+_REPORTED_KO = re.compile(
+    rf"{_WHO_KO}(?!랑|하고|한테|에게)[가-힣]*\s(?:(?!{_WHO_KO}|줘\s).){{0,80}}?"
+    rf"(?:{_TOLD_KO}|(?<!혼)[자냐다]\s*그[랬래러르][가-힣]*|[자냐다](?:던데|더라)[가-힣]*"
+    r"|(?:(?<![빨노아미원그모])래|(?<![침상기군세시반무])대|[재쟤냬냐])"
+    r"(?:요|서|[써쓰]|는데)?(?![가-힣])|[랬댔][가-힣]+)"
+)
+# 누가 한 말인지 없으면 문장 앞부터 옮긴 말로 본다. "넣으라고 했잖아"는 앱에 다시 시킨 말이다
+_TOLD = re.compile(
+    rf"(?!.{{0,6}}했[잖지])(?:{_TOLD_KO})|[てでこ]い?(?:って|と)(?:言(?!って)|頼)\w*"
+)
+_I_SAID = re.compile(r"(?<![가-힣])(?:내가|나는|난|제가)\s")
+_EN_DO = r"(?:add|put|set|schedule|book|remind|delete|remove|cancel|move|change|mark|check|note)"
+_REPORTED_EN = re.compile(
+    r"\b(?:(?:my|the|our|his|her)\s+)?(?!(?:i|we|you)\b)[\w']+\s+"
+    r"(?:(?:told|asked)\s+(?:me|us)|wants?\s+(?:me|us)\s+to|said|says)\b[\s,:\"']*(?:to\s+)?[\w']*"
+    r".*?(?=[,;.!?]|\b(?:so|but|please|can you|could you|then)\b"
+    rf"|(?<!\bto\s)(?<!\band\s)\b{_EN_DO}\b|$)"
+)
+_WHO_JA = (
+    r"(?:母|父|姉|兄|妹|弟|友達|友だち|彼女?|夫|妻|旦那|上司|先生|ママ|パパ|ルームメイト|同僚|ばあちゃん"
+    r"|じいちゃん)(?:さん|ちゃん)?[がはもに]"
+)
+_REPORTED_JA = re.compile(
+    rf"{_WHO_JA}(?:(?!{_WHO_JA}).){{0,80}}?"
+    r"(?:(?:[てでろなうるただよねくすむつぶぬぐ]|[こさなた]い)"
+    r"(?:(?:って|と)(?:言(?!って(?:$|\W|ね|よ|くだ))|頼)\w*|って(?!言))|[ただるい](?:らしい|そうだ|そうです))"
 )
 _EN_QUESTION = re.compile(
     r"^(?:how|what|when|where|why|who|which|did|do|does|is|are|was|were|should|can i|may i|if)\b"
@@ -99,12 +134,21 @@ def _plain(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold().replace("’", "'").strip()
 
 
+def _own(sentence: str) -> str:
+    """다른 사람의 말을 옮긴 부분을 뺀 문장. "엄마가 우유 사 오래 넣어줘"에서 뒤만 남는다."""
+    for pattern in (_REPORTED_KO, _REPORTED_EN, _REPORTED_JA):
+        sentence = pattern.sub(" ", sentence)
+    if not _I_SAID.search(sentence) and (told := list(_TOLD.finditer(sentence))):
+        # "우유 넣어줘 사 오라고 했어"의 앞은 내가 시킨 말이다
+        before = sentence[: told[-1].start()].rfind("줘 ") + 1
+        return f"{sentence[:before]} {sentence[told[-1].end() :]}"
+    return sentence
+
+
 def _is_order(sentence: str, *, clearly: bool = False) -> bool:
     if _REMIND.search(sentence) and (not clearly or _POLITE.search(sentence)):
         return True
-    if _REPORTED.search(sentence):
-        return False
-    text = _TELL_ME.sub(" ", sentence)
+    text = _TELL_ME.sub(" ", _own(sentence))
     if not clearly and (_AND.search(text) or _AND_DID.search(text)):
         return True
     asks = text.rstrip().endswith("?") or _EN_QUESTION.search(text) is not None
@@ -175,6 +219,23 @@ def only_duty(message: str) -> bool:
 
 def _sentences(message: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s]
+
+
+def only_reported(message: str, *, done: bool = False) -> bool:
+    """다른 사람의 말만 옮기고 스스로 시킨 말은 없는지. done이면 내가 했다는 말도 없는지 본다."""
+    sentences = _sentences(message)
+    own = [_own(s) for s in sentences]
+    if own == sentences:
+        return False
+    return not any(_asks(s) or done and _FINISHED.search(s) for s in own)
+
+
+_MARK = re.compile(r"완료|체크|표시|처리|\b(?:mark|check|tick|cross)\b|完了|チェック|済み")
+
+
+def asks_to_mark(message: str) -> bool:
+    """했다고 알리기만 한 것이 아니라 완료로 표시해 달라고 했는지."""
+    return is_clear_order(message) and _MARK.search(_plain(message)) is not None
 
 
 def may_be_order(message: str) -> bool:

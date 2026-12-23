@@ -90,8 +90,8 @@ def test_judge_table_compares_thresholds() -> None:
     text, passed = report_judge(asked, 4)
 
     assert "| 규칙만 | 2/3 | 0/1 |" in text
-    assert "| 0.1 | 1/3 | 1/1 |" in text
-    assert "| 0.2 (지금) | 1/3 | 0/1 |" in text
+    assert "| 0.1 (지금) | 1/3 | 1/1 |" in text
+    assert "| 0.2 | 1/3 | 0/1 |" in text
     assert "| 0.5 | 2/3 | 0/1 |" in text
     # 늦은 판단이 있으면 통과가 아니다
     assert not passed and "늦거나 실패: 1개" in text
