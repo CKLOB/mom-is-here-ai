@@ -1,7 +1,7 @@
-"""한국어 통화에서 모델이 섞어 낸 영어·코드 조각 판정 (#104).
+"""한국어 문장에 모델이 섞어 낸 외국어·코드 조각 판정. 통화(#104)와 알림·브리핑(#121)이 쓴다.
 
-안부는 다시 만들 수 있어 엄격하게(has_english_or_code), 일반 답변은 문장을 고쳐 읽으므로
-조심스럽게(remove_fragments) 본다.
+안부(has_english_or_code)와 알림·브리핑(has_foreign_or_code)은 다시 만들 수 있어 엄격하게, 통화의
+일반 답변은 문장을 고쳐 읽으므로 조심스럽게(remove_fragments) 본다.
 
 ponytail: 일반 답변은 규칙 기반이다. 애매하면 조각이 아니라고 본다. 상표명(카카오talk)이나
 확장자(사진.jpg)와 구별할 수 없는 "속deep", "저녁.time"은 놓친다. 운영에서 새 모양이 보이면 표
@@ -26,6 +26,10 @@ _FRAGMENT = re.compile(
 )
 _LATIN = re.compile(r"[A-Za-z]+")
 _CODE_SYMBOL = re.compile(r"[=${}<>_\\/]")
+# 한글도 기본 로마자도 아닌 글자. 한자·가나·키릴 문자 등
+_OTHER_SCRIPT = re.compile(r"[^\W\d_A-Za-z가-힣\u1100-\u11ff\u3131-\u318e]+")
+# 외국어·코드가 아닌 표기: 12/8, 5°C
+_NOTATION = re.compile(r"(?<=\d)/(?=\d)|[°º]C(?![A-Za-z])")
 # 조각을 지운 자리에 이어져도 자연스러운 말. 받침에 따라 모양이 바뀌는 조사는 따로 본다
 _ANY = "쯤|무렵|까지|부터|처럼|보다|마다|에|도|만|의|인데"
 _AFTER_CONSONANT = re.compile(rf"{_ANY}|은|이|을|과|으로")
@@ -42,6 +46,17 @@ def _unsaid(text: str, user_text: str) -> bool:
 def has_english_or_code(text: str, user_text: str = "") -> bool:
     """안부용 엄격한 판정. 잘못 걸려도 다시 만들 뿐이라 정상 표현(USB)까지 걸리는 쪽을 고른다."""
     return _CODE_SYMBOL.search(text) is not None or _unsaid(text, user_text)
+
+
+def has_foreign_or_code(text: str, user_text: str = "") -> bool:
+    """알림·브리핑용 엄격한 판정. 한자·가나 등도 보고, 사용자가 쓴 코드 기호(A/S)는 허용한다."""
+    text = _NOTATION.sub(" ", text)
+    for symbol in _CODE_SYMBOL.findall(user_text):
+        text = text.replace(symbol, " ")
+    # ①, ½ 같은 숫자 기호는 글자가 아니다
+    return has_english_or_code(text, user_text) or any(
+        run.isalpha() and run not in user_text for run in _OTHER_SCRIPT.findall(text)
+    )
 
 
 def _natural_without(m: re.Match[str]) -> bool:

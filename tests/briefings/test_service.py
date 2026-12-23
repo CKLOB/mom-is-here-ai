@@ -234,7 +234,7 @@ def test_ai_suggestions_that_repeat_existing_items_are_dropped() -> None:
 
 
 def test_ai_suggestions_are_capped_at_three() -> None:
-    many = [{"kind": "outing", "title": f"제안{n}", "reason": "r"} for n in range(5)]
+    many = [{"kind": "outing", "title": f"제안{n}", "reason": "근거"} for n in range(5)]
     res = build_briefing(_req(), FakeLlm(_out("요약", *many)))
 
     assert len(res.items) == 3
@@ -244,11 +244,22 @@ def test_ai_suggestions_are_capped_at_three() -> None:
     "first",
     [
         _out("그것도 못 챙겨? 한심하다."),
-        _out("요약", {"kind": "outing", "title": "정신 좀 차려", "reason": "r"}),
+        _out("요약", {"kind": "outing", "title": "정신 좀 차려", "reason": "근거"}),
         "refused",
         _out(""),
+        _out("길이 slowed 될 수 있습니다"),
+        _out("요약", {"kind": "outing", "title": "out길", "reason": "근거"}),
+        _out("요약", {"kind": "outing", "title": "장갑", "reason": "산성的东西을 만져요"}),
     ],
-    ids=["forbidden-summary", "forbidden-suggestion", "no-schema-output", "empty-summary"],
+    ids=[
+        "forbidden-summary",
+        "forbidden-suggestion",
+        "no-schema-output",
+        "empty-summary",
+        "foreign-summary",
+        "foreign-title",
+        "foreign-reason",
+    ],
 )
 def test_regenerates_once_when_output_is_unusable(first: Any) -> None:
     llm = FakeLlm(first, _out("오늘은 세탁만 하면 돼요."))
@@ -259,8 +270,16 @@ def test_regenerates_once_when_output_is_unusable(first: Any) -> None:
     assert len(llm.calls) == 2
 
 
-def test_blocks_when_regenerated_output_trips_again() -> None:
-    llm = FakeLlm(_out("한심하다"), _out("다 너 때문에 그래."))
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ("한심하다", "다 너 때문에 그래."),
+        ("out길은 미끄러워요", "평소보다elay 느릴 수 있어요"),
+    ],
+    ids=["forbidden", "foreign"],
+)
+def test_blocks_when_regenerated_output_trips_again(outputs: tuple[str, str]) -> None:
+    llm = FakeLlm(*map(_out, outputs))
 
     with pytest.raises(ProblemError) as exc:
         build_briefing(_req(), llm)
@@ -271,3 +290,25 @@ def test_blocks_when_regenerated_output_trips_again() -> None:
         False,
     )
     assert len(llm.calls) == 2
+
+
+def test_foreign_words_in_events_and_tasks_are_allowed() -> None:
+    req = _req(
+        events=[_event("Zoom 회의", "10:00") | {"location": "東京駅"}],
+        tasks=[{"taskType": "A/S 맡기기"}],
+        weather={"condition": "clear", "tempMin": -3},
+    )
+    summary = "10:00 Zoom 회의는 東京駅에서 해요. -3℃니 따뜻하게 입고 A/S도 맡겨요."
+    llm = FakeLlm(_out(summary))
+
+    res = build_briefing(req, llm)
+
+    assert res.summary == summary
+    assert "A/S 맡기기" in [i.title for i in res.items]
+
+
+@pytest.mark.parametrize(
+    ("language", "summary"), [("en", "Just laundry today."), ("ja", "今日は洗濯だけです。")]
+)
+def test_other_languages_are_not_checked_for_foreign_words(language: str, summary: str) -> None:
+    assert build_briefing(_req(language=language), FakeLlm(_out(summary))).summary == summary
