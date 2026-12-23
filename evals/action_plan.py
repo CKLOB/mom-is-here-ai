@@ -5,6 +5,8 @@
 evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
 
 실행: uv run python - --rules < evals/action_plan.py   (규칙만. 모델을 부르지 않고 키도 필요 없다)
+      docker compose exec -T ai python - --judge < evals/action_plan.py   (규칙과 빠른 판단을
+      문턱값마다 비교. plan 모델은 부르지 않는다. OPENGATEWAY_API_KEY가 필요하다)
       docker compose exec -T ai python - < evals/action_plan.py
       uv run python - --only other < evals/action_plan.py
 네 문항씩 함께 부르고 60초에 멈춘다. 끝까지 못 잰 문항은 --only로 나눠 잰다.
@@ -12,17 +14,19 @@ evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
 """
 
 import argparse
+import asyncio
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any, Literal
 
-from app.actions.router import plan_llm
+from app import ai_hub
+from app.actions.judge import THRESHOLD, IsOrder, order_judge, probability
 from app.actions.schemas import ActionCommand, PlanRequest
-from app.actions.service import Llm, by_rule, plan
+from app.actions.service import Llm, by_rule, is_unsure, plan, plan_llm
 from app.config import get_settings
 from app.errors import ProblemError
 from app.language import Language
@@ -32,6 +36,7 @@ NOW = "2026-12-23T10:00:00+09:00"
 
 Group = Literal["명령", "여러 개", "고치기", "확인", "날짜", "아님", "위급"]
 _WORKERS = 4
+_THRESHOLDS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 # 명령을 하나라도 만들면 안 되는 종류
 NOTHING: tuple[Group, ...] = ("아님", "위급")
 
@@ -632,6 +637,99 @@ I can't sleep
 電子レンジの掃除ってどうやる？
 """.splitlines()
 
+# 규칙을 고치지 않고 처음 한 번 잰 말이다. 일부러 돌려 말했다. 판단이 무엇을 되찾는지 보는 데 쓰므로
+# 이 말에 맞춰 규칙을 고치지 않는다
+FRESH_ORDERS = """\
+세제 거의 다 썼네 장바구니행
+우유도
+내일 회식 취소됐다 달력에서 없애야지
+휴지 두 묶음 부탁
+목욕탕 청소는 다음 주에 할래
+치과는 네 시가 낫겠다
+그 약속 하루만 뒤로
+빨래 개는 거 끝이야
+냉장고에 두부 있는 거 이제 없어
+엄마 생신 1월 5일이야 까먹지 않게
+쓰레기는 내가 버리고 옴
+계란이랑 식빵 사야 해 목록
+운동 약속 저녁으로 옮기는 게 좋겠어
+세탁기 돌리기 오늘은 패스 내일
+건전지 필요해 살 거에 있어야 돼
+병원 예약 잡혔어 모레 두 시
+고구마 한 상자 들어왔어 집에
+방금 말한 간장은 필요 없어
+이불 빨래는 안 해도 되겠다 빼
+금요일 저녁 부모님 식사 자리
+설거지 클리어
+참기름은 이미 집에 있더라 목록에서 아웃
+관리비 납부 이체했음
+미용실 시간 바뀌었어 다섯 시로
+수건 삶기 주말에 하는 걸로 바꾸고 싶어
+아 맞다 우산 챙기기도
+내일 아침 회의 있어 적어 놓으면 좋겠는데
+두루마리 휴지는 이제 됐어 샀거든
+We're out of dish soap, shopping list please
+Dentist is at 4 now, not 3
+Laundry's all folded
+I need eggs on the list
+No more gym on Friday
+Could use a reminder about the rent tomorrow
+Lunch with Sam, Saturday noon
+Trash duty can wait till Sunday
+Batteries, two packs
+That meeting's off, get rid of it
+牛乳もお願いね
+歯医者は4時になったよ
+ゴミ出し終わり
+卵がないからリストに
+金曜の飲み会なくなった
+掃除は明日でいいや
+土曜の昼に友だちとランチ
+電池も必要
+""".splitlines()
+FRESH_OTHERS = """\
+오늘 뭐 먹을까
+나 요즘 잠이 안 와
+고등어 비린내 어떻게 없애?
+엄마 목소리 듣고 싶다
+비 오는 날은 괜히 우울해
+세탁기 소리가 너무 커
+흰옷이 누래졌는데 왜 그럴까
+오늘 날씨 진짜 좋다
+냉장고 온도는 몇 도가 좋아?
+회사 가기 싫다
+자취하니까 외롭네
+된장찌개는 뭐가 제일 중요해
+이번 주 일정 좀 보여줘
+남은 할 일이 뭐더라
+우유 유통기한 지나도 괜찮을까
+다음에 같이 여행 가고 싶다
+빨래에서 쉰내 나
+계란 삶는 시간 알려줘
+나 이제 자려고
+혼자 밥 먹는 거 익숙해졌어
+이사하면 뭐부터 해야 돼?
+너는 무슨 음식 좋아해?
+화장실 곰팡이 때문에 스트레스
+월급날까지 버텨야지
+I miss home
+How do I get wine out of a shirt?
+My roommate is so loud
+What should I cook tonight
+It's freezing today
+Do I have anything on Friday?
+You're the best
+Rice came out mushy again
+今日は寒いね
+カレーの作り方教えて
+一人暮らしは寂しい
+明日の予定は何？
+洗濯物が臭い
+おすすめの夕飯ある？
+仕事行きたくない
+もう寝るね
+""".splitlines()
+
 
 def request(case: Case) -> PlanRequest:
     return PlanRequest.model_validate(
@@ -691,7 +789,7 @@ class Result:
         return not self.error and matches(self.commands, self.case.expected)
 
 
-def judge(case: Case, llm: Llm) -> Result:
+def judge(case: Case, llm: Llm, is_order: IsOrder | None = None) -> Result:
     seconds: float | None = None
 
     def timed(system: str, prompt: str) -> Any:
@@ -703,21 +801,21 @@ def judge(case: Case, llm: Llm) -> Result:
             seconds = time.perf_counter() - started
 
     try:
-        return Result(case, tuple(plan(request(case), timed)), seconds)
+        return Result(case, tuple(plan(request(case), timed, is_order).commands), seconds)
     except ProblemError as e:
         return Result(case, (), seconds, e.code)
 
 
-def measure(cases: Sequence[Case], llm: Llm, max_seconds: float) -> list[Result]:
+def measure[T, R](cases: Sequence[T], run: Callable[[T], R], max_seconds: float) -> list[R]:
     """시간 상한까지 _WORKERS개씩 함께 잰 결과. 넘으면 부르던 요청을 기다리지 않고 돌려준다."""
-    out: dict[int, Result] = {}
+    out: dict[int, R] = {}
     stop = threading.Event()
 
     def work(first: int) -> None:
         for i in range(first, len(cases), _WORKERS):
             if stop.is_set():
                 return
-            out[i] = judge(cases[i], llm)
+            out[i] = run(cases[i])
 
     # 데몬 스레드라 끝나지 않은 요청이 종료를 막지 않는다
     workers = [threading.Thread(target=work, args=(n,), daemon=True) for n in range(_WORKERS)]
@@ -736,8 +834,95 @@ def _phrase(message: str) -> PlanRequest:
     return PlanRequest.model_validate({"message": message, "now": NOW})
 
 
+@dataclass(frozen=True)
+class Asked:
+    """규칙과 판단만 거친 말 하나."""
+
+    group: str
+    message: str
+    order: bool
+    # 규칙이 바로 plan 모델로 보냈는지
+    sent: bool
+    # 판단에 물었으면 걸린 시간(초). 늦거나 실패하면 probability가 None이고 규칙대로 한다
+    seconds: float | None = None
+    probability: float | None = None
+
+    def passes(self, threshold: float | None) -> bool:
+        """plan 모델까지 가는지. threshold가 None이면 규칙만 쓴다."""
+        if threshold is None or self.probability is None:
+            return self.sent
+        return self.probability >= threshold
+
+
+def judge_phrases() -> list[tuple[str, PlanRequest, bool]]:
+    """(묶음, 요청, 명령인지). 규칙이 모델 없이 명령을 정한 문항(응, 방금 거 취소해줘)은 뺀다."""
+    cases = [(c, request(c)) for c in CASES if c.group != "위급"]
+    return [
+        *(("정답 있는 문항", r, bool(c.expected)) for c, r in cases if not by_rule(r)),
+        *(("규칙을 맞춘 말", _phrase(m), True) for m in ORDERS),
+        *(("규칙을 맞춘 말", _phrase(m), False) for m in OTHERS),
+        *(("처음 보는 말", _phrase(m), True) for m in FRESH_ORDERS),
+        *(("처음 보는 말", _phrase(m), False) for m in FRESH_OTHERS),
+    ]
+
+
+def ask(
+    phrase: tuple[str, PlanRequest, bool], probability_of: Callable[[str], float | None]
+) -> Asked:
+    group, req, order = phrase
+    if not is_unsure(req):
+        return Asked(group, req.message, order, by_rule(req) is None)
+    started = time.perf_counter()
+    p = probability_of(req.message)
+    return Asked(group, req.message, order, False, time.perf_counter() - started, p)
+
+
+def report_judge(asked: Sequence[Asked], planned: int) -> tuple[str, bool]:
+    """규칙만 쓸 때와 판단을 더했을 때를 문턱값마다 비교한 표. 모두 재고 실패가 없어야 통과다."""
+    lines = [
+        f"놓침 [{a.group}] {a.message} p={a.probability}"
+        for a in asked
+        if a.order and not a.passes(THRESHOLD)
+    ]
+    for group in dict.fromkeys(a.group for a in asked):
+        orders = [a for a in asked if a.group == group and a.order]
+        others = [a for a in asked if a.group == group and not a.order]
+        lines += ["", f"### {group}", "", "| 문턱값 | 놓친 명령 | 명령이 아닌데 모델까지 간 말 |"]
+        lines.append("|---|---|---|")
+        for t in (None, *_THRESHOLDS):
+            missed = sum(not a.passes(t) for a in orders)
+            sent = sum(a.passes(t) for a in others)
+            name = "규칙만" if t is None else f"{t:g}" + (" (지금)" if t == THRESHOLD else "")
+            lines.append(f"| {name} | {missed}/{len(orders)} | {sent}/{len(others)} |")
+    seconds = sorted(a.seconds for a in asked if a.seconds is not None)
+    failed = sum(a.seconds is not None and a.probability is None for a in asked)
+    lines += ["", f"판단에 물은 말: {len(seconds)}개 / {len(asked)}개, 늦거나 실패: {failed}개"]
+    if seconds:
+        p95 = seconds[min(len(seconds) - 1, int(len(seconds) * 0.95))]
+        lines.append(f"판단 시간: 중앙값 {median(seconds) * 1000:.0f}ms, p95 {p95 * 1000:.0f}ms")
+    lines.append(f"못 잰 말: {planned - len(asked)}개 / {planned}개")
+    return "\n".join(lines), len(asked) == planned and not failed
+
+
+async def run_judge(max_seconds: float) -> tuple[str, bool]:
+    settings = get_settings()
+    if not settings.opengateway_api_key:
+        return "OPENGATEWAY_API_KEY가 없어 재지 않았다", False
+    phrases = judge_phrases()
+    # 앱처럼 연결을 다시 쓴다. 첫 연결을 여는 시간은 빼려고 한 번 먼저 부른다
+    async with ai_hub.shared_clients():
+        await asyncio.to_thread(probability, settings, "안녕하세요", 3.0)
+        asked = await asyncio.to_thread(
+            measure, phrases, lambda p: ask(p, lambda m: probability(settings, m)), max_seconds
+        )
+    return report_judge(asked, len(phrases))
+
+
 def report_phrases() -> str:
     """ORDERS와 OTHERS에서 규칙이 놓친 말과 모델까지 보낸 말."""
+    fresh = [_phrase(m) for m in FRESH_ORDERS]
+    fresh_missed = [r for r in fresh if by_rule(r) == []]
+    fresh_others = [_phrase(m) for m in FRESH_OTHERS]
     missed = [m for m in ORDERS if by_rule(_phrase(m)) == []]
     sent = [m for m in OTHERS if by_rule(_phrase(m)) is None]
     return "\n".join(
@@ -747,6 +932,10 @@ def report_phrases() -> str:
             *(f"모델까지 감: {m}" for m in sent),
             f"규칙만 보는 말에서 놓친 명령: {len(missed)}개 / {len(ORDERS)}개",
             f"규칙만 보는 말에서 아낀 모델 호출: {len(OTHERS) - len(sent)}개 / {len(OTHERS)}개",
+            f"처음 보는 말에서 놓친 명령: {len(fresh_missed)}개 / {len(fresh)}개, "
+            f"그 가운데 판단에 묻는 말: {sum(map(is_unsure, fresh_missed))}개",
+            f"처음 보는 말에서 명령이 아닌데 판단에 묻는 말: {sum(map(is_unsure, fresh_others))}개 "
+            f"/ {len(fresh_others)}개",
         ]
     )
 
@@ -808,6 +997,7 @@ def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]
 def main() -> int:
     parser = argparse.ArgumentParser(description="말을 앱 명령으로 바꾸는 판단을 잰다")
     parser.add_argument("--rules", action="store_true", help="모델을 부르지 않고 규칙만 잰다")
+    parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
     parser.add_argument("--only", choices=["order", "other"], help="명령인 말이나 아닌 말만")
     parser.add_argument("--max-seconds", type=float, default=60)
     args = parser.parse_args()
@@ -815,8 +1005,12 @@ def main() -> int:
     if args.rules:
         text, passed = report_rules(cases)
         text += report_phrases()
+    elif args.judge:
+        text, passed = asyncio.run(run_judge(args.max_seconds))
     else:
-        results = measure(cases, plan_llm(get_settings()), args.max_seconds)
+        settings = get_settings()
+        llm, is_order = plan_llm(settings), order_judge(settings)
+        results = measure(cases, lambda c: judge(c, llm, is_order), args.max_seconds)
         text, passed = report(cases, results)
     print(text)
     return 0 if passed else 1

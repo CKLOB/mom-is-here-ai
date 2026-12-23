@@ -1,7 +1,9 @@
 """사용자의 말을 앱 명령으로 바꾼다 (#225). 명령을 만들 뿐 실행하지 않는다. 실행은 server가 한다.
 
 모델은 무엇을 시켰는지만 고르고, 날짜와 시각은 말한 글자를 받아 코드가 계산한다(app.actions.when).
-말하지 않은 날짜, 시각, 이름은 버린다. 실시간 통화도 plan을 그대로 부른다 (#226).
+말하지 않은 날짜, 시각, 이름은 버린다.
+
+부르는 쪽은 make_plan 하나만 쓴다. 동기 함수라 통화(#226)에서는 asyncio.to_thread로 부른다.
 """
 
 import datetime as dt
@@ -10,11 +12,21 @@ import re
 from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
-from app.actions.orders import hesitates, may_be_order, says_no, says_yes, undo_words
+from app import llm as llms
+from app.actions.judge import IsOrder, order_judge
+from app.actions.orders import (
+    hesitates,
+    is_clear,
+    may_be_order,
+    says_no,
+    says_yes,
+    undo_words,
+)
 from app.actions.results import ActionKind, mentions, squeezed
-from app.actions.schemas import ActionCommand, PlanRequest
+from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.actions.when import Unclear, Use, clock, day, every, later, span
 from app.chat.schemas import ChatTurn
+from app.config import Settings
 from app.errors import ProblemError
 from app.prompt import clean_user_text, untagged
 from app.safety import has_self_harm
@@ -23,6 +35,8 @@ from app.schemas import CamelModel
 logger = logging.getLogger(__name__)
 
 MAX_COMMANDS = 5
+# 답변을 만들기 전에 기다리는 시간이라 다른 작업(10초)보다 짧게 둔다. OpenGateway는 절반만 기다린다
+_PLAN_SECONDS = 5.0
 _MAX_HISTORY = 6
 _KST = ZoneInfo("Asia/Seoul")
 
@@ -281,6 +295,16 @@ def by_rule(req: PlanRequest) -> list[ActionCommand] | None:
     return None
 
 
+def is_unsure(req: PlanRequest) -> bool:
+    """규칙이 명령이 아니라고 했지만 분명하지 않아 판단 모델에 물을 말인지."""
+    return (
+        by_rule(req) == []
+        and not _in_danger(req)
+        and not undo_words(req.message)
+        and not is_clear(req.message)
+    )
+
+
 def _prompt(req: PlanRequest, now: dt.datetime) -> str:
     history = "\n".join(
         f"{'사용자' if t.role == 'user' else 'AI'}: {t.content[:500]}" for t in _recent(req)
@@ -294,15 +318,17 @@ def _prompt(req: PlanRequest, now: dt.datetime) -> str:
     )
 
 
-def plan(req: PlanRequest, llm: Llm) -> list[ActionCommand]:
-    """이번 말이 시킨 명령들. 시킨 일이 없으면 빈 목록이다.
+def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanResponse:
+    """이번 말이 시킨 명령들. 시킨 일이 없으면 빈 목록이다. is_order가 None이면 규칙만 쓴다.
 
     모델이 실패하거나 쓸 수 없는 답을 내면 ProblemError를 던진다. 부르는 쪽은 아무것도 하지 않은
     것으로 다룬다.
     """
     decided = by_rule(req)
+    if decided == [] and is_order and is_unsure(req) and is_order(req.message):
+        decided = None
     if decided is not None:
-        return decided
+        return PlanResponse(commands=decided)
     now = req.now.astimezone(_KST)
     out = llm(_SYSTEM, _prompt(req, now))
     if out is None:
@@ -320,4 +346,25 @@ def plan(req: PlanRequest, llm: Llm) -> list[ActionCommand]:
         commands = [c for c in commands if c.kind != "CONFIRM"]
     if len(commands) > MAX_COMMANDS:
         logger.warning("명령이 %d개라 앞의 %d개만 쓴다", len(commands), MAX_COMMANDS)
-    return commands[:MAX_COMMANDS]
+    return PlanResponse(commands=commands[:MAX_COMMANDS], truncated=len(commands) > MAX_COMMANDS)
+
+
+def plan_llm(settings: Settings) -> Llm:
+    """명령을 고르는 모델 호출. evals/action_plan.py도 같은 경로를 쓴다."""
+
+    def call(system: str, prompt: str) -> PlanDraft | None:
+        return llms.complete_json(
+            settings,
+            model=settings.light_model,
+            system=system,
+            prompt=prompt,
+            output=PlanDraft,
+            timeout=_PLAN_SECONDS,
+        )
+
+    return call
+
+
+def make_plan(settings: Settings, req: PlanRequest) -> PlanResponse:
+    """규칙, 빠른 판단, 모델을 차례로 거친 명령들. 채팅과 통화가 이 함수 하나를 쓴다."""
+    return plan(req, plan_llm(settings), order_judge(settings))

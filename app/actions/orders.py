@@ -1,10 +1,10 @@
 """모델을 부르기 전에 시키는 말인지 낱말로 거른다 (#225).
 
 대화마다 plan을 거치므로, 시키는 말이 아닌 게 분명하면 모델을 부르지 않는다. 애매하면 모델에
-묻는다. 놓친 말은 아무 일도 하지 않고 지나가고, 잘못 넘긴 말은 모델이 한 번 더 거른다.
+묻는다. 잘못 넘긴 말은 모델이 한 번 더 거른다.
 
-ponytail: 낱말 목록이라 "우유도 부탁해"처럼 돌려 말한 것은 놓친다. `evals/action_plan.py --rules`로
-재고, 놓친 말은 그 문항과 함께 더한다.
+ponytail: 낱말 목록이라 "우유도"처럼 돌려 말한 것은 놓친다. 낱말을 더하는 대신 빠른 판단
+모델(app.actions.judge)에 한 번 더 묻는다. is_clear인 말만 묻지 않는다.
 """
 
 import re
@@ -135,6 +135,8 @@ _NO = (
 
 
 def _only(words: str) -> re.Pattern[str]:
+    # _plain이 "ㅇㅇ"의 글자를 바꾸므로 낱말도 같이 바꾼다
+    words = unicodedata.normalize("NFKC", words)
     return re.compile(rf"(?:(?:{words})(?:[\s,、.。!~]+|$))+")
 
 
@@ -159,6 +161,35 @@ def says_no(message: str) -> bool:
 
 def hesitates(message: str) -> bool:
     return _HESITATES.search(_plain(message)) is not None
+
+
+# 1100-11ff는 정규화한 "ㅋㅋ", "ㅠㅠ"의 글자다
+_SMALL_TALK = _only(
+    rf"{_YES}|{_NO}|안녕(?:하세요|히\s*\S+)?|하이|반가워(?:요)?|고마워(?:요)?|고맙\S*|감사\S*|미안(?:해)?(?:요)?"
+    r"|잘\s*자(?:요)?|굿(?:모닝|나잇)|좋은\s*(?:아침|밤)(?:이야)?|수고\S*|사랑해(?:요)?|엄마|아빠|[\u1100-\u11ff]+|[하호헤히]+"
+    r"|hi|hello|hey"
+    r"|(?:good )?(?:morning|night|evening)|thanks|thank you|thx|bye|see you|lol|haha\w*"
+    r"|mom|dad|おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|ありがとう(?:ございます)?|ごめん(?:ね)?"
+    r"|バイバイ|お母さん|お父さん"
+)
+_ASKS_WHAT = re.compile(
+    r"뭐|뭘|뭔|무슨|무엇|왜|어떻게|어떡|언제|어디|누구|누가|얼마|몇|어느|\b(?:how|what|why|where|when|who|which)\b"
+    r"|何|なに|なぜ|なんで|どう|いつ|どこ|誰|いくら"
+)
+
+
+def is_clear(message: str) -> bool:
+    """규칙이 명령이 아니라고 한 말이 더 물을 것도 없는지. 인사, 한두 글자, "뭐·왜" 같은 물음만이다.
+
+    "내일로 옮길 수 있어?"는 물음 모양이어도 시키는 말일 수 있어 분명하지 않다.
+    """
+
+    def clear(sentence: str) -> bool:
+        if len(re.findall(r"\w", sentence)) <= 2 or _SMALL_TALK.fullmatch(sentence):
+            return True
+        return sentence.endswith("?") and _ASKS_WHAT.search(sentence) is not None
+
+    return all(clear(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)))
 
 
 _JUST = r"방금|아까|금방|전에?"

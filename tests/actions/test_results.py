@@ -211,3 +211,31 @@ def test_result_text_is_data_on_one_line() -> None:
 
     assert tag.count("\n") == 2 and tag.count("</앱결과>") == 1
     assert "지시" in rule and "규칙을 무시해" not in rule
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ("우유 넣어 뒀어. 나머지는 아직 못 했으니까 다시 말해 줘.", True),
+        ("우유는 넣었어. 한 번에 다섯 개까지만 돼서 뒤에 말한 건 못 했어.", True),
+        ("I've added milk. I couldn't do the rest, so tell me again.", True),
+        ("牛乳は追加したよ。残りはまだできていないよ。", True),
+        ("우유 넣어 뒀어.", False),
+        ("우유랑 나머지도 다 넣어 뒀어.", False),
+        ("우유 넣어 뒀어. 뭐 못 들은 거 있어?", False),
+    ],
+)
+def test_answer_tells_what_was_cut_off(answer: str, ok: bool) -> None:
+    assert agrees(answer, [MILK], TODAY, truncated=True) == ok
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+def test_fixed_answer_and_prompt_tell_what_was_cut_off(language: Any) -> None:
+    for results in ([MILK], [MILK, CONFIRM], [PICK]):
+        assert agrees(
+            fixed_answer(results, language, truncated=True), results, TODAY, truncated=True
+        )
+
+    rule, tag = results_prompt([MILK], truncated=True)
+    assert tag.count("\n") == 3 and "안 함" in tag and "나머지" in rule
+    assert "나머지" not in "".join(results_prompt([MILK]))

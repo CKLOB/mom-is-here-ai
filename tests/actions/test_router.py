@@ -43,6 +43,7 @@ def test_returns_commands_in_camel_case_with_a_short_timeout(
         "2026-12-24",
         "15:00",
     )
+    assert res.json()["truncated"] is False
     assert command["newDate"] is None and command["all"] is False
     assert (seen["model"], seen["output"], seen["timeout"]) == ("claude-haiku-5-5", PlanDraft, 5.0)
 

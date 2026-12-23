@@ -101,6 +101,13 @@ class ChatRequest(LanguageModel):
             "되돌리기나 확인의 결과는 명령보다 많을 수 있다. 없거나 비면 지금과 같다"
         ),
     )
+    actions_truncated: bool = Field(
+        default=False,
+        description=(
+            "`/v1/actions/plan`의 `truncated` 그대로. true면 답변이 나머지는 하지 못했다고 "
+            "말한다. actionResults가 없으면 쓰지 않는다"
+        ),
+    )
 
 
 class ChatDelta(CamelModel):

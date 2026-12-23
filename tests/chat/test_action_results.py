@@ -134,6 +134,18 @@ def test_more_results_than_commands() -> None:
     assert Chat("다 되돌려 놨어.").ask(*results)[0]
 
 
+def test_work_cut_off_from_the_commands_is_told() -> None:
+    chat = Chat("우유 넣어 뒀어.", tasks=["욕실 청소"])
+
+    text, done = chat.ask(ADDED, actionsTruncated=True)
+
+    assert text.startswith("장보기에 '우유'를 추가했어요.") and "나머지는 아직 못 했어" in text
+    assert [t.title for t in done.task_candidates] == ["욕실 청소"]
+    assert chat.ask(ADDED)[0] == "우유 넣어 뒀어."
+    # 실행 결과가 없으면 아무것도 바뀌지 않는다
+    assert chat.ask(actionsTruncated=True)[0] == "우유 넣어 뒀어."
+
+
 def test_self_harm_rules_stay_with_results() -> None:
     chat = Chat("우유 넣어 뒀어. 힘들면 109에 전화해.")
 

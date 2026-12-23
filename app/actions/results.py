@@ -129,15 +129,24 @@ _RULE = (
 )
 
 
-def results_prompt(results: Sequence[ActionResult]) -> tuple[str, str]:
-    """시스템 프롬프트의 끝에 붙일 규칙과 자료."""
+_TRUNCATED_RULE = (
+    " [안 함: 한 번에 5개까지]는 사용자가 뒤에 더 말했지만 하지 못한 일이다. 무엇인지 짐작하지 "
+    "말고 나머지는 하지 못했으니 다시 말해 달라고 한다."
+)
+
+
+def results_prompt(results: Sequence[ActionResult], *, truncated: bool = False) -> tuple[str, str]:
+    """시스템 프롬프트의 끝에 붙일 규칙과 자료. truncated는 시킨 일이 많아 뒤의 것을 뺐는지다."""
     lines = []
     for n, r in enumerate(results, 1):
         label = _LABELS[r.status] if _known(r) else "안 함"
         names = _candidates(r)
         choices = f" 고를 이름: {', '.join(names)}" if names else ""
         lines.append(f"{n}. [{label}] {_text(r)}{choices}".rstrip())
-    return _RULE, "\n".join(["<앱결과>", *lines, "</앱결과>"])
+    if truncated:
+        lines.append(f"{len(lines) + 1}. [안 함: 한 번에 5개까지]")
+    rule = _RULE + (_TRUNCATED_RULE if truncated else "")
+    return rule, "\n".join(["<앱결과>", *lines, "</앱결과>"])
 
 
 # 고정 문장도 보낼 수 없을 때(이름에 금지 표현이 있을 때) 쓴다. 무엇을 했는지 단정하지 않는다
@@ -219,10 +228,20 @@ def _fixed_ja(result: ActionResult) -> str:
     return f"{names}はできなかったよ。"
 
 
-def fixed_answer(results: Sequence[ActionResult], language: Language) -> str:
+_TRUNCATED_LINE: dict[Language, str] = {
+    "ko": "한 번에 5개까지만 할 수 있어서 나머지는 아직 못 했어. 다시 말해 줘.",
+    "en": "I can only do 5 at a time, so the rest isn't done yet. Please tell me again.",
+    "ja": "一度に5つまでなので、残りはまだできていないよ。もう一度言ってね。",
+}
+
+
+def fixed_answer(
+    results: Sequence[ActionResult], language: Language, *, truncated: bool = False
+) -> str:
     """결과로 만든 고정 문장. 한국어는 server의 글을 그대로 쓴다."""
     fixed = {"ko": _fixed_ko, "en": _fixed_en, "ja": _fixed_ja}[language]
-    return " ".join(fixed(r).strip() for r in results)
+    lines = [fixed(r).strip() for r in results]
+    return " ".join([*lines, _TRUNCATED_LINE[language]] if truncated else lines)
 
 
 _DO_KO = r"추가|등록|저장|기록|메모|예약|삭제|제거|취소|변경|수정|완료|체크|연기|이동|처리|표시"
@@ -298,7 +317,18 @@ def _wrong_when(clause: str, done: Sequence[str], today: dt.date) -> bool:
     return bool(known) and not _numbers(clause) <= known
 
 
-def agrees(answer: str, results: Sequence[ActionResult], today: dt.date) -> bool:
+# 5개를 넘어 하지 못한 일을 가리키는 말
+_REST = re.compile(
+    r"나머지|뒤에|그\s*다음|(?:5|다섯)\s*개|\brest\b|\bothers?\b|\bremaining\b|\b(?:5|five)\b|残り|5つ|五つ|あと"
+)
+_NOT_DONE = re.compile(
+    r"못|없|않|(?<![가-힣])안\s|아직|n't\b|\bnot\b|\bonly\b|ない|なかった|ません"
+)
+
+
+def agrees(
+    answer: str, results: Sequence[ActionResult], today: dt.date, *, truncated: bool = False
+) -> bool:
     """답이 결과와 어긋나지 않는지. 애매하면 False라 고정 문장을 쓴다.
 
     ponytail: 낱말 규칙이라 "우유는 걱정 마"처럼 돌려 말한 완료는 놓친다. 운영에서 보이면 표와 함께
@@ -319,13 +349,18 @@ def agrees(answer: str, results: Sequence[ActionResult], today: dt.date) -> bool
             continue
         if not done or any(p in squeezed(clause) for p in undone_words):
             return False
+        if truncated and _REST.search(clause) and not _NOT_DONE.search(clause):
+            return False
         if kept and not _CANCELED.search(clause):
             named = any(mentions(_name(r), clause) for r in kept)
             if named or len(kept) == len(done):
                 return False
         if _wrong_when(clause, done, today):
             return False
-    if not undone and _DENIES.search(text):
+    if truncated:
+        if not (_REST.search(text) and _NOT_DONE.search(text)):
+            return False
+    elif not undone and _DENIES.search(text):
         return False
     for r in undone:
         if not _known(r) or r.status not in ("NEEDS_CONFIRM", "AMBIGUOUS"):
