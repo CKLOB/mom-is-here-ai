@@ -158,7 +158,7 @@ _RULE = (
 
 
 def tone_examples(message: str, label: Literal["엄마", "아빠"] | None = None) -> list[str]:
-    """질문에 맞는 말투 예시 서너 개. label이 있으면 그 부모의 말만 상황 두 개에서 고른다.
+    """질문에 맞는 말투 예시 3~5개. label이 있으면 그 부모의 말만 상황 두 개에서 고른다.
 
     ponytail: 맞는 낱말 수로 고른다. 엉뚱한 상황이 자주 골라지면 이미 쓰는 임베딩으로 올린다
     """
