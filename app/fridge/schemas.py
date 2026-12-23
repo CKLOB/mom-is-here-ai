@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from app.language import LanguageModel
 from app.schemas import CamelModel
@@ -41,6 +41,19 @@ class RecipeRequest(LanguageModel):
     family_recipes: list[FamilyRecipe] = Field(
         default_factory=list, max_length=20, description="server가 넘기는 승인된 가족 레시피"
     )
+    max_cook_minutes: int | None = Field(
+        default=None,
+        ge=5,
+        le=1440,
+        description="최대 조리 시간(분). 넣으면 cookMinutes가 이 값 이하인 요리만 준다. "
+        "가족 레시피도 같고, 시간을 어림하지 못한 요리는 뺀다. 맞는 요리가 적으면 적은 대로 준다",
+    )
+    exclude_titles: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list,
+        max_length=50,
+        description="추천에서 뺄 요리 이름 (예: 최근에 추천한 요리). 앞 100자만 쓰고 띄어쓰기·"
+        "문장부호·대소문자는 무시하고 비교한다. 가족 레시피도 뺀다",
+    )
 
 
 class Dish(CamelModel):
@@ -53,10 +66,17 @@ class Dish(CamelModel):
     )
     missing_ingredients: list[Amount] = Field(description="보유 재료에 없는 재료")
     steps: list[str] = Field(description="조리 단계 (순서대로)")
+    cook_minutes: int | None = Field(
+        default=None,
+        description="손질부터 완성까지 걸리는 대략의 시간(분). AI가 어림해 5분 단위로 올린 값이라 "
+        "'약 N분'으로 보여 준다. 가족 레시피도 가족이 적은 값이 아니다. 모르면 null",
+    )
 
 
 class RecipeResponse(CamelModel):
-    dishes: list[Dish] = Field(description="가족 레시피가 먼저 온다")
+    dishes: list[Dish] = Field(
+        description="가족 레시피가 먼저 온다. 조건에 맞는 요리가 없으면 빈 목록이다"
+    )
 
 
 # --- LLM 구조화 출력. 제약 없이 받고 서비스에서 정리한다 ---
@@ -79,12 +99,20 @@ class AmountDraft(CamelModel):
     unit: str | None
 
 
+def _number_or_none(value: object) -> object:
+    return value if type(value) in (int, float) else None
+
+
 class DishDraft(CamelModel):
     family_recipe: int | None = Field(description="가족 레시피 번호. 일반 요리면 null")
     name: str
     ingredients: list[AmountDraft]
     missing_ingredients: list[AmountDraft]
     steps: list[str]
+    # 스키마를 강제하지 못하는 모델이 빼먹거나 "15분"처럼 적어도 추천 전체를 버리지 않는다
+    cook_minutes: Annotated[float | None, BeforeValidator(_number_or_none)] = Field(
+        default=None, description="손질부터 완성까지 대략의 시간(분, 숫자만). 모르면 null"
+    )
 
 
 class RecipeDraft(CamelModel):

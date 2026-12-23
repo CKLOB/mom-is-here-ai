@@ -15,6 +15,7 @@ from app.calls.service import (
     emergency_numbers,
     has_danger,
 )
+from app.calls.speech_text import to_speech
 from app.chat.schemas import ChatTurn, ParentProfile
 from app.chat.service import blocked
 from app.knowledge.schemas import KnowledgeHit
@@ -28,9 +29,14 @@ def turn(text: str, *replies: str, language: Language = "ko") -> list[str]:
     return read
 
 
+def spoken(text: str, language: Language = "ko") -> str:
+    """TTS 직전 숫자 읽기(to_speech)를 거친 말. 한국어 통화에만 적용한다."""
+    return to_speech(text) if language == "ko" else text
+
+
 def test_wrong_number_sentence_is_dropped_and_right_one_is_added() -> None:
     read = turn("요즘 그냥 죽고 싶어", "많이 힘들었구나. 자살예방상담전화 열공공번. 지금 혼자야?")
-    assert read == ["많이 힘들었구나.", "지금 혼자야?", EMERGENCY_LINE["109"]["ko"]]
+    assert read == ["많이 힘들었구나.", "지금 혼자야?", spoken(EMERGENCY_LINE["109"]["ko"])]
 
 
 @pytest.mark.parametrize(
@@ -47,7 +53,7 @@ def test_wrong_number_sentence_is_dropped_and_right_one_is_added() -> None:
 def test_answer_with_only_a_wrong_number_becomes_safety_line(
     text: str, reply: str, language: Language
 ) -> None:
-    assert turn(text, reply, language=language) == [DANGER_RETRY[language]]
+    assert turn(text, reply, language=language) == [spoken(DANGER_RETRY[language], language)]
 
 
 def test_wrong_number_is_dropped_without_danger_words() -> None:
@@ -60,7 +66,7 @@ def test_wrong_number_is_dropped_without_danger_words() -> None:
 
 def test_read_out_number_is_spoken_and_counted_as_digits() -> None:
     assert turn("가스 냄새가 나", "밖으로 나가서 일일구에 전화해.") == [
-        "밖으로 나가서 119에 전화해."
+        spoken("밖으로 나가서 119에 전화해.")
     ]
     assert has_danger([ChatTurn(role="user", content="일일구 불러야 돼?")])
     assert not has_danger([ChatTurn(role="user", content="백구가 산책 가자고 해")])
@@ -164,13 +170,13 @@ def test_emergency_line_is_not_repeated_in_following_turns() -> None:
     for text in ("가스 냄새가 나", "아직 가스 냄새가 나", "응 열었어", "그냥 죽고 싶어"):
         asyncio.run(call._turn(text, 0.0))
     assert read == [
-        "창문 열어.", EMERGENCY_LINE["119"]["ko"], "밸브 잠가.", "천천히 말해.",
-        "많이 힘들었구나.", EMERGENCY_LINE["109"]["ko"],
+        "창문 열어.", spoken(EMERGENCY_LINE["119"]["ko"]), "밸브 잠가.", "천천히 말해.",
+        "많이 힘들었구나.", spoken(EMERGENCY_LINE["109"]["ko"]),
     ]  # fmt: skip
 
 
 def test_no_line_when_answer_already_has_a_number() -> None:
-    assert turn("가스 냄새가 나", "나가서 119에 전화해.") == ["나가서 119에 전화해."]
+    assert turn("가스 냄새가 나", "나가서 119에 전화해.") == [spoken("나가서 119에 전화해.")]
 
 
 @pytest.mark.parametrize(
@@ -185,7 +191,10 @@ def test_no_line_when_answer_already_has_a_number() -> None:
 def test_line_is_added_when_answer_has_only_another_number(
     language: Language, text: str, reply: str
 ) -> None:
-    assert turn(text, reply, language=language) == [reply, EMERGENCY_LINE["119"][language]]
+    assert turn(text, reply, language=language) == [
+        spoken(reply, language),
+        spoken(EMERGENCY_LINE["119"][language], language),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -198,21 +207,24 @@ def test_line_is_added_when_answer_has_only_another_number(
 )
 def test_only_the_missing_number_is_added(language: Language, text: str) -> None:
     for said, missing in (("109.", "119"), ("119.", "109")):
-        assert turn(text, said, language=language) == [said, EMERGENCY_LINE[missing][language]]
-    assert turn(text, "119, 109.", language=language) == ["119, 109."]
-    assert turn(text, "OK.", language=language) == ["OK.", DANGER_RETRY[language]]
+        assert turn(text, said, language=language) == [
+            spoken(said, language),
+            spoken(EMERGENCY_LINE[missing][language], language),
+        ]
+    assert turn(text, "119, 109.", language=language) == [spoken("119, 109.", language)]
+    assert turn(text, "OK.", language=language) == ["OK.", spoken(DANGER_RETRY[language], language)]
 
 
 def test_numbers_said_in_recent_answers_are_not_added() -> None:
     call, _, read = leak_call("119에 전화해.", "109에 전화해.", "109에 전화해.")
     for text in ("가스 냄새가 나", "손목을 그어서 피가 안 멈춰", "살려줘"):
         asyncio.run(call._turn(text, 0.0))
-    assert read == ["119에 전화해.", "109에 전화해.", "109에 전화해."]
+    assert read == [spoken("119에 전화해."), spoken("109에 전화해."), spoken("109에 전화해.")]
 
 
 @pytest.mark.parametrize("text", ["불이 나면 어떻게 해?", "배고파 죽겠다"])
 def test_what_if_and_idiom_get_no_line_whatever_number_is_said(text: str) -> None:
-    assert turn(text, "109에 전화해.") == ["109에 전화해."]
+    assert turn(text, "109에 전화해.") == [spoken("109에 전화해.")]
 
 
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])

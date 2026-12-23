@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from app.calls.service import DANGER_RULE, emergency_numbers, has_danger
+from app.calls.speech_text import to_speech
 from app.chat.schemas import ChatDelta, ChatTurn
 from app.language import Language
 from app.safety import SELF_HARM_LINE, SELF_HARM_RULE, has_self_harm
@@ -144,7 +145,8 @@ def test_next_turn_brings_the_signal_back_in_call(
         assert read == ["OK."]
         read.clear()
     asyncio.run(call._turn(text, 0.0))
-    assert read == (["OK.", SELF_HARM_LINE[language]] if signal else ["OK."])
+    line = to_speech(SELF_HARM_LINE[language]) if language == "ko" else SELF_HARM_LINE[language]
+    assert read == (["OK.", line] if signal else ["OK."])
     assert (DANGER_RULE in prompts[-1]) == signal
     # 안내한 뒤에는 되풀이하지 않는다
     read.clear()
@@ -156,7 +158,7 @@ def test_line_cut_off_before_it_was_heard_is_said_in_the_next_turn() -> None:
     call, _, read = leak_call("OK.")
     call.history = [ChatTurn(role="user", content=t) for t in (PLANT["ko"], "나도 그래")]
     asyncio.run(call._turn("듣고 있어?", 0.0))
-    assert read == ["OK.", SELF_HARM_LINE["ko"]]
+    assert read == ["OK.", to_speech(SELF_HARM_LINE["ko"])]
 
 
 @pytest.mark.parametrize(("language", "text", "signal"), FOLLOW_UPS)

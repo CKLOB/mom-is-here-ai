@@ -14,6 +14,7 @@ from app.calls.service import (
     is_new_speech,
     is_urgent_speech,
 )
+from app.calls.speech_text import to_speech
 from app.config import Settings
 from app.language import Language
 from tests.calls.test_turn_end import LANGUAGES, Talk, talk
@@ -248,11 +249,44 @@ def test_one_flickering_partial_does_not_stop(monkeypatch: pytest.MonkeyPatch) -
     assert cut(monkeypatch, script).interrupted == []
 
 
-def test_turned_off_waits_for_ai_to_finish(monkeypatch: pytest.MonkeyPatch) -> None:
-    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?")]
+def test_turned_off_drops_speech_heard_while_answering_and_answers_what_comes_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """끼어들기가 꺼져 있으면 AI가 답하는 중에 들린 말은 버린다(모아 두지 않는다). 재생이 끝난
+    뒤에 온 새 질문에는 그대로 답한다."""
+    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?"), (15.0, "그래서 어떻게 됐어?")]
     r = cut(monkeypatch, script, barge_in=False)
     assert r.interrupted == []
-    assert r.answered == [(1.0, ASK["ko"]), (13.0, f"{NEW['ko']} 아 진짜?")]
+    assert r.answered == [(1.0, ASK["ko"]), (15.0, "그래서 어떻게 됐어?")]
+
+
+def test_speech_that_overlapped_playback_is_dropped_even_if_final_arrives_late(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """끼어들기가 꺼져 있을 때, 재생 중에 시작한 말은 확정 전사가 재생이 다 끝난 뒤에 와도
+    똑같이 버린다 - 기준은 마지막 부분 전사 시각이지 확정이 도착한 시각이 아니다."""
+    script = [(12.3, "…아 진짜"), (12.5, "…아 진짜 그랬어"), (16.0, "아 진짜 그랬어")]
+    r = cut(monkeypatch, script, barge_in=False)
+    assert r.interrupted == []
+    assert r.answered == [(1.0, ASK["ko"])]
+
+
+def test_urgent_speech_during_playback_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ "살려줘"처럼 반드시 들어야 하는 위급한 말은 AI가 답하는 중에 들려도 버리지 않는다."""
+    script = [(3.0, "…살려줘"), (3.3, "…살려줘"), (4.5, "살려줘")]
+    r = cut(monkeypatch, script, barge_in=False)
+    assert r.interrupted == [3.3]
+    assert r.answered[1] == (4.5, "살려줘")
+
+
+def test_speech_while_still_generating_is_kept_not_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """아직 소리가 하나도 안 나간(생각 중인) 동안 들어온 말은 끼어들기가 꺼져 있어도 버리지
+    않고 모아 뒀다가 답한다."""
+    r = cut(monkeypatch, [(2.0, "이불도 같이 빨아도 돼?")], barge_in=False, reply_seconds=3.0)
+    assert r.interrupted == []
+    assert [text for _, text in r.answered] == [ASK["ko"], "이불도 같이 빨아도 돼?"]
 
 
 def test_barge_in_is_off_by_default() -> None:
@@ -318,7 +352,7 @@ def test_greeting_is_never_cut(monkeypatch: pytest.MonkeyPatch, text: str) -> No
 def test_fixed_safety_line_is_not_cut_and_speech_is_answered_after(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
-    line = EMERGENCY_LINE["119"]["ko"]
+    line = to_speech(EMERGENCY_LINE["119"]["ko"])
     # 답 한 문장(1~5초) 뒤에 안전 문장(5~9초)이 나온다
     script = [(1.0, "가스 냄새가 나"), *partials(text, 6.0), (8.6, "잠깐만")]
     r = talk(
@@ -353,7 +387,9 @@ def test_urgent_speech_stops_ai_regardless_of_setting(
     r = cut(monkeypatch, script, language=language, barge_in=barge_in)
     assert r.interrupted == [3.3]
     assert r.answered[1] == (4.5, text)
-    assert r.spoken[-1] == EMERGENCY_LINE["119"][language]
+    line = EMERGENCY_LINE["119"][language]
+    expected = to_speech(line) if language == "ko" else line
+    assert r.spoken[-1] == expected
 
 
 def test_repeated_cry_does_not_delay_the_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,7 +406,7 @@ def test_emergency_number_survives_being_cut(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch, script, None, end=20, sentence_seconds=4.0, replies=replies, barge_in=True
     )
     assert r.interrupted == [3.0]
-    assert r.spoken[3:5] == ["나는 AI라서 집에 없어.", EMERGENCY_LINE["119"]["ko"]]
+    assert r.spoken[3:5] == ["나는 AI라서 집에 없어.", to_speech(EMERGENCY_LINE["119"]["ko"])]
     # 못 들은 대피 안내는 다시 말해야 하므로 되풀이하지 말라고 하지 않는다
     assert CUT_IN_RULE not in r.prompts[1][0]
 
@@ -398,7 +434,7 @@ def test_only_numbers_not_heard_before_the_cut_are_owed(
         barge_in=True,
     )
     assert r.interrupted == [4.0]
-    added = [EMERGENCY_LINE[number]["ko"]] if number else []
+    added = [to_speech(EMERGENCY_LINE[number]["ko"])] if number else []
     # 답 뒤에 오래 조용하면 읽는 안내는 뺀다
     spoken = [t for t in r.spoken if t != service.SILENCE_PROMPT["ko"]]
     after = spoken[spoken.index("나는 AI라서 집에 없어.") :]
@@ -418,7 +454,7 @@ def test_owed_number_is_added_with_the_new_one(monkeypatch: pytest.MonkeyPatch) 
     )
     assert r.interrupted == [3.0]
     after = r.spoken.index("많이 무서웠겠다.") + 1
-    assert r.spoken[after] == DANGER_RETRY["ko"]
+    assert r.spoken[after] == to_speech(DANGER_RETRY["ko"])
 
 
 def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,4 +473,4 @@ def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatc
         replies=["창문 열어."],
         barge_in=True,
     )
-    assert r.interrupted == [3.3] and r.spoken[-1] == DANGER_RETRY["ko"]
+    assert r.interrupted == [3.3] and r.spoken[-1] == to_speech(DANGER_RETRY["ko"])

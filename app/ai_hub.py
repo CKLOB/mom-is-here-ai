@@ -1,6 +1,6 @@
 """AI Hub's verified OpenAI-compatible chat and embedding subset.
 
-스트림은 OpenGateway로도 보낸다(gateway=True, #140). 형식 차이는 _stream_request에만 둔다.
+gateway=True면 OpenGateway로 보낸다(#140, #168). 형식 차이는 _request와 _strict_format에만 둔다.
 """
 
 import asyncio
@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any
 
+import anthropic
 import httpx
 from pydantic import BaseModel, ValidationError
 
@@ -128,17 +129,16 @@ def _quota(response: httpx.Response) -> bool:
 
 
 def _post(
-    client: httpx.Client, settings: Settings, body: dict[str, Any], timeout: float
+    client: httpx.Client, request: dict[str, Any], timeout: float, gateway: bool
 ) -> httpx.Response:
     for attempt in range(2):
         started = time.monotonic()
-        response = client.post(
-            _url(settings), headers=_headers(settings), json=body, timeout=timeout
-        )
+        response = client.post(**request, timeout=timeout)
         logger.info(
-            "AI Hub chat status=%s model=%s duration_ms=%d request_id=%s upstream_request_id=%s",
+            "%s chat status=%s model=%s duration_ms=%d request_id=%s upstream_request_id=%s",
+            _name(gateway),
             response.status_code,
-            body["model"],
+            request["json"]["model"],
             int((time.monotonic() - started) * 1000),
             request_id.get(),
             response.headers.get("x-request-id", ""),
@@ -203,16 +203,17 @@ def _body(
     }
 
 
-def _stream_request(
+def _request(
     settings: Settings,
     model: str,
     system: str,
     messages: list[dict[str, Any]],
     max_tokens: int,
     gateway: bool,
+    **extra: Any,
 ) -> dict[str, Any]:
-    """httpx stream()에 넘길 url·headers·json."""
-    body = _body(model, system, messages, max_tokens) | {"stream": True}
+    """httpx post()·stream()에 넘길 url·headers·json."""
+    body = _body(model, system, messages, max_tokens) | extra
     if not gateway:
         return {"url": _url(settings), "headers": _headers(settings), "json": body}
     if not settings.opengateway_api_key:
@@ -225,6 +226,22 @@ def _stream_request(
         "url": _OPENGATEWAY_URL,
         "headers": {"Authorization": f"Bearer {key}"},
         "json": body,
+    }
+
+
+def _strict_format(output: type[BaseModel]) -> dict[str, Any]:
+    """OpenAI 구조화 출력(strict)의 response_format.
+
+    모든 필드가 required여야 해서 기본값이 있는 필드도 넣는다. 길이 제한처럼 스키마에서 빠지는
+    제약은 받은 뒤 pydantic이 검사한다.
+    """
+    schema = anthropic.transform_schema(output)
+    for node in (schema, *schema.get("$defs", {}).values()):
+        if "properties" in node:
+            node["required"] = list(node["properties"])
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": output.__name__, "strict": True, "schema": schema},
     }
 
 
@@ -302,7 +319,7 @@ class _ThinkFilter:
         return "" if self._thinking else self._visible(text)
 
 
-def _log_removed(think: _ThinkFilter, model: str, name: str = "AI Hub") -> None:
+def _log_removed(think: _ThinkFilter, model: str, name: str) -> None:
     # 추론 내용은 남기지 않는다
     if think.removed:
         logger.warning(
@@ -314,15 +331,16 @@ def _log_removed(think: _ThinkFilter, model: str, name: str = "AI Hub") -> None:
         )
 
 
-def _answer(payload: dict[str, Any], model: str, *, drop_truncated: bool = False) -> str:
+def _answer(payload: dict[str, Any], model: str, name: str, *, drop_truncated: bool = False) -> str:
     think = _ThinkFilter()
     text = think.feed(_text(payload)) + think.flush()
-    _log_removed(think, model)
+    _log_removed(think, model, name)
     if drop_truncated:
         length = payload["choices"][0].get("finish_reason") == "length"
         if think._thinking or length:
             logger.warning(
-                "AI Hub truncated answer reason=%s model=%s request_id=%s",
+                "%s truncated answer reason=%s model=%s request_id=%s",
+                name,
                 "length" if length else "unclosed_reasoning",
                 model,
                 request_id.get(),
@@ -341,7 +359,10 @@ def _empty_answer() -> ProblemError:
 
 def _text(payload: dict[str, Any]) -> str:
     try:
-        value = payload["choices"][0]["message"]["content"]
+        message = payload["choices"][0]["message"]
+        value = message["content"]
+        if value is None and message.get("refusal"):  # OpenAI 구조화 출력의 거절. 답이 없는 것이다
+            return ""
         if not isinstance(value, str):
             raise ValueError("non-text response")
         return value
@@ -359,17 +380,27 @@ def _json_response(response: httpx.Response) -> dict[str, Any]:
         raise ProblemError(502, "UPSTREAM_INVALID_RESPONSE", "Invalid LLM response") from e
 
 
-def complete(settings: Settings, *, model: str, system: str, prompt: str, max_tokens: int) -> str:
+def complete(
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    prompt: str,
+    max_tokens: int,
+    timeout: float = 20,
+    gateway: bool = False,
+) -> str:
     """한 번에 받은 답변. 중간에 끊긴 답변은 쓸 수 없으므로 빈 문자열이다."""
     try:
-        with _slot(settings), http_client() as client:
+        with nullcontext() if gateway else _slot(settings), http_client() as client:
+            messages = [{"role": "user", "content": prompt}]
             response = _post(
                 client,
-                settings,
-                _body(model, system, [{"role": "user", "content": prompt}], max_tokens),
-                timeout=20,
+                _request(settings, model, system, messages, max_tokens, gateway),
+                timeout,
+                gateway,
             )
-            return _answer(_json_response(response), model, drop_truncated=True)
+            return _answer(_json_response(response), model, _name(gateway), drop_truncated=True)
     except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as e:
         raise _error(e) from e
 
@@ -384,11 +415,16 @@ def complete_json[T: BaseModel](
     max_tokens: int,
     timeout: float,
     image: tuple[str, bytes] | None,
+    gateway: bool = False,
 ) -> T | None:
-    instruction = (
-        "Return only one JSON object matching this schema. No markdown or explanation:\n"
-        + json.dumps(output.model_json_schema(), ensure_ascii=False)
-    )
+    extra: dict[str, Any] = {}
+    if gateway:
+        extra["response_format"] = _strict_format(output)
+    else:  # AI Hub는 스키마를 강제하지 못한다 (ADR 0006)
+        system += (
+            "\nReturn only one JSON object matching this schema. No markdown or explanation:\n"
+            + json.dumps(output.model_json_schema(), ensure_ascii=False)
+        )
     content: str | list[dict[str, Any]] = prompt
     if image:
         media_type, data = image
@@ -400,19 +436,16 @@ def complete_json[T: BaseModel](
             {"type": "text", "text": prompt},
         ]
     try:
-        with _slot(settings), http_client() as client:
+        with nullcontext() if gateway else _slot(settings), http_client() as client:
+            messages = [{"role": "user", "content": content}]
             response = _post(
                 client,
-                settings,
-                _body(
-                    model,
-                    system + "\n" + instruction,
-                    [{"role": "user", "content": content}],
-                    max_tokens,
-                ),
-                timeout=timeout,
+                _request(settings, model, system, messages, max_tokens, gateway, **extra),
+                timeout,
+                gateway,
             )
-            return output.model_validate_json(_answer(_json_response(response), model), strict=True)
+            answer = _answer(_json_response(response), model, _name(gateway))
+            return output.model_validate_json(answer, strict=True)
     except (ValidationError, ValueError):
         return None
     except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as e:
@@ -478,7 +511,7 @@ def _stream_raw(
             http_client() as client,
             client.stream(
                 "POST",
-                **_stream_request(settings, model, system, messages, max_tokens, gateway),
+                **_request(settings, model, system, messages, max_tokens, gateway, stream=True),
                 timeout=30,
             ) as response,
         ):
@@ -579,7 +612,7 @@ async def _astream_raw(
             _async_http_client() as client,
             client.stream(
                 "POST",
-                **_stream_request(settings, model, system, messages, max_tokens, gateway),
+                **_request(settings, model, system, messages, max_tokens, gateway, stream=True),
                 timeout=30,
             ) as response,
         ):

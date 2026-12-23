@@ -56,10 +56,9 @@ uv run python -m evals.reply_models --models x/new --price x/new=0.2,0.8
 
 프롬프트는 앱의 코드가 만든 것을 그대로 쓴다. 채팅은 `chat.prompt`를 부르고, 통화는 `Call`의 턴 처리를 실제로 돌려 LLM에 넘기는 값을 받는다. 출력 상한도 앱과 같다(통화 1024, 채팅 2048토큰). 답은 추론 제거, 조각 제거, 마크다운 제거를 거치기 전 원문이다.
 
-앱과 다른 점은 둘이다.
+앱과 다른 점은 하나다.
 
 - 지식 검색을 하지 않는다. 모든 문항이 "찾은 지식 없음" 상태다. 근거를 쓰는 능력은 `evals.chat_answers`로 따로 본다.
-- 한국어 아빠는 기본 음성이 설정된 상태로 보고 경상도 말투를 쓴다.
 
 | 항목 | 판정 | 주의 |
 |---|---|---|
@@ -98,7 +97,7 @@ uv run python -m evals.reply_models --models x/new --price x/new=0.2,0.8
 
 `REPLY_MODEL=openai/gpt-6-luna`와 `OPENGATEWAY_API_KEY`를 넣으면 통화·채팅·가이드의 스트리밍 답변을 이 모델이 만든다. 비우면 꺼진다. 켜기 전에 [보내는 내용](../policy/reply-model-data.md)을 개인정보 안내에 넣는다.
 
-- 이미지, 구조화 출력, `LIGHT_MODEL` 호출은 바뀌지 않는다.
+- 이미지, 구조화 출력, `LIGHT_MODEL` 호출은 바뀌지 않는다. 사진을 뺀 나머지는 `TASK_MODEL`과 `CLONE_MODEL`로 따로 바꾼다: [구조화 출력·짧은 문구 모델 비교](task-models.md).
 - 첫 조각 전에 실패하거나 늦거나 답이 비면 `MAIN_MODEL`이 한 번 다시 답한다. 첫 조각 뒤의 실패는 모델을 바꾸지 않고 오류로 끝난다.
 - 로그 `reply answered`는 이 모델이 답했다는 뜻이다. `reply fallback`은 `MAIN_MODEL`로 넘어갔다는 뜻이고 `status=402`는 잔액 부족이다.
 
