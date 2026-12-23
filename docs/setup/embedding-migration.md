@@ -12,7 +12,9 @@ DC() { docker compose -f docker-compose.prod.yml "$@"; }
 
 ## 켜기 전
 
-1. 두 모델을 비교한다. 로컬 `.env`에 `OPENGATEWAY_API_KEY`와 `AI_HUB_API_KEY`를 넣고 실행한다. AI Hub 임베딩을 29번 부르고, 이 횟수는 운영의 하루 한도에서 빠진다.
+1. [배포 전 백업](#배포-전-백업)을 끝낸다.
+2. 새 이미지를 배포하고 [배포 뒤 확인](#이번-배포의-범위와-배포-뒤-확인)을 한다. 이번 배포는 여기까지다. 아래 3번과 4번은 새 벡터를 채우기 전에 끝낸다.
+3. 두 모델을 비교한다. 로컬 `.env`에 `OPENGATEWAY_API_KEY`와 `AI_HUB_API_KEY`를 넣고 실행한다. AI Hub 임베딩을 29번 부르고, 이 횟수는 운영의 하루 한도에서 빠진다.
 
    ```sh
    uv run python -m evals.embedding_migration --dry-run
@@ -21,13 +23,11 @@ DC() { docker compose -f docker-compose.prod.yml "$@"; }
 
    지금 모델의 기준은 hit@5 1.000, MRR 0.982다. 새 모델이 이보다 떨어지면 멈춘다. 4096차원이 뚜렷이 나으면 아래의 2048을 모두 4096으로 바꾼다.
 
-2. [보내는 내용](../policy/reply-model-data.md)을 개인정보 안내에 넣는다.
-3. 아래 [배포 전 백업](#배포-전-백업)을 끝낸다.
-4. 새 이미지를 배포한다. 앱이 시작하면서 가족 지식의 기본 키를 바꾼다. 설정이 비어 있으면 다른 동작은 바뀌지 않는다.
+4. [보내는 내용](../policy/reply-model-data.md)을 개인정보처리방침에 넣는다.
 
 ### 배포 전 백업
 
-배포하는 순간 기본 키가 바뀌므로 배포 직전에 한다. 덤프에는 가족 지식 원문이 들어 있다. 다른 곳으로 옮기지 않고, 필요 없어지면 지운다.
+배포하는 순간 기본 키가 바뀌므로 배포 직전에 한다. 덤프에는 가족 지식 원문이 들어 있다. 다른 곳으로 옮기지 않고, 필요 없어지면 지운다. `backups/`는 server 레포의 `.gitignore`에 없으므로 커밋하지 않게 주의한다.
 
 1. 지금 도는 이미지에 태그를 붙여 둔다. 되돌릴 때 쓴다. 태그가 없으면 CD의 `docker image prune -f`가 배포 직후 지운다.
 
@@ -41,15 +41,21 @@ DC() { docker compose -f docker-compose.prod.yml "$@"; }
 
    ```sh
    # step: backup
-   umask 077
-   backup="ai-db-$(date +%Y%m%d-%H%M%S).dump"
+   backup="backups/ai-db-$(date +%Y%m%d-%H%M%S).dump"
    counts="SELECT 'common', embedding_model, count(*) FROM knowledge_chunks GROUP BY 2
    UNION ALL SELECT 'family', embedding_model, count(*) FROM family_knowledge_items GROUP BY 2
    ORDER BY 1, 2"
-   DC exec -T ai-db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup"
-   DC exec -T ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<<"$counts" > ai-db-counts.txt
-   cat ai-db-counts.txt
+   (
+     umask 077
+     mkdir -p backups
+     DC exec -T ai-db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup"
+     DC exec -T ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<<"$counts" > backups/ai-db-counts.txt
+   )
+   ls -l "$backup" backups/ai-db-counts.txt
+   cat backups/ai-db-counts.txt
    ```
+
+   괄호 안의 `umask`는 이 백업에만 적용되고 터미널에 남지 않는다. 두 파일은 소유자만 읽을 수 있다.
 
 3. 백업을 별도 임시 컨테이너에 복원해 행 수를 비교한다. 운영 DB에는 쓰지 않는다. 같은 터미널에서 이어서 실행한다.
 
@@ -58,11 +64,37 @@ DC() { docker compose -f docker-compose.prod.yml "$@"; }
    docker run -d --name ai-db-restore-check -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" pgvector/pgvector:pg17
    until docker exec ai-db-restore-check pg_isready -q -h localhost -U postgres; do sleep 1; done
    docker exec -i ai-db-restore-check pg_restore --exit-on-error --no-owner -U postgres -d postgres < "$backup"
-   docker exec -i ai-db-restore-check psql -At -U postgres <<<"$counts" | diff ai-db-counts.txt - && echo "행 수가 같다"
+   docker exec -i ai-db-restore-check psql -At -U postgres <<<"$counts" | diff backups/ai-db-counts.txt - && echo "행 수가 같다"
    docker rm -f -v ai-db-restore-check
    ```
 
    `행 수가 같다`가 나오지 않으면 배포하지 않는다. 백업과 세기 사이에 누가 저장했으면 다를 수 있다. 그때는 2번부터 다시 한다.
+
+### 이번 배포의 범위와 배포 뒤 확인
+
+이번 배포는 가족 지식의 기본 키만 바꾼다. `EMBEDDING_NEXT_MODEL`은 비워 둔다. 저장하는 벡터와 검색하는 모델은 그대로고, 임베딩하려고 OpenGateway로 보내는 것도 없다. [새 벡터 채우기](#새-벡터-채우기)는 개인정보처리방침에 내용을 넣은 뒤 따로 한다.
+
+배포한 뒤 바로 확인한다. DB는 읽기 전용으로 연다.
+
+```sh
+# step: after-deploy
+DC exec -T ai sh -c 'echo "EMBEDDING_NEXT_MODEL=[$EMBEDDING_NEXT_MODEL]"'
+DC exec -T -e PGOPTIONS='-c default_transaction_read_only=on' ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid = 'family_knowledge_items'::regclass AND contype = 'p';
+SQL
+DC exec -T -e PGOPTIONS='-c default_transaction_read_only=on' ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL' | diff backups/ai-db-counts.txt - && echo "행 수가 백업 전과 같다"
+SELECT 'common', embedding_model, count(*) FROM knowledge_chunks GROUP BY 2
+UNION ALL SELECT 'family', embedding_model, count(*) FROM family_knowledge_items GROUP BY 2
+ORDER BY 1, 2;
+SQL
+```
+
+- `EMBEDDING_NEXT_MODEL=[]`이 나와야 한다.
+- 키는 `PRIMARY KEY (family_id, item_id, embedding_model)`이어야 한다.
+- `행 수가 백업 전과 같다`가 나와야 한다. `family` 수만 조금 다르면 그사이 사용자가 저장하거나 삭제했는지 server 로그로 확인한다. 그런 일이 없었거나 `common` 수가 다르면 멈추고 원인을 찾는다.
+
+저장과 삭제도 확인하려면 앱의 시험용 가족으로 가족 지식 하나를 승인했다가 지운다. 저장은 AI Hub 임베딩을 부르므로 AI Hub 하루 사용량이 남아 있어야 한다. 사용량이 없으면 저장은 503으로 실패하고 server가 나중에 다시 보낸다. 키 때문에 실패하면 500이다. 삭제는 AI Hub를 부르지 않지만, 지울 항목을 먼저 저장해야 확인할 수 있다.
 
 ## 새 벡터 채우기
 
