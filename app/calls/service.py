@@ -123,7 +123,7 @@ class CallDeps:
     # AI가 말하는 중에 온 새 말에 멈추고 답한다 (#130). 끄면 모아 뒀다가 말이 끝난 뒤 답한다.
     # 위급한 말에는 이 값과 상관없이 멈춘다
     barge_in: bool = False
-    # 말이 끝났다고 확정되기 전에 답을 미리 만든다 (#218). 확정 전에는 소리로 내지 않는다
+    # finished가 판단하는 동안 답을 미리 만든다 (#218). 끝났다고 하기 전에는 소리로 내지 않는다
     early: bool = False
     # 규칙이 새 말로 본 말이 정말 AI의 말을 가로채려는 말인지 판단한다 (#219). finished와 함께
     # 켜진다. barge_in이 꺼져 있으면 부르지 않고, None이면 규칙만 쓴다
@@ -659,10 +659,8 @@ TURN_END_STT_SILENCE_SECONDS = 0.4
 _HOLD_SILENCE_SECONDS = 1.5
 # 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
 _RESUME_SECONDS = 3.0
-# 부분 전사가 이만큼 그대로면 말이 끝났을 수 있다고 보고 답을 미리 만든다 (#218)
-_EARLY_PAUSE_SECONDS = 0.2
-# 한 턴에 버려도 되는 미리 만든 답의 수. 마지막 하나는 확정 전사의 몫으로 남긴다. 버린 답도 생성
-# 비용이 든다 (docs/bench/turn-end-detection.md)
+# 한 턴에 버려도 되는 미리 만든 답의 수. 버린 답도 생성 비용이 든다
+# (docs/bench/turn-end-detection.md)
 _MAX_THROWN_AWAY = 2
 _NOT_WORD = re.compile(r"[^\w\s]")
 # 문장 가드는 문장마다 거치지만 TTS는 묶어서 부른다. 공백·부호를 뺀 글자가 이보다 적으면 다음
@@ -1078,14 +1076,8 @@ class _Made(NamedTuple):
     rules_text: str
 
 
-# 미리 만든 답을 써도 되는지 비교하는 값: 말, 그 전까지의 기록, 길이 규칙, 끼어든 말인지
-_DraftKey = tuple[list[str], list[ChatTurn], str, bool]
-
-
-def _said_words(text: str) -> list[str]:
-    """두 전사가 같은 말인지 비교할 낱말들. 낱말 끝의 쉼표와 마침표만 무시한다. 물음표는 뜻을
-    바꾸고, 낱말 안의 점은 숫자일 수 있어(3.5) 남긴다."""
-    return [w for word in text.split() if (w := word.rstrip(".,…~!。、！"))]
+# 미리 만든 답을 써도 되는지 비교하는 값: 말, 그 전까지의 기록, 끼어든 말인지
+_DraftKey = tuple[str, list[ChatTurn], bool]
 
 
 class _Draft:
@@ -1095,27 +1087,48 @@ class _Draft:
     답과 똑같이 읽어 가드, 기록, 음성을 맡는다. 버리면 아무 흔적도 남지 않는다.
     """
 
-    def __init__(self, text: str) -> None:
-        self.text = text
+    def __init__(self) -> None:
         # 만들기 시작하면 정해진다
         self.key: _DraftKey | None = None
         self.started_at = 0.0
         self.used = False
         self.task: asyncio.Task[None] | None = None
-        # _Made 하나, 답변 조각들, 끝(None)이나 오류
-        self.items: asyncio.Queue[_Made | str | Exception | None] = asyncio.Queue()
+        # 첫 문장이 나왔거나 만들기가 끝난 시각. 이보다 먼저 소리를 낼 수는 없다
+        self.ready = asyncio.Event()
+        self.ready_at = 0.0
+        # 만든 시각보다 이만큼 늦게 내준다. 지금 만들기 시작한 것과 같은 때에 소리가 난다
+        self.delay = 0.0
+        # _Made 하나, 답변 조각들, 끝(None)이나 오류. 만든 시각과 함께 둔다
+        self.items: asyncio.Queue[tuple[float, _Made | str | Exception | None]] = asyncio.Queue()
 
-    async def made(self) -> _Made:
-        item = await self.items.get()
+    def put(self, item: _Made | str | Exception | None) -> None:
+        self.items.put_nowait((time.perf_counter(), item))
+
+    def set_ready(self) -> None:
+        if not self.ready.is_set():
+            self.ready_at = time.perf_counter()
+            self.ready.set()
+
+    async def hold_back(self) -> None:
+        """지금 만들기 시작한 것처럼 늦춘다. 첫 문장이 나올 때까지 기다린다."""
+        self.delay = time.perf_counter() - self.started_at
+        await self.ready.wait()
+        await asyncio.sleep(max(0.0, self.ready_at + self.delay - time.perf_counter()))
+
+    async def _get(self) -> _Made | str | None:
+        at, item = await self.items.get()
+        await asyncio.sleep(max(0.0, at + self.delay - time.perf_counter()))
         if isinstance(item, Exception):
             raise item
+        return item
+
+    async def made(self) -> _Made:
+        item = await self._get()
         assert isinstance(item, _Made)
         return item
 
     async def chunks(self) -> AsyncIterator[str]:
-        while (item := await self.items.get()) is not None:
-            if isinstance(item, Exception):
-                raise item
+        while (item := await self._get()) is not None:
             assert isinstance(item, str)
             yield item
 
@@ -1197,6 +1210,9 @@ class Call:
         # 확정은 말이 끝나고 늦게 오므로 첫 부분 전사 때 정한다
         self._voice_over: bool | None = None
         self._voice_to = 0.0
+        # 지금 듣는 말의 부분 전사 간격 중 가장 긴 것(초)과 다음 답의 지연 로그에 남길 값 (#218)
+        self._partial_gap = 0.0
+        self._stt_ms: dict[str, int] = {}
         # 지금 답하는 말과, 그 답이 한 조각이라도 소리로 나갔는지
         self._question = ""
         self._audible = False
@@ -1565,7 +1581,7 @@ class Call:
         self._question = ""
         self._owed = set[str]()
         # 명시적으로 끊었으니 말하는 중에 모아 둔 대기 질문도 같이 비운다
-        self._pending_text = None
+        self._pending_text, self._stt_ms = None, {}
         await _send(self.ws, Interrupt())
 
     def _cuts_in(self, text: str, *, final: bool) -> bool:
@@ -1638,7 +1654,9 @@ class Call:
         """사용자가 끼어들었다. AI의 말을 멈추고, 아직 답하지 못한 말은 _held에 두어 끼어든 말과
         함께 답하게 한다."""
         question, waiting, owed = self._question, self._pending_text or "", self._owed
+        stt_ms = self._stt_ms
         await self._interrupt()
+        self._stt_ms = stt_ms
         heard = _HOTLINE.findall(" ".join(t for t, _ in self.said))
         owed = (owed | emergency_numbers(expose_danger(question))).difference(heard)
         # 앞말과 합치면 "불이 나면 어떡해"에 가려질 수 있어 끼어든 말에 필요한 번호는 따로도 남긴다
@@ -1716,17 +1734,19 @@ class Call:
             text = heard.text.strip()
             if not heard.final:
                 if text:
-                    self._voice_to = time.perf_counter()
+                    now = time.perf_counter()
+                    gap = 0.0 if self._voice_over is None else now - self._voice_to
+                    self._partial_gap = max(self._partial_gap, gap)
+                    self._voice_to = now
                     # 비어 있지 않은 부분 전사는 사용자가 말하고 있다는 뜻이다. 침묵 시간을
                     # 초기화해서 말하는 중에 침묵 안내나 종료로 끼어들지 않게 한다
                     self._last_activity = self._voice_to
                     if self._voice_over is None:
                         self._voice_over = self._answering_aloud()
                     await self._hear_partial(text)
-                    if not self._voice_over and not self._echo(text):
-                        self._draft_answer(self._join(self._held, text), _EARLY_PAUSE_SECONDS)
                 continue
             agreed, self._agreed, self._partial = self._agreed, False, ""
+            stt_ms = self._partial_ms()
             over = self._talked_over()
             if not text:
                 self._keep_deadline()
@@ -1757,6 +1777,7 @@ class Call:
                     self._pending_text = (
                         f"{self._pending_text} {text}" if self._pending_text else text
                     )
+                    self._note_partials(stt_ms)
                     if asks:
                         self._stop_judging()
                         judging = self._judge_final(text, time.perf_counter())
@@ -1768,6 +1789,7 @@ class Call:
                 self._stay_stopped()
                 continue
             self._cut_in = ""
+            self._note_partials(stt_ms)
             self._last_activity = time.perf_counter()
             if self.deps.finished:
                 self._hold(text)
@@ -1779,6 +1801,23 @@ class Call:
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
+
+    def _partial_ms(self) -> dict[str, int]:
+        """방금 확정된 말의 부분 전사 간격 중 가장 긴 것과 마지막 부분 전사부터 확정까지. 부분
+        전사가 없었으면 비어 있다."""
+        gap, self._partial_gap = self._partial_gap, 0.0
+        if self._voice_over is None:
+            return {}
+        since = time.perf_counter() - self._voice_to
+        return {"부분간격": round(gap * 1000), "부분뒤확정": round(since * 1000)}
+
+    def _note_partials(self, ms: dict[str, int]) -> None:
+        """답할 말의 값을 모은다. 여러 번에 나눠 확정됐으면 간격은 가장 긴 것, 확정까지는 마지막
+        것이다."""
+        longest = max(self._stt_ms.get("부분간격", 0), ms.get("부분간격", 0))
+        self._stt_ms |= ms
+        if self._stt_ms:
+            self._stt_ms["부분간격"] = longest
 
     def _answering_aloud(self) -> bool:
         """답변 소리가 나가는 중인지. 시작 안내 중이거나 답을 만드는 중이면 아니다."""
@@ -1807,6 +1846,8 @@ class Call:
         if self._held or self._cut_in:  # 다시 말하기 시작했거나 끼어드는 중이다. 확정을 기다린다
             if self._cut_in:
                 self._cut_in, self._held_at = text, now
+            if not self._echo(text):
+                self._drop_draft()
             self._answer_later(now + _RESUME_SECONDS)
         elif self._speaking():
             # 확정은 말이 끝나고도 침묵만큼 늦다. 부분 전사는 흔들리므로 같은 말이 연달아 두 번
@@ -1862,7 +1903,7 @@ class Call:
             text, self._held = self._held[-2000:], ""
             self._start(text, self._held_at)
             return
-        self._draft_answer(self._held)
+        self._draft_answer()
         self._answer_later(self._hold_deadline(), self.deps.finished)
 
     def _hold_deadline(self) -> float:
@@ -1900,6 +1941,11 @@ class Call:
     async def _answer_held(self, deadline: float, finished: Finished | None) -> None:
         if finished is None or not await finished(self._held):
             await asyncio.sleep(max(0.0, deadline - time.perf_counter()))
+            # 끝났다는 판단 없이 침묵만으로 답한다. 말을 이을 수 있으므로 답이 준비돼 있어도
+            # 지금부터 만든 것과 같은 때에 말한다. 아직 보류 중이라 그 사이 말을 이으면 흔적 없이
+            # 합친다
+            if self._draft and self._draft.key:
+                await self._draft.hold_back()
         text = expose_danger(self._join(self._held, self._cut_in))
         self._held = self._cut_in = ""
         # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
@@ -1907,44 +1953,40 @@ class Call:
         # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
         await self._turn(text, self._held_at)
 
-    def _draft_answer(self, text: str, pause: float = 0.0) -> None:
-        """지금까지 들은 말(text)의 답을 pause 뒤부터 미리 만든다. 다른 말로 만들던 답은 버린다."""
+    def _draft_answer(self) -> None:
+        """말이 끝났는지 판단하는 동안 보류한 말의 답을 미리 만든다. 앞서 만들던 답은 버린다. 부분
+        전사로는 시작하지 않는다. 거의 다 버린다 (docs/bench/turn-end-detection.md)."""
         assert self.group is not None
-        if not self.deps.early or self._speaking() or self._cut_in:
+        self._drop_draft()
+        if not self.deps.early or self._thrown_away >= _MAX_THROWN_AWAY:
             return
-        if draft := self._draft:
-            if _said_words(draft.text) == _said_words(text) and (draft.key or pause):
-                return
-            self._drop_draft()
-        if self._thrown_away >= _MAX_THROWN_AWAY - bool(pause):
-            return
-        self._draft = draft = _Draft(text)
-        draft.task = self.group.create_task(self._make(draft, pause))
+        self._draft = draft = _Draft()
+        draft.task = self.group.create_task(self._make(draft, self._held))
 
-    async def _make(self, draft: _Draft, pause: float) -> None:
-        await asyncio.sleep(pause)
+    async def _make(self, draft: _Draft, text: str) -> None:
         if self._draft_search and not self._draft_search.done():
             return  # 버린 검색이 아직 스레드와 DB 연결을 쥐고 있다. 더 쌓지 않는다
         past, was_cut = self._past(), self._was_cut
-        draft.key = self._draft_key(draft.text[:2000], past, was_cut)
+        req = self._request(text, past)
+        draft.key = (req.message, past, was_cut)
         draft.started_at = time.perf_counter()
         try:
-            req = self._request(draft.text, past)
             # 스레드는 취소되지 않는다. 끝났는지 알 수 있게 검색은 따로 두고 기다림만 끊는다
             search = asyncio.create_task(self._prepare(req, past, was_cut))
             search.add_done_callback(lambda t: t.cancelled() or t.exception())
             self._draft_search = search
             made = await asyncio.shield(search)
-            draft.items.put_nowait(made)
+            draft.put(made)
+            said = ""
             async for chunk in self.deps.reply(made.system + self.prompt_tail, made.messages):
-                draft.items.put_nowait(chunk)
-            draft.items.put_nowait(None)
+                draft.put(chunk)
+                said += chunk
+                if not draft.ready.is_set() and split_sentences(said, self.language)[0]:
+                    draft.set_ready()
+            draft.put(None)
         except Exception as e:  # noqa: BLE001 - 이 답을 쓸 때만 _turn이 다시 던진다
-            draft.items.put_nowait(e)
-
-    def _draft_key(self, message: str, past: list[ChatTurn], was_cut: bool) -> _DraftKey:
-        rule = turn_rule([*past, ChatTurn(role="user", content=message)], self.ctx.history)
-        return _said_words(message), past, rule, was_cut
+            draft.put(e)
+        draft.set_ready()
 
     def _drop_draft(self) -> None:
         """미리 만들던 답을 멈춘다. 쓰지 않았으면 버린 것으로 센다."""
@@ -1959,7 +2001,7 @@ class Call:
     def _take_draft(self, message: str, past: list[ChatTurn], was_cut: bool) -> _Draft | None:
         """확정된 말에 그대로 쓸 수 있는 미리 만든 답. 하나라도 다르면 버리고 None이다."""
         draft = self._draft
-        if draft and draft.key and draft.key == self._draft_key(message, past, was_cut):
+        if draft and draft.key and draft.key == (message, past, was_cut):
             draft.used = True
             return draft
         self._drop_draft()
@@ -2171,9 +2213,11 @@ class Call:
 
             draft = None if check_in else self._take_draft(req.message, past, was_cut)
             if draft:
-                # 확정 전사보다 먼저 시작했으면 음수다
+                # 답한 말이 마지막으로 확정된 때부터 잰다
                 early["미리시작"] = round((draft.started_at - heard_at) * 1000)
             early["버림"], self._thrown_away = self._thrown_away, 0
+            early |= self._stt_ms
+            self._stt_ms = {}
             if draft:
                 made = await draft.made()
             else:
