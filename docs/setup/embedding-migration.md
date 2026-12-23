@@ -2,7 +2,13 @@
 
 `embeddinggemma-2`(AI Hub)에서 `sionic-ai/comsat-embed-ko-8b-preview`(OpenGateway)로 옮기는 순서다. 결정은 [ADR 0009](../adr/0009-embedding-migration.md)에 있다. 옛 벡터 삭제와 AI Hub 키 제거는 이 문서에 없다.
 
-운영 명령은 서버의 `~/mom-is-here-server`에서 실행한다. 아래에서 `DC`는 `docker compose -f docker-compose.prod.yml`이다. `.ai-hub.env`를 고치면 `DC up -d ai`로 컨테이너를 다시 만들어야 적용된다. 단, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`는 server 레포의 `docker-compose.prod.yml`에 고정돼 있어 `.ai-hub.env`로 바뀌지 않는다.
+운영 명령은 서버의 `~/mom-is-here-server`에서 bash로 실행한다. 아래의 `DC`는 먼저 이렇게 정의해 둔다.
+
+```sh
+DC() { docker compose -f docker-compose.prod.yml "$@"; }
+```
+
+`.ai-hub.env`를 고치면 `DC up -d ai`로 컨테이너를 다시 만들어야 적용된다. 단, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`는 server 레포의 `docker-compose.prod.yml`에 고정돼 있어 `.ai-hub.env`로 바뀌지 않는다.
 
 ## 켜기 전
 
@@ -16,8 +22,47 @@
    지금 모델의 기준은 hit@5 1.000, MRR 0.982다. 새 모델이 이보다 떨어지면 멈춘다. 4096차원이 뚜렷이 나으면 아래의 2048을 모두 4096으로 바꾼다.
 
 2. [보내는 내용](../policy/reply-model-data.md)을 개인정보 안내에 넣는다.
-3. AI DB를 `pg_dump -Fc`로 백업하고 `pg_restore -l`로 확인한다.
+3. 아래 [배포 전 백업](#배포-전-백업)을 끝낸다.
 4. 새 이미지를 배포한다. 앱이 시작하면서 가족 지식의 기본 키를 바꾼다. 설정이 비어 있으면 다른 동작은 바뀌지 않는다.
+
+### 배포 전 백업
+
+배포하는 순간 기본 키가 바뀌므로 배포 직전에 한다. 덤프에는 가족 지식 원문이 들어 있다. 다른 곳으로 옮기지 않고, 필요 없어지면 지운다.
+
+1. 지금 도는 이미지에 태그를 붙여 둔다. 되돌릴 때 쓴다. 태그가 없으면 CD의 `docker image prune -f`가 배포 직후 지운다.
+
+   ```sh
+   # step: old-image
+   docker tag "$(docker inspect --format '{{.Image}}' "$(DC ps -q ai)")" ghcr.io/cklob/mom-is-here-ai:before-embedding-migration
+   docker image ls ghcr.io/cklob/mom-is-here-ai
+   ```
+
+2. AI DB를 백업하고 모델별 행 수를 적는다.
+
+   ```sh
+   # step: backup
+   umask 077
+   backup="ai-db-$(date +%Y%m%d-%H%M%S).dump"
+   counts="SELECT 'common', embedding_model, count(*) FROM knowledge_chunks GROUP BY 2
+   UNION ALL SELECT 'family', embedding_model, count(*) FROM family_knowledge_items GROUP BY 2
+   ORDER BY 1, 2"
+   DC exec -T ai-db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup"
+   DC exec -T ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<<"$counts" > ai-db-counts.txt
+   cat ai-db-counts.txt
+   ```
+
+3. 백업을 별도 임시 컨테이너에 복원해 행 수를 비교한다. 운영 DB에는 쓰지 않는다. 같은 터미널에서 이어서 실행한다.
+
+   ```sh
+   # step: restore-check
+   docker run -d --name ai-db-restore-check -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" pgvector/pgvector:pg17
+   until docker exec ai-db-restore-check pg_isready -q -h localhost -U postgres; do sleep 1; done
+   docker exec -i ai-db-restore-check pg_restore --exit-on-error --no-owner -U postgres -d postgres < "$backup"
+   docker exec -i ai-db-restore-check psql -At -U postgres <<<"$counts" | diff ai-db-counts.txt - && echo "행 수가 같다"
+   docker rm -f -v ai-db-restore-check
+   ```
+
+   `행 수가 같다`가 나오지 않으면 배포하지 않는다. 백업과 세기 사이에 누가 저장했으면 다를 수 있다. 그때는 2번부터 다시 한다.
 
 ## 새 벡터 채우기
 
@@ -92,19 +137,76 @@ server 레포의 `docker-compose.prod.yml`과 `.ai-hub.env`를 함께 고치고 
 
 ### 이전 이미지로 되돌리기
 
-이전 이미지는 바뀐 키에서 가족 지식을 저장하지 못한다(PUT이 500). 먼저 위 순서로 `embeddinggemma-2`로 되돌리고, 백업한 뒤 컨테이너를 멈추고 키를 되돌린다. 새 이미지를 다시 띄우면 키가 다시 바뀐다.
+새 이미지가 한 번 뜨면 기본 키가 `(family_id, item_id, embedding_model)`로 바뀐다. 이전 이미지는 이 키에서 검색과 삭제는 하지만 가족 지식을 저장하지 못한다(PUT이 500). 그래서 키도 되돌린다. 백업은 복원하지 않는다. 복원하면 백업한 뒤에 동의를 철회해 지운 글이 되살아난다.
 
-```sql
-BEGIN;
--- 옛 벡터가 있는 항목의 새 벡터만 지운다. 글은 옛 행에 남는다
-DELETE FROM family_knowledge_items AS n
-WHERE n.embedding_model <> 'embeddinggemma-2'
-  AND EXISTS (
-    SELECT 1 FROM family_knowledge_items AS o
-    WHERE o.family_id = n.family_id AND o.item_id = n.item_id
-      AND o.embedding_model = 'embeddinggemma-2');
-ALTER TABLE family_knowledge_items
-  DROP CONSTRAINT family_knowledge_items_pkey,
-  ADD PRIMARY KEY (family_id, item_id);
-COMMIT;
-```
+순서는 **설정 → ai 멈춤 → 행 수 확인 → SQL → 이전 이미지 실행**이다.
+
+1. 설정을 되돌린다. `EMBEDDING_NEXT_MODEL`을 켠 적이 없으면 건너뛴다. 새 모델로 전환했으면 위의 "되돌리기"를 먼저 끝내 `EMBEDDING_MODEL`을 `embeddinggemma-2`로 돌린다. 그다음 `.ai-hub.env`에서 `EMBEDDING_NEXT_MODEL`을 비운다.
+2. ai를 멈춘다. 멈추지 않으면 SQL을 돌린 뒤 새 이미지가 다시 뜨면서 키를 또 바꿀 수 있다.
+
+   ```sh
+   # step: stop
+   DC stop ai
+   ```
+
+3. 지우기 전에 행 수를 확인한다. 읽기만 한다. `embeddinggemma-2`는 이전 이미지가 쓸 `EMBEDDING_MODEL`이다. 다르면 3번과 4번의 이름을 모두 바꾼다.
+
+   ```sh
+   # step: count
+   DC exec -T ai-db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+   SELECT embedding_model, count(*) FROM family_knowledge_items GROUP BY 1 ORDER BY 1;
+   SELECT count(*) AS items,
+          count(*) FILTER (WHERE has_current) AS items_with_current_model,
+          coalesce(sum(others) FILTER (WHERE has_current), 0) AS rows_to_delete,
+          count(*) FILTER (WHERE NOT has_current) AS items_without_current_model
+   FROM (
+     SELECT bool_or(embedding_model = 'embeddinggemma-2') AS has_current,
+            count(*) FILTER (WHERE embedding_model <> 'embeddinggemma-2') AS others
+     FROM family_knowledge_items GROUP BY family_id, item_id
+   ) AS item;
+   SQL
+   ```
+
+   - 다음 모델을 켠 적이 없으면 `rows_to_delete`와 `items_without_current_model`이 모두 0이다.
+   - `items_without_current_model`이 0이 아니면 멈춘다. 그 항목은 현재 모델의 벡터가 없어 이전 이미지에서 검색되지 않는다. ai를 다시 띄우고 위의 "되돌리기" 1번으로 채운 뒤 돌아온다. 급하면 그대로 진행한다. 4번은 이런 항목의 행을 지우지 않으므로 글은 남고, server가 다시 저장하면 검색된다.
+
+4. 키를 되돌린다. 한 트랜잭션이라 중간에 실패하면 아무것도 바뀌지 않는다. 현재 모델의 행이 있는 항목에서만 다른 모델의 행을 지운다. 두 행의 글은 같으므로 글은 사라지지 않는다.
+
+   ```sh
+   # step: revert-key
+   DC exec -T ai-db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+   BEGIN;
+   LOCK TABLE family_knowledge_items IN ACCESS EXCLUSIVE MODE;
+   DELETE FROM family_knowledge_items AS other
+   WHERE other.embedding_model <> 'embeddinggemma-2'
+     AND EXISTS (
+       SELECT 1 FROM family_knowledge_items AS kept
+       WHERE kept.family_id = other.family_id AND kept.item_id = other.item_id
+         AND kept.embedding_model = 'embeddinggemma-2');
+   ALTER TABLE family_knowledge_items
+     DROP CONSTRAINT family_knowledge_items_pkey,
+     ADD PRIMARY KEY (family_id, item_id);
+   SELECT count(*) AS items FROM family_knowledge_items;
+   SELECT pg_get_constraintdef(oid) AS key FROM pg_constraint
+   WHERE conrelid = 'family_knowledge_items'::regclass AND contype = 'p';
+   COMMIT;
+   SQL
+   ```
+
+   `DELETE`의 수가 3번의 `rows_to_delete`와 같고, `items`가 3번의 `items`와 같고, `key`가 `PRIMARY KEY (family_id, item_id)`이고, 끝에 `COMMIT`이 나오면 된다.
+
+5. 태그를 붙여 둔 이전 이미지를 띄운다.
+
+   ```sh
+   # step: old-image-up
+   docker tag ghcr.io/cklob/mom-is-here-ai:before-embedding-migration ghcr.io/cklob/mom-is-here-ai:latest
+   DC up -d --no-deps ai
+   ```
+
+6. main에서 이 변경을 되돌린다. CD는 main에 머지될 때마다 새 `latest`를 받는다. 되돌리지 않으면 다음 배포에서 새 이미지가 다시 뜨고 키가 다시 바뀐다. 그때는 2번부터 다시 한다. 키가 다시 바뀌어도 행은 그대로다.
+
+그사이 요청:
+
+- 2번부터 5번까지 ai가 멈춰 있어 채팅, 통화, 검색이 모두 실패한다.
+- 가족 지식의 저장과 삭제도 실패하지만 사라지지 않는다. server가 작업을 DB에 쌓아 두고 성공할 때까지 가족마다 순서대로 다시 보낸다(`FamilyKnowledgeIndexWorker`). ai가 뜨면 이어서 처리된다.
+- 키를 되돌리지 않고 이전 이미지만 띄우면 저장이 계속 실패하고, 같은 가족의 뒤에 쌓인 삭제(동의 철회 포함)도 함께 밀린다. 4번을 건너뛰지 않는다.
