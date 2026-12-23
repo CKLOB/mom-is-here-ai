@@ -13,8 +13,9 @@ import pytest
 from pydantic import SecretStr
 
 from app.actions import service as actions
-from app.actions.results import CHECK_APP_LINE, ActionResult
-from app.actions.schemas import ActionCommand, PlanRequest
+from app.actions.judge import WAIT_SECONDS
+from app.actions.results import CHECK_APP_LINE, ActionResult, fixed_answer
+from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.calls import act as calls_act
 from app.calls import service
 from app.calls.act import NOT_DONE, open_server
@@ -43,15 +44,20 @@ DENTIST = result(
 )
 
 
-def fake_plan(req: PlanRequest) -> list[ActionCommand]:
+def fake_plan(req: PlanRequest) -> PlanResponse:
     """확인과 되돌리기는 실제 규칙을 쓰고, 모델 대신 "넣어"와 "지워"만 알아듣는다."""
     if (decided := actions.by_rule(req)) is not None:
-        return decided
+        return PlanResponse(commands=decided)
     if "지워" in req.message:
-        return [ActionCommand(kind="DELETE_SHOPPING", title="우유")]
+        return PlanResponse(commands=[ActionCommand(kind="DELETE_SHOPPING", title="우유")])
     if "넣어" in req.message:
-        return [ActionCommand(kind="ADD_SHOPPING", title="우유")]
-    return []
+        return PlanResponse(commands=[ActionCommand(kind="ADD_SHOPPING", title="우유")])
+    return PlanResponse(commands=[])
+
+
+def cut_plan(req: PlanRequest) -> PlanResponse:
+    """시킨 일이 5개를 넘어 뒤의 것을 뺐다."""
+    return fake_plan(req).model_copy(update={"truncated": True})
 
 
 def order(
@@ -59,7 +65,7 @@ def order(
     script: list[tuple[float, str]],
     *,
     verdicts: list[tuple[float, bool]] | None = None,
-    plan: Callable[[PlanRequest], list[ActionCommand]] = fake_plan,
+    plan: Callable[[PlanRequest], PlanResponse] = fake_plan,
     **kwargs: Any,
 ) -> Talk:
     finals = sum(not text.startswith("…") for _, text in script)
@@ -151,7 +157,9 @@ def test_call_without_the_claim_is_unchanged(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize(
-    ("plan_seconds", "late"), [(0.0, 0.0), (0.9, 0.0), (1.5, 0.5)], ids=["rule", "model", "slow"]
+    ("plan_seconds", "late"),
+    [(0.0, 0.0), (WAIT_SECONDS, 0.0), (0.9, 0.0), (1.5, 0.5)],
+    ids=["rule", "fast-judge", "model", "slow"],
 )
 @pytest.mark.parametrize("judge", [True, False], ids=["judge", "no-judge"])
 def test_answer_waits_only_for_the_part_of_the_plan_longer_than_itself(
@@ -186,7 +194,7 @@ def test_without_early_answers_the_plan_comes_first(monkeypatch: pytest.MonkeyPa
 
 
 def test_failed_plan_never_sounds_done(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(req: PlanRequest) -> list[ActionCommand]:
+    def fail(req: PlanRequest) -> PlanResponse:
         raise ProblemError(502, "UPSTREAM_INVALID_RESPONSE", "x", retryable=True)
 
     r = order(monkeypatch, [(1.0, ORDER)], plan=fail, replies=["", "우유 넣어 뒀어."])
@@ -243,6 +251,56 @@ def test_answer_that_leaves_something_out_becomes_the_fixed_sentence(
 def test_failed_answer_still_tells_what_was_done(monkeypatch: pytest.MonkeyPatch) -> None:
     r = order(monkeypatch, [(1.0, ORDER)], acts=[(0.0, [MILK])], failures=(0, 1))
     assert r.spoken[1:] == [MILK.text] and r.call.reply_failures == 0
+
+
+# --- 5개를 넘어 하지 못한 나머지 ---
+
+REST = to_speech(fixed_answer([], "ko", truncated=True))
+
+
+@pytest.mark.parametrize(
+    ("reply", "same"),
+    [("우유 넣어 뒀어. 나머지는 아직 못 했으니 다시 말해 줘.", True), ("우유 넣어 뒀어.", False)],
+)
+def test_answer_says_the_rest_was_not_done(
+    monkeypatch: pytest.MonkeyPatch, reply: str, same: bool
+) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], plan=cut_plan, acts=[(0.0, [MILK])], replies=["", reply])
+    assert "[안 함: 한 번에 5개까지]" in r.prompts[-1][0]
+    assert " ".join(r.spoken[1:]) == (reply if same else f"{MILK.text} {REST}")
+
+
+def test_rest_is_told_even_if_the_outcome_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], plan=cut_plan, acts=[(0.0, None)])
+    assert " ".join(r.spoken[1:]) == f"{CHECK_APP_LINE['ko']} {REST}"
+
+
+def test_rest_cut_off_is_told_in_the_next_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.0, "아니 계란은 어디에 두냐고")],
+        plan=lambda req: cut_plan(req) if req.message == ORDER else fake_plan(req),
+        acts=[(0.0, [MILK])],
+        barge_in=True,
+        replies=["", "우유 넣어 뒀어. 나머지는 아직 못 했으니 다시 말해 줘.", "냉장고에 둬."],
+        sentence_seconds=3.0,
+        end=20,
+    )
+    assert r.interrupted == [2.0]
+    assert " ".join(r.spoken[2:]).endswith(f"{MILK.text} {REST} 냉장고에 둬.")
+
+
+def test_question_is_still_confirmed_when_the_rest_was_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (7.0, "…응"), (7.5, "응")],
+        plan=lambda req: cut_plan(req) if req.message == DELETE else fake_plan(req),
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        replies=["", "글쎄."],
+        end=12,
+    )
+    assert " ".join(r.spoken[1:-1]) == f"{ASK.text} {REST}"
+    assert kinds(r) == [["DELETE_SHOPPING"], ["CONFIRM"]]
 
 
 # --- 확인과 되돌리기 ---
@@ -630,6 +688,26 @@ def test_server_is_called_only_when_both_settings_are_present(
         raise AssertionError
 
     assert asyncio.run(main()) is on
+
+
+def test_call_uses_the_same_plan_as_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """규칙, 빠른 판단, 모델을 모두 거치는 make_plan 하나를 쓴다."""
+    asked: list[tuple[Settings, PlanRequest]] = []
+
+    def make_plan(settings: Settings, req: PlanRequest) -> PlanResponse:
+        asked.append((settings, req))
+        return PlanResponse(commands=[])
+
+    monkeypatch.setattr("app.calls.router.make_plan", make_plan)
+    config = settings()
+    req = PlanRequest(message=CHAT, now=datetime(2026, 12, 23, tzinfo=ZoneInfo("Asia/Seoul")))
+
+    async def main() -> None:
+        async for deps in get_call_deps(config):
+            assert deps.plan and deps.plan(req) == PlanResponse(commands=[])
+
+    asyncio.run(main())
+    assert asked == [(config, req)]
 
 
 def test_history_sent_to_the_plan_is_this_call_only(monkeypatch: pytest.MonkeyPatch) -> None:

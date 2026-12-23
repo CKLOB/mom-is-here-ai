@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.actions.results import ActionResult
-from app.actions.schemas import ActionCommand
+from app.actions.schemas import ActionCommand, PlanResponse
 from app.calls import memo
 from app.calls.router import get_call_deps
 from app.calls.service import CallMemoDraft, CallMemoFoodDraft
@@ -328,7 +328,7 @@ def test_what_the_app_already_did_is_not_kept_as_a_decision(client: TestClient) 
     app.dependency_overrides[get_call_deps] = lambda: replace(
         fakes.deps(),
         summarize_memo=fakes.summarize_memo,
-        plan=lambda req: [ActionCommand(kind="ADD_EVENT", title="치과")],
+        plan=lambda req: PlanResponse(commands=[ActionCommand(kind="ADD_EVENT", title="치과")]),
         act=act,
     )
 

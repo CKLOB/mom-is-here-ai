@@ -113,14 +113,16 @@ def _flat(text: str) -> str:
     return "".join(text.split()).casefold()
 
 
-def tells(answer: str, results: Sequence[ActionResult], now: dt.datetime) -> bool:
+def tells(
+    answer: str, results: Sequence[ActionResult], now: dt.datetime, *, truncated: bool = False
+) -> bool:
     """답이 결과와 어긋나지 않고, 한 일과 물어볼 일의 이름, 날짜, 시각을 모두 말하는지.
 
     통화는 잘못 알아들을 수 있다. 사용자가 듣고 바로잡을 수 있게 빠진 것이 있어도 False다. 견줄 수
     없는 글(날짜가 둘)도 False라 고정 문장을 쓴다.
     """
     today = now.date()
-    if not agrees(answer, results, today):
+    if not agrees(answer, results, today, truncated=truncated):
         return False
     said = answer
     checked = [r for r in results if r.status in ("DONE", "NEEDS_CONFIRM")]

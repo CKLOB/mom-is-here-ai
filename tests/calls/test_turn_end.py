@@ -16,7 +16,7 @@ from anthropic.types import MessageParam
 from pydantic import SecretStr, ValidationError
 
 from app.actions.results import ActionResult
-from app.actions.schemas import ActionCommand, PlanRequest
+from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.calls import service, turn_end
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
@@ -112,7 +112,7 @@ def talk(
     tail_seconds: float = 0.0,
     chunk_seconds: float = 0.0,
     context: CallContext | None = None,
-    plan: Callable[[PlanRequest], list[ActionCommand]] | None = None,
+    plan: Callable[[PlanRequest], PlanResponse] | None = None,
     plan_seconds: float = 0.0,
     acts: list[tuple[float, list[ActionResult] | None]] | None = None,
     can_act: bool = True,
@@ -136,7 +136,7 @@ def talk(
             await asyncio.sleep(plan_seconds)
         return func(*args, **kwargs)
 
-    def planner(req: PlanRequest) -> list[ActionCommand]:
+    def planner(req: PlanRequest) -> PlanResponse:
         assert plan is not None
         return plan(req)
 

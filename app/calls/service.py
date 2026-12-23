@@ -31,12 +31,13 @@ from pydantic import BaseModel, ValidationError
 from app.actions.results import (
     CHECK_APP_LINE,
     ActionResult,
+    direct_answer,
     fixed_answer,
     is_done,
     mentions,
     results_prompt,
 )
-from app.actions.schemas import ActionCommand, PlanRequest
+from app.actions.schemas import PlanRequest, PlanResponse
 from app.calls.act import NOT_DONE, Act, names, readable, tells
 from app.calls.memo import CallMemo, keep
 from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
@@ -142,7 +143,7 @@ class CallDeps:
     summarize_memo: Callable[[str, str, type[CallMemoDraft]], CallMemoDraft | None] | None = None
     # 말을 명령으로 바꾸고(동기 호출이라 스레드에서 부른다) server에 실행해 달라고 한다 (#226).
     # 티켓 canAct까지 셋이 모두 있어야 쓴다
-    plan: Callable[[PlanRequest], list[ActionCommand]] | None = None
+    plan: Callable[[PlanRequest], PlanResponse] | None = None
     act: Act | None = None
 
 
@@ -1116,7 +1117,7 @@ _DraftKey = tuple[str, list[ChatTurn], bool]
 
 
 # 말을 명령으로 바꾸는 태스크. 바꾸지 못했으면 None이다
-type _Planning = asyncio.Task[list[ActionCommand] | None]
+type _Planning = asyncio.Task[PlanResponse | None]
 
 
 class _Draft:
@@ -2140,7 +2141,7 @@ class Call:
         plan = self.deps.plan
         assert plan and self.group
 
-        async def ask() -> list[ActionCommand] | None:
+        async def ask() -> PlanResponse | None:
             try:
                 async with asyncio.timeout(_PLAN_SECONDS):
                     return await asyncio.to_thread(plan, req)
@@ -2159,7 +2160,7 @@ class Call:
             plan[2].cancel()
         return self._start_plan(message, past)
 
-    async def _send_orders(self, orders: list[ActionCommand]) -> list[ActionResult]:
+    async def _send_orders(self, orders: PlanResponse) -> list[ActionResult]:
         """server에 실행해 달라고 하고 결과를 받는다. 이 턴이 끊겨도 요청은 끝까지 두고 결과를
         _settle이 남긴다. 했는지 알 수 없으면 빈 목록이다."""
         results: list[ActionResult] = []
@@ -2168,7 +2169,7 @@ class Call:
             if before:  # 앞 요청이 끝난 뒤에 보내야 되돌리기와 확인이 그 결과를 본다
                 await before
             assert self.deps.act
-            outcome = await self.deps.act(self.ticket.sid, orders)
+            outcome = await self.deps.act(self.ticket.sid, orders.commands)
             self._settle(orders, outcome)
             results.extend(outcome or [])
 
@@ -2178,19 +2179,18 @@ class Call:
         await asyncio.shield(self._acting)
         return results
 
-    def _settle(self, orders: Sequence[ActionCommand], results: list[ActionResult] | None) -> None:
+    def _settle(self, orders: PlanResponse, results: list[ActionResult] | None) -> None:
         """결과를 통화 상태에 남긴다. 들려주기 전까지 _untold와 _unasked에 둔다."""
         # 새 명령이 가면 server는 앞의 확인 대기를 취소한다
         self._unasked = ""
-        self._can_undo = any(is_done(r) and r.undoable for r in results or [])
         if results is None:
             self._untold.append(CHECK_APP_LINE[self.language])
-            self._did += [o.title for o in orders if o.title]
-            return
-        asks = [r for r in results if r.status == "NEEDS_CONFIRM"]
-        if rest := [r for r in results if r.status != "NEEDS_CONFIRM"]:
-            self._untold.append(self._fixed(rest))
-        if asks:
+            self._did += [o.title for o in orders.commands if o.title]
+            results = []
+        self._can_undo = any(is_done(r) and r.undoable for r in results)
+        if told := self._outcome(results, orders.truncated):
+            self._untold.append(told)
+        if asks := [r for r in results if r.status == "NEEDS_CONFIRM"]:
             if (text := self._fixed(asks)) == CHECK_APP_LINE[self.language]:
                 self._untold.append(text)  # 무엇인지 말할 수 없어 묻지 않는다
             else:
@@ -2202,26 +2202,39 @@ class Call:
         if self._acting:
             await self._acting
 
-    def _fixed(self, results: Sequence[ActionResult]) -> str:
-        """결과로 만든 고정 문장. 이름에 금지 표현이 있으면 앱에서 확인해 달라고 한다."""
-        text = readable(fixed_answer(results, self.language))
+    def _outcome(self, results: Sequence[ActionResult], truncated: bool) -> str:
+        """물어볼 것을 뺀 결과와 하지 못한 나머지의 고정 문장. 들려줄 때까지 _untold에 둔다."""
+        return self._fixed([r for r in results if r.status != "NEEDS_CONFIRM"], truncated)
+
+    def _fixed(self, results: Sequence[ActionResult], truncated: bool = False) -> str:
+        return self._safe(fixed_answer(results, self.language, truncated=truncated))
+
+    def _safe(self, text: str) -> str:
+        """읽을 말로 바꾼 고정 문장. 이름에 금지 표현이 있으면 앱에서 확인해 달라고 한다."""
+        text = readable(text)
         if chat.blocked(text, self.quotes, self.language) or _SEXUAL[self.language].search(text):
             return CHECK_APP_LINE[self.language]
         return text
 
     async def _tell(
-        self, req: ChatRequest, past: Sequence[ChatTurn], was_cut: bool, results: list[ActionResult]
+        self,
+        req: ChatRequest,
+        past: Sequence[ChatTurn],
+        was_cut: bool,
+        results: list[ActionResult],
+        truncated: bool,
     ) -> str:
         """앱이 한 일을 말하는 답. 다 받아 결과와 견주고, 다르거나 빠진 것이 있거나 늦으면 고정
-        문장을 쓴다. 되돌리기는 모델이 거꾸로 말하는 일이 있어 늘 고정 문장이다."""
-        fixed = self._fixed(results)
-        if any(r.kind == "UNDO" for r in results):
-            return fixed
+        문장을 쓴다. 모델에 맡기지 않는 결과(되돌리기)는 바로 고정 문장이다."""
+        if direct := direct_answer(results, self.language, truncated=truncated):
+            return self._safe(direct)
+        fixed = self._fixed(results, truncated)
         req = req.model_copy(update={"action_results": results})
         try:
             async with asyncio.timeout(_TELL_SECONDS):
                 made = await self._prepare(req, past, was_cut)
-                system = "\n\n".join([made.system, *results_prompt(results)]) + self.prompt_tail
+                told = results_prompt(results, truncated=truncated)
+                system = "\n\n".join([made.system, *told]) + self.prompt_tail
                 text = "".join([c async for c in self.deps.reply(system, made.messages)])
         except (ProblemError, TimeoutError) as e:
             logger.warning("앱이 한 일의 답을 만들지 못했다 %s", type(e).__name__)
@@ -2232,7 +2245,7 @@ class Call:
         known = ALLOWED | known_numbers([r.text for r in results])
         done, rest = split_sentences(text, self.language)
         if (
-            not tells(text, results, _now())
+            not tells(text, results, _now(), truncated=truncated)
             or chat.blocked(text, self.quotes, self.language)
             or _SEXUAL[self.language].search(text)
             or vet_numbers(text, known=known) is None
@@ -2483,6 +2496,7 @@ class Call:
             self._stt_ms = {}
             results: list[ActionResult] = []
             answer = question = ""
+            truncated = False
             told: list[str] = []
             if planning:
                 began = heard_at
@@ -2499,19 +2513,20 @@ class Call:
                     since = max(since, draft.ready_at + draft.delay)
                 if not (draft and not draft.ready.is_set()):
                     spent["명령대기"] = round(max(0.0, now - since) * 1000)
-                if orders != [] or (draft and not draft.key):
+                if not orders or orders.commands or (draft and not draft.key):
                     self._drop_draft()
                     draft = None
                 if orders is None:
                     results = [NOT_DONE]
                     self._unasked = ""
                     self._untold.append(self._fixed(results))
-                elif orders:
+                elif orders.commands:
+                    truncated = orders.truncated
                     results = await unless_quiet(self._send_orders(orders))
                     spent["실행"] = round((time.perf_counter() - began) * 1000)
                     question = self._unasked
                 if results:
-                    answer = await unless_quiet(self._tell(req, past, was_cut, results))
+                    answer = await unless_quiet(self._tell(req, past, was_cut, results, truncated))
                     spent["답"] = round((time.perf_counter() - began) * 1000)
                 parts = " ".join(f"{k}={ms}" for k, ms in spent.items())
                 logger.info("통화 명령 지연 %s 뜸=%s", parts, self._only_filler)
@@ -2693,7 +2708,7 @@ class Call:
             calm = harmed is None and not emergency_numbers(expose_danger(req.message))
             if calm and self._untold:
                 told = [*self._untold]
-                mine = self._fixed([r for r in results if r.status != "NEEDS_CONFIRM"])
+                mine = self._outcome(results, truncated)
                 await say_all(" ".join(t for t in told if not answer or t not in (mine, answer)))
             try:
                 said_any, leaked_before, _leaked_after, had_failure = (
