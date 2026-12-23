@@ -1605,7 +1605,7 @@
         "type": "object"
       },
       "CallError": {
-        "description": "AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status.",
+        "description": "AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status.\n\n안전 안내를 들려주지 못했으면 problem.detail이 통화 언어의 그 안내다.",
         "properties": {
           "type": {
             "const": "error",
@@ -1645,6 +1645,21 @@
             "title": "Memories",
             "description": "티켓 remember가 true이고 남길 사실이 있을 때만 있다",
             "default": []
+          },
+          "familyItemIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Familyitemids",
+            "description": "이 통화의 답변 프롬프트에 넣은 가족 팁·레시피의 itemId. 실제로 말했는지는 가리지 않는다. 없으면 빈 목록이고, 남길 요약이 없으면 필드가 없다. server가 통화를 시작할 때 넘긴 이력과 생활 정보의 근거는 들어 있지 않다"
           }
         },
         "type": "object",
@@ -1656,7 +1671,7 @@
         "description": "통화 요약과 정한 일. 남길 것이 없으면(말이 없었거나 위급한 말이 있었으면) 비어 있다."
       },
       "CallSummaryMessage": {
-        "description": "AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다.",
+        "description": "AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다.\n\n안전 안내를 들려주지 못하고 오류로 닫을 때는 그 안내를 담아 CallError 바로 앞에 보낸다.",
         "properties": {
           "type": {
             "const": "summary",
@@ -2151,6 +2166,21 @@
             ],
             "title": "Cookminutes",
             "description": "손질부터 완성까지 걸리는 시간. 단위는 분입니다. AI가 어림해 5분 단위로 올린 값이라 '약 N분'으로 보여 줍니다. 가족 레시피에 가족이 적은 시간이 있으면 그 값을 그대로 줍니다. 모르면 null입니다"
+          },
+          "usedIngredients": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usedingredients",
+            "description": "이 요리에 쓰는 보유 재료입니다. 요청에 적힌 이름 그대로이고 같은 이름은 한 번만 나옵니다. 어떤 재료를 썼는지 모르면 null입니다"
           }
         },
         "type": "object",
@@ -3916,6 +3946,14 @@
             "type": "array",
             "title": "Dishes",
             "description": "가족 레시피가 먼저 온다. 조건에 맞는 요리가 없으면 빈 목록이다"
+          },
+          "notFoodIngredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notfoodingredients",
+            "description": "보유 재료 가운데 음식 재료가 아닌 것입니다. 요청에 적힌 이름 그대로이고 어떤 요리에도 쓰지 않습니다. 보유 재료가 모두 여기에 있으면 dishes는 빈 목록입니다"
           }
         },
         "type": "object",

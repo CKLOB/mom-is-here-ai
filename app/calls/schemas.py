@@ -75,7 +75,10 @@ class Latency(_Outgoing):
 
 
 class CallSummaryMessage(_Outgoing):
-    """AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다."""
+    """AI → 앱. end를 받으면 마지막으로 보내고 정상(1000) 닫는다. 연결이 끊기면 보내지 않는다.
+
+    안전 안내를 들려주지 못하고 오류로 닫을 때는 그 안내를 담아 CallError 바로 앞에 보낸다.
+    """
 
     type: Literal["summary"] = "summary"
     summary: str = Field(description="이번 통화 요약. 사용자 발화가 없거나 실패하면 빈 문자열")
@@ -85,7 +88,10 @@ class CallSummaryMessage(_Outgoing):
 
 
 class CallError(_Outgoing):
-    """AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status."""
+    """AI → 앱. 이 메시지 뒤 연결을 닫는다 (ADR 0002 §6). 닫기 코드는 4000 + problem.status.
+
+    안전 안내를 들려주지 못했으면 problem.detail이 통화 언어의 그 안내다.
+    """
 
     type: Literal["error"] = "error"
     problem: Problem
