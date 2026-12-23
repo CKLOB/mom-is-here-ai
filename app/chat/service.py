@@ -274,10 +274,28 @@ def _profile_rule(label: str) -> str:
     )
 
 
-def _speech_rule(profile: ParentProfile) -> str:
-    """승인된 말투 항목을 따라 말하게 한다. 없으면 빈 문자열이라 안내 스타일로만 말한다."""
+# 한국어 말투를 그대로 따라 하면 답까지 한국어로 나온다 (#165). ko가 아닌 답에만 붙인다.
+# "한국어"는 in_language가 답변 언어 이름으로 바꾼다
+_SPEECH_LANGUAGE = (
+    "말투나 특징보다 답변 언어가 먼저다. 위급한 안내도 모든 문장을 한국어로만 쓴다. 다른 언어로 "
+    "적힌 말투와 특징의 사투리, 어미, 입버릇은 그대로 쓰거나 소리 나는 대로 적지 않는다. 성격과 "
+    "문장 길이 같은 느낌만 자연스러운 한국어로 옮긴다."
+)
+
+
+def _speech_rule(profile: ParentProfile, language: Language = "ko") -> str:
+    """승인된 말투 항목을 따라 말하게 한다. 없으면 빈 문자열이라 안내 스타일로만 말한다.
+
+    ko가 아니면 느낌만 따르게 한다. 어미와 사투리는 _SPEECH_LANGUAGE가 막는다.
+    """
     if not profile.expression_traits:
         return ""
+    if language != "ko":
+        return (
+            "<부모프로필>의 (말투) 항목은 알려 줄 내용이 아니라 네가 말할 때 살릴 느낌이다. 안내 "
+            "스타일과 다르면 이 느낌을 먼저 따른다. 느낌만 살릴 때는 출처를 밝히지 않는다. 말투 "
+            "항목의 인용 문장은 답에 옮겨 적지 않고, 느낌이 비슷해도 실제 부모라고 하지 않는다."
+        )
     return (
         "<부모프로필>의 (말투) 항목은 알려 줄 내용이 아니라 네가 말하는 방식이다. 그 인용의 어미, "
         "사투리, 문장 길이를 모든 답의 모든 문장에서 따라 하고, 안내 스타일과 다르면 이 말투를 "
@@ -454,8 +472,11 @@ def _system(
     if language in _PARENT_TONE:
         rules.append(_PARENT_TONE[language])
     # 앞의 말투·안내 스타일 규칙보다 먼저 따르게 규칙의 맨 끝에 둔다
-    if profile and (speech := _speech_rule(profile)):
+    speech = _speech_rule(profile, language) if profile else ""
+    if speech:
         rules.append(speech)
+    if language != "ko" and (speech or custom_persona):
+        rules.append(_SPEECH_LANGUAGE)
     return "\n\n".join([in_language(" ".join(rules), language), *tags])
 
 
