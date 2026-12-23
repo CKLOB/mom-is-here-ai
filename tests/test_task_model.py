@@ -303,7 +303,7 @@ def test_every_output_schema_is_valid_for_strict_mode(output: type[BaseModel]) -
     check(ai_hub._strict_format(output)["json_schema"]["schema"])
 
 
-@pytest.mark.parametrize("name", ["TASK_MODEL", "CLONE_MODEL"])
+@pytest.mark.parametrize("name", ["TASK_MODEL", "CLONE_MODEL", "VISION_MODEL"])
 def test_model_without_key_is_a_clear_startup_error(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
