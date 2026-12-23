@@ -40,6 +40,7 @@ from app.calls.schemas import (
     Listening,
 )
 from app.calls.ticket import CallTicket
+from app.calls.turn_end import Finished
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
@@ -93,6 +94,8 @@ class CallDeps:
     # 기본 음성이 실패했을 때 이어갈 음성 ID. 없는 persona는 대체 없이 그대로 오류를 올린다
     persona_voice_fallbacks: Mapping[str, str | None] = field(default_factory=dict)
     knowledge_min_score: float = chat.KNOWLEDGE_MIN_SCORE
+    # 말이 끝났는지 판단한다 (#129). None이면 확정 전사가 올 때마다 바로 답한다
+    finished: Finished | None = None
 
 
 CALL_RULE = (
@@ -615,6 +618,18 @@ _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
     "ja": re.compile(r"(?:終わったら|できたら).{0,4}(?:言って|教えて|呼んで)"),
 }
+# 말 끝 판단(#129)을 켰을 때 STT가 발화를 확정하는 침묵
+TURN_END_STT_SILENCE_SECONDS = 0.4
+# 덜 끝난 말에 답하기까지의 침묵. STT 침묵을 포함한다
+_HOLD_SILENCE_SECONDS = 1.5
+# 보류 중 부분 전사가 온 뒤 새 전사를 기다리는 상한. 말을 멈추면 확정이 곧 와서 평소에는 닿지 않는다
+_RESUME_SECONDS = 3.0
+_NOT_WORD = re.compile(r"[^\w\s]")
+# 위험 낱말 표(_DANGER 등)에 없는 구조 요청. 말 끝 판단을 건너뛸 때만 본다
+_HELP = re.compile(
+    r"살려\s*(?:줘|주세요|달라)|사람\s*살려|save me|助けて"
+    r"|^\s*(?:please |somebody |someone )?help(?: me)?(?: please)?\s*$"
+)
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -992,6 +1007,10 @@ class Call:
         self._emergency_interrupted = False
         self._active_text = ""
         self._active_audio_sent = False
+        # 덜 끝나서 아직 답하지 않은 말, 그 마지막 확정 전사를 받은 시각, 답할 때를 기다리는 태스크
+        self._held = ""
+        self._held_at = 0.0
+        self._holding: asyncio.Task[None] | None = None
         # 침묵 감지 기준 시각. 사용자가 말하거나 AI가 말을 마치면 뒤로 민다
         self._last_activity = time.perf_counter()
         self._silence_prompts = 0
@@ -1066,6 +1085,8 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self._record_said()
+        if self._held:
+            self.history.append(ChatTurn(role="user", content=self._held[:2000]))
         await _send(self.ws, await self._summary(self.history))
         await self.ws.close()
 
@@ -1090,7 +1111,7 @@ class Call:
         """
         while True:
             await asyncio.sleep(0.5)
-            if self.muted or self._speaking() or self._speech_started is not None:
+            if self.muted or self._speaking() or self._speech_started is not None or self._held:
                 continue
             idle = self._idle_seconds()
             if self._silence_prompts < 1:
@@ -1210,13 +1231,24 @@ class Call:
             yield await self.audio.get()
 
     async def _listen(self) -> None:
-        """첫 부분 전사의 시각으로 발화 시작을 판단한다. 확정 전사는 늦게 올 수 있다."""
+        """첫 부분 전사의 시각으로 발화 시작을 판단한다. 확정 전사는 늦게 올 수 있다.
+
+        AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
+        대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
+        불려 나가는 문제(#120)는 여기서 발화를 더 거르는 대신, 시스템 프롬프트 유출
+        자체를 막는 쪽(ANSWER_RULE·clean_or_none)으로 고쳤다.
+
+        말 끝 판단(deps.finished)이 켜져 있으면 말하는 중이 아닐 때 온 전사는 _hold로 넘긴다.
+        판단은 다른 태스크가 기다리므로 여기서는 계속 듣는다.
+        """
         assert self.group is not None
         async for heard in self.deps.transcribe(self._frames(), self.language):
             text = heard.text.strip()
             if not heard.final:
                 if not text:
                     continue
+                if self._held:  # 다시 말하기 시작했다. 확정 전사를 기다린다
+                    self._answer_later(time.perf_counter() + _RESUME_SECONDS)
                 now = time.perf_counter()
                 self._last_activity = now
                 self._silence_prompts = 0
@@ -1247,6 +1279,7 @@ class Call:
             self._speech_playing_until = 0.0
             self._emergency_interrupted = False
             if not text:
+                self._keep_deadline()
                 continue
             self._silence_prompts = 0
             crisis = self._urgent(text)
@@ -1265,6 +1298,7 @@ class Call:
             # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
             if not crisis and self._echo(text):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
+                self._keep_deadline()
                 continue
             if not crisis and started <= playing_until and time.perf_counter() <= playing_until + 1:
                 continue
@@ -1288,6 +1322,9 @@ class Call:
                     )
                     continue
             self._last_activity = time.perf_counter()
+            if self.deps.finished:
+                self._hold(text)
+                continue
             self._active_text = text
             self._active_audio_sent = False
             self.turn = self.group.create_task(self._turn(text, time.perf_counter()))
@@ -1295,6 +1332,63 @@ class Call:
         raise ProblemError(
             503, "UPSTREAM_UNAVAILABLE", "음성 인식 연결이 끊겼습니다.", retryable=True
         )
+
+    def _hold(self, text: str) -> None:
+        """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
+        _HOLD_SILENCE_SECONDS가 될 때 답한다. 위급한 말이면 묻지도 기다리지도 않고 바로 답한다."""
+        assert self.group is not None
+        gap = "" if self.language == "ja" else " "
+        self._held = f"{self._held}{gap}{text}" if self._held else text
+        self._held_at = self._last_activity
+        # 짧은 침묵에 위험한 말이 갈리고 그 사이에 문장부호가 찍힐 수 있다("가스... 냄새가")
+        bare = _NOT_WORD.sub("", self._held)
+        plain = _heard(bare)
+        # "죽고"에서 바로 답하면 뒤의 "싶어"와 합쳐 볼 수 없어 자해 신호만으로도 위기로 본다
+        if any(table[self.language].search(plain) for table in (_CRISIS, _SELF_HARM)):
+            self._crisis = True
+
+        def danger(said: str) -> bool:
+            return bool(said) and has_danger([ChatTurn(role="user", content=said[-2000:])])
+
+        if not danger(self._held) and danger(bare):
+            self._held = bare  # _turn도 같은 위험을 보고 긴급 번호를 안내하게 한다
+        if danger(self._held) or _HELP.search(plain):
+            if self._holding:
+                self._holding.cancel()
+                self._holding = None
+            text, self._held = self._held[-2000:], ""
+            self._active_text = text
+            self._active_audio_sent = False
+            self.turn = self.group.create_task(self._turn(text, self._held_at))
+            return
+        self._answer_later(self._hold_deadline(), self.deps.finished)
+
+    def _hold_deadline(self) -> float:
+        return self._held_at + _HOLD_SILENCE_SECONDS - TURN_END_STT_SILENCE_SECONDS
+
+    def _keep_deadline(self) -> None:
+        """부분 전사가 사용자의 말이 아니었다(빈 확정, 에코). 원래 기한으로 돌아간다."""
+        if self._held:
+            self._answer_later(self._hold_deadline())
+
+    def _answer_later(self, deadline: float, finished: Finished | None = None) -> None:
+        """deadline에, finished가 끝났다고 하면 바로 보류한 말에 답한다. 앞서 걸어 둔 판단과
+        타이머는 취소하므로 늦게 온 옛 판단이 새 말에 적용되지 않는다."""
+        assert self.group is not None
+        if self._holding:
+            self._holding.cancel()
+        self._holding = self.group.create_task(self._answer_held(deadline, finished))
+
+    async def _answer_held(self, deadline: float, finished: Finished | None) -> None:
+        if finished is None or not await finished(self._held):
+            await asyncio.sleep(max(0.0, deadline - time.perf_counter()))
+        text, self._held = self._held, ""
+        self._active_text = text
+        self._active_audio_sent = False
+        # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
+        self.turn, self._holding = self._holding, None
+        # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
+        await self._turn(text, self._held_at)
 
     async def _reply(self, system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         """답변 조각. 재시도 가능한 생성 오류면 reply_failures만 늘리고 거기서 끝낸다.

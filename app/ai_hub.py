@@ -1,4 +1,7 @@
-"""AI Hub's verified OpenAI-compatible chat and embedding subset."""
+"""AI Hub's verified OpenAI-compatible chat and embedding subset.
+
+스트림은 OpenGateway로도 보낸다(gateway=True, #140). 형식 차이는 _stream_request에만 둔다.
+"""
 
 import asyncio
 import base64
@@ -8,7 +11,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
-from contextlib import aclosing, asynccontextmanager, closing, contextmanager, suppress
+from contextlib import aclosing, asynccontextmanager, closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any
@@ -33,6 +36,7 @@ _DRAIN_SECONDS = 0.1
 # 재사용한 연결을 서버가 그 순간 닫았을 때 나는 오류
 _DROPPED = (httpx.NetworkError, httpx.RemoteProtocolError)
 _CONNECT_EVENT = "connection.connect_tcp.started"
+_OPENGATEWAY_URL = "https://apis.opengateway.ai/v1/chat/completions"
 
 
 class ReusingClient(httpx.Client):
@@ -199,6 +203,35 @@ def _body(
     }
 
 
+def _stream_request(
+    settings: Settings,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    gateway: bool,
+) -> dict[str, Any]:
+    """httpx stream()에 넘길 url·headers·json."""
+    body = _body(model, system, messages, max_tokens) | {"stream": True}
+    if not gateway:
+        return {"url": _url(settings), "headers": _headers(settings), "json": body}
+    if not settings.opengateway_api_key:
+        raise ValueError("OPENGATEWAY_API_KEY is required")
+    # max_tokens는 폐기 예정이고, 추론을 끄지 않으면 첫 조각이 늦다 (docs/bench/reply-models.md)
+    body["max_completion_tokens"] = body.pop("max_tokens")
+    body["reasoning_effort"] = "none"
+    key = settings.opengateway_api_key.get_secret_value()
+    return {
+        "url": _OPENGATEWAY_URL,
+        "headers": {"Authorization": f"Bearer {key}"},
+        "json": body,
+    }
+
+
+def _name(gateway: bool) -> str:
+    return "OpenGateway" if gateway else "AI Hub"
+
+
 def _error(error: Exception) -> ProblemError:
     if isinstance(error, httpx.TimeoutException):
         return ProblemError(504, "UPSTREAM_TIMEOUT", "LLM provider timed out", retryable=True)
@@ -269,11 +302,12 @@ class _ThinkFilter:
         return "" if self._thinking else self._visible(text)
 
 
-def _log_removed(think: _ThinkFilter, model: str) -> None:
+def _log_removed(think: _ThinkFilter, model: str, name: str = "AI Hub") -> None:
     # 추론 내용은 남기지 않는다
     if think.removed:
         logger.warning(
-            "AI Hub reasoning removed model=%s unclosed=%s request_id=%s",
+            "%s reasoning removed model=%s unclosed=%s request_id=%s",
+            name,
             model,
             think._thinking,
             request_id.get(),
@@ -386,18 +420,30 @@ def complete_json[T: BaseModel](
 
 
 def stream(
-    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
-) -> Iterator[str]:
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    gateway: bool = False,
+) -> Generator[str]:
     """추론을 거른 답변 조각을 내보낸다.
 
     추론만 하다 끝나는 등 답이 비면 한 번 다시 요청하고, 또 비면 재시도 가능한 오류를 던진다.
+    gateway면 다시 요청하지 않는다. 부르는 쪽(app/llm.py)이 지금 모델로 넘어간다.
     """
-    for _ in range(_STREAM_ATTEMPTS):
+    for _ in range(1 if gateway else _STREAM_ATTEMPTS):
         think = _ThinkFilter()
         answered = False
         with closing(
             _stream_raw(
-                settings, model=model, system=system, messages=messages, max_tokens=max_tokens
+                settings,
+                model=model,
+                system=system,
+                messages=messages,
+                max_tokens=max_tokens,
+                gateway=gateway,
             )
         ) as chunks:
             for chunk in chunks:
@@ -407,33 +453,42 @@ def stream(
         if text := think.flush():
             answered = True
             yield text
-        _log_removed(think, model)
+        _log_removed(think, model, _name(gateway))
         if answered:
             return
-        logger.warning("AI Hub empty answer model=%s request_id=%s", model, request_id.get())
+        logger.warning(
+            "%s empty answer model=%s request_id=%s", _name(gateway), model, request_id.get()
+        )
     raise _empty_answer()
 
 
 def _stream_raw(
-    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    gateway: bool = False,
 ) -> Generator[str]:
     started = time.monotonic()
     try:
         with (
-            _slot(settings),
+            nullcontext() if gateway else _slot(settings),
             http_client() as client,
             client.stream(
                 "POST",
-                _url(settings),
-                headers=_headers(settings),
-                json={**_body(model, system, messages, max_tokens), "stream": True},
+                **_stream_request(settings, model, system, messages, max_tokens, gateway),
                 timeout=30,
             ) as response,
         ):
+            if response.is_error:  # 읽어 두지 않으면 _quota가 본문을 볼 때 ResponseNotRead가 난다
+                response.read()
             response.raise_for_status()
             logger.info(
-                "AI Hub chat stream status=%s model=%s start_ms=%d "
+                "%s chat stream status=%s model=%s start_ms=%d "
                 "request_id=%s upstream_request_id=%s",
+                _name(gateway),
                 response.status_code,
                 model,
                 int((time.monotonic() - started) * 1000),
@@ -444,8 +499,8 @@ def _stream_raw(
             # ponytail: [DONE]에서 끊어 이 연결은 재사용되지 않는다. 통화는 astream을 쓴다.
             # /v1/chat 지연이 문제가 되면 astream처럼 본문 끝까지 읽는다
             for line in response.iter_lines():
-                if line.startswith("data: "):
-                    data = line[6:]
+                if line.startswith("data:"):  # OpenGateway는 콜론 뒤에 공백을 넣지 않는다
+                    data = line[5:].strip()
                     if data == "[DONE]":
                         done = True
                         break
@@ -466,18 +521,30 @@ def _stream_raw(
 
 
 async def astream(
-    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
-) -> AsyncIterator[str]:
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    gateway: bool = False,
+) -> AsyncGenerator[str]:
     """추론을 거른 답변 조각을 내보낸다.
 
     추론만 하다 끝나는 등 답이 비면 한 번 다시 요청하고, 또 비면 재시도 가능한 오류를 던진다.
+    gateway면 다시 요청하지 않는다. 부르는 쪽(app/llm.py)이 지금 모델로 넘어간다.
     """
-    for _ in range(_STREAM_ATTEMPTS):
+    for _ in range(1 if gateway else _STREAM_ATTEMPTS):
         think = _ThinkFilter()
         answered = False
         async with aclosing(
             _astream_raw(
-                settings, model=model, system=system, messages=messages, max_tokens=max_tokens
+                settings,
+                model=model,
+                system=system,
+                messages=messages,
+                max_tokens=max_tokens,
+                gateway=gateway,
             )
         ) as chunks:
             async for chunk in chunks:
@@ -487,33 +554,42 @@ async def astream(
         if text := think.flush():
             answered = True
             yield text
-        _log_removed(think, model)
+        _log_removed(think, model, _name(gateway))
         if answered:
             return
-        logger.warning("AI Hub empty answer model=%s request_id=%s", model, request_id.get())
+        logger.warning(
+            "%s empty answer model=%s request_id=%s", _name(gateway), model, request_id.get()
+        )
     raise _empty_answer()
 
 
 async def _astream_raw(
-    settings: Settings, *, model: str, system: str, messages: list[dict[str, Any]], max_tokens: int
+    settings: Settings,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    gateway: bool = False,
 ) -> AsyncGenerator[str]:
     started = time.monotonic()
     try:
         async with (
-            _aslot(settings),
+            nullcontext() if gateway else _aslot(settings),
             _async_http_client() as client,
             client.stream(
                 "POST",
-                _url(settings),
-                headers=_headers(settings),
-                json={**_body(model, system, messages, max_tokens), "stream": True},
+                **_stream_request(settings, model, system, messages, max_tokens, gateway),
                 timeout=30,
             ) as response,
         ):
+            if response.is_error:  # 읽어 두지 않으면 _quota가 본문을 볼 때 ResponseNotRead가 난다
+                await response.aread()
             response.raise_for_status()
             logger.info(
-                "AI Hub chat async stream status=%s model=%s start_ms=%d "
+                "%s chat async stream status=%s model=%s start_ms=%d "
                 "request_id=%s upstream_request_id=%s",
+                _name(gateway),
                 response.status_code,
                 model,
                 int((time.monotonic() - started) * 1000),
@@ -523,8 +599,8 @@ async def _astream_raw(
             done = False
             lines = response.aiter_lines()
             async for line in lines:
-                if line.startswith("data: "):
-                    data = line[6:]
+                if line.startswith("data:"):  # OpenGateway는 콜론 뒤에 공백을 넣지 않는다
+                    data = line[5:].strip()
                     if data == "[DONE]":
                         done = True
                         break
