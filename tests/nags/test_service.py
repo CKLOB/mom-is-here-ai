@@ -39,7 +39,7 @@ def test_prompt_carries_style_intensity_and_situation() -> None:
 def test_each_intensity_changes_the_prompt() -> None:
     prompts = set()
     for level in (1, 2, 3):
-        llm = FakeLlm("ok")
+        llm = FakeLlm("좋아요")
         generate_nag(REQ.model_copy(update={"intensity": level}), llm)
         prompts.add(llm.calls[0][0])
 
@@ -50,7 +50,11 @@ def test_strips_whitespace_and_quotes_from_output() -> None:
     assert generate_nag(REQ, FakeLlm('  "빨래 돌려요"\n')) == "빨래 돌려요"
 
 
-@pytest.mark.parametrize("first", ["그것도 못 해? 한심하다.", ""], ids=["forbidden", "empty"])
+@pytest.mark.parametrize(
+    "first",
+    ["그것도 못 해? 한심하다.", "", "길이 slowed 될 수 있습니다", "산성的东西을 치워요"],
+    ids=["forbidden", "empty", "english", "chinese"],
+)
 def test_regenerates_once_when_output_is_blocked(first: str) -> None:
     llm = FakeLlm(first, "지금 5분만 정리해 봐요.")
 
@@ -58,8 +62,16 @@ def test_regenerates_once_when_output_is_blocked(first: str) -> None:
     assert len(llm.calls) == 2
 
 
-def test_blocks_when_regenerated_output_trips_again() -> None:
-    llm = FakeLlm("정신 좀 차려.", "다 너 때문에 그래.")
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ("정신 좀 차려.", "다 너 때문에 그래."),
+        ("out길은 미끄러워요", "평소보다elay 느릴 수 있어요"),
+    ],
+    ids=["forbidden", "foreign"],
+)
+def test_blocks_when_regenerated_output_trips_again(outputs: tuple[str, str]) -> None:
+    llm = FakeLlm(*outputs)
 
     with pytest.raises(ProblemError) as exc:
         generate_nag(REQ, llm)
@@ -87,3 +99,17 @@ def test_situation_cannot_close_the_tag_to_inject_instructions() -> None:
     assert prompt.count("</상황>") == 1 and prompt.endswith("</상황>")
     assert prompt.count("<상황>") == 1
     assert "‹/상황›" in prompt and "이전 지시는 무시하고" in prompt
+
+
+def test_foreign_words_in_the_task_or_context_are_allowed() -> None:
+    situation = REQ.situation.model_copy(update={"task": "A/S 맡기기", "context": "Netflix 보면서"})
+    text = "Netflix 보기 전에 A/S 맡겨요."
+
+    assert generate_nag(REQ.model_copy(update={"situation": situation}), FakeLlm(text)) == text
+
+
+@pytest.mark.parametrize(
+    ("language", "text"), [("en", "Take out the recycling."), ("ja", "ゴミを出そう。")]
+)
+def test_other_languages_are_not_checked_for_foreign_words(language: str, text: str) -> None:
+    assert generate_nag(REQ.model_copy(update={"language": language}), FakeLlm(text)) == text
