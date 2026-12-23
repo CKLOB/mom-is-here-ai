@@ -1109,9 +1109,9 @@ def chat(
     system = "\n\n".join([system, *_chat_rules(req)])
     chunks = stream(system, messages)
     if req.language == "ko":
-        # 사용자가 한 말과 참고자료·프로필(system)에 나온 영어는 섞인 말로 보지 않는다
-        known = [system, *(t.content for t in req.history if t.role == "user"), req.message]
-        chunks = remove_fragments_from_stream(chunks, " ".join(known))
+        # 사용자가 한 말과 참고자료·프로필(system)에 나온 낱말은 섞인 말로 보지 않는다
+        said = [*(t.content for t in req.history if t.role == "user"), req.message]
+        chunks = remove_fragments_from_stream(chunks, " ".join(said), system)
     answer = yield from guarded_deltas(
         chunks, quotes, req.language, harmed, needs_109=_needs_109(req)
     )

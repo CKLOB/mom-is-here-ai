@@ -381,6 +381,26 @@ def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
     assert [text for text, _ in call.said] == read
 
 
+@pytest.mark.parametrize(
+    ("chunks", "said", "read"),
+    [
+        (["아니, 나는 AI야. ад", "ам"], "너 진짜 사람이야?", ["아니, 나는 AI야."]),
+        (["아니, 나는 AI야. ", "адам. ", "밥은?"], "사람이야?", ["아니, 나는 AI야.", "밥은?"]),
+        # 남는 말이 없으면 조용히 있지 않고 다시 말해 달라고 한다
+        (["адам."], "뭐 해?", [RETRY["ko"]]),
+        (["ありがとう."], "고마워가 일본어로 뭐야?", ["ありがとう."]),
+        (["불이 나면 очень 119에 전화해."], "불나면?", ["불이 나면 119에 전화해."]),
+    ],
+)
+def test_reply_does_not_read_separate_foreign_word(
+    chunks: list[str | float], said: str, read: list[str]
+) -> None:
+    call, spoken = make_call(chunks)
+    asyncio.run(call._turn(said, 0.0))
+    assert [text for text, _ in call.said] == read
+    assert len(spoken) == len(read)
+
+
 def test_guard_checks_sentence_after_fragment_is_removed() -> None:
     call, read = make_call(["그것-have도 못 하니?"])
     asyncio.run(call._turn("힘들어", 0.0))
