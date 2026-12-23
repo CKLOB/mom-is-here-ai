@@ -323,7 +323,8 @@ def test_stream_empty_twice_is_retryable_failure(
 @pytest.mark.parametrize(
     ("raw", "answer"),
     [
-        *ANSWERS,
+        # 닫히지 않은 추론은 스트림과 달리 앞부분까지 버린다
+        *[(raw, "" if "끝나지 않은" in raw else answer) for raw, answer in ANSWERS],
         ("여는 태그 없는 속마음</think>\n답이야", "답이야"),
         ("<think>가</think>나</think> 답이야", "답이야"),
         ("<think>끝나지 않은 속마음", ""),
@@ -336,8 +337,38 @@ def test_complete_drops_reasoning(monkeypatch: pytest.MonkeyPatch, raw: str, ans
 
 
 @pytest.mark.parametrize(
+    ("raw", "finish", "answer", "reason"),
+    [
+        ("냉장고 정리, <think>속마음", {"finish_reason": "stop"}, "", "unclosed_reasoning"),
+        ("냉장고 정리, <think>속마음", {}, "", "unclosed_reasoning"),
+        ("냉장고 정리,", {"finish_reason": "length"}, "", "length"),
+        ("냉장고 정리하자.", {"finish_reason": "stop"}, "냉장고 정리하자.", None),
+        ("냉장고 정리하자.", {"finish_reason": None}, "냉장고 정리하자.", None),
+        ("냉장고 정리하자.", {}, "냉장고 정리하자.", None),
+    ],
+)
+def test_complete_discards_truncated_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+    finish: dict[str, str | None],
+    answer: str,
+    reason: str | None,
+) -> None:
+    logs: list[str] = []
+    monkeypatch.setattr(ai_hub.logger, "warning", lambda msg, *args: logs.append(msg % args))
+    payload = {"choices": [{"message": {"content": raw}, **finish}]}
+    _client(monkeypatch, httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
+    assert ai_hub.complete(SETTINGS, model="m", system="s", prompt="p", max_tokens=50) == answer
+    assert [log for log in logs if "truncated" in log] == (
+        [f"AI Hub truncated answer reason={reason} model=m request_id="] if reason else []
+    )
+    assert not any("냉장고" in log or "속마음" in log for log in logs)
+
+
+@pytest.mark.parametrize(
     ("raw", "answer"),
     [
+        ('{"text":"답"}<think>속마음', Answer(text="답")),
         ('<think>{"text":"속마음"}</think>\n{"text":"답"}', Answer(text="답")),
         ('<think>{"text":"속마음"}', None),
     ],
@@ -345,7 +376,7 @@ def test_complete_drops_reasoning(monkeypatch: pytest.MonkeyPatch, raw: str, ans
 def test_complete_json_drops_reasoning(
     monkeypatch: pytest.MonkeyPatch, raw: str, answer: Answer | None
 ) -> None:
-    payload = {"choices": [{"message": {"content": raw}}]}
+    payload = {"choices": [{"message": {"content": raw}, "finish_reason": "length"}]}
     _client(monkeypatch, httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
     result = ai_hub.complete_json(
         SETTINGS,
