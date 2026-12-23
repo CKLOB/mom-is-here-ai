@@ -322,6 +322,47 @@ def test_time_limit_applies_to_family_recipes(
     assert dishes == ([(FAMILY.title, 30)] if kept else [])
 
 
+@pytest.mark.parametrize("estimated", [None, 5, 90])
+def test_family_cook_minutes_replace_the_estimate(estimated: float | None) -> None:
+    # 5분 단위로 올리지 않고, 단계에 적힌 시간과 맞지 않아도 가족이 적은 값을 쓴다
+    family = FAMILY.model_copy(update={"steps": ["20분 끓인다"], "cook_minutes": 12})
+
+    dishes, (system, prompt) = _recommend(
+        _dish(family_recipe=1, cook_minutes=estimated), family_recipes=[family]
+    )
+
+    assert dishes == [(FAMILY.title, 12)]
+    assert "조리 시간: 12분" in prompt
+    assert "조리 시간이 적힌 가족 레시피" in system
+
+
+@pytest.mark.parametrize(
+    ("written", "estimated", "kept"),
+    [(10, 60, True), (10, None, True), (11, 10, False), (60, 10, False)],
+)
+def test_time_limit_uses_family_cook_minutes(
+    written: int, estimated: float | None, kept: bool
+) -> None:
+    family = FAMILY.model_copy(update={"cook_minutes": written})
+
+    dishes, _ = _recommend(
+        _dish(family_recipe=1, cook_minutes=estimated),
+        family_recipes=[family],
+        max_cook_minutes=10,
+    )
+
+    assert dishes == ([(FAMILY.title, written)] if kept else [])
+
+
+def test_family_recipe_without_cook_minutes_keeps_the_estimate_and_adds_no_rules() -> None:
+    dishes, (system, prompt) = _recommend(
+        _dish(family_recipe=1, cook_minutes=30), family_recipes=[FAMILY]
+    )
+
+    assert dishes == [(FAMILY.title, 30)]
+    assert "조리 시간" not in system + prompt
+
+
 def test_excluded_dishes_are_dropped_ignoring_spacing_case_and_unicode_form() -> None:
     dishes, (system, prompt) = _recommend(
         _dish(name="달걀 말이"),
@@ -387,6 +428,16 @@ def test_excluded_titles_cannot_close_the_tag_or_add_lines() -> None:
 def test_recipe_request_limits_conditions(extra: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RecipeRequest.model_validate({"ingredients": [{"name": "달걀"}], **extra})
+
+
+@pytest.mark.parametrize("minutes", [0, 1441])
+def test_family_recipe_limits_cook_minutes(minutes: int) -> None:
+    recipe = {"title": "찌개", "ingredients": [{"name": "김치"}], "steps": ["끓인다"]}
+
+    assert FamilyRecipe.model_validate(recipe).cook_minutes is None
+    assert FamilyRecipe.model_validate(recipe | {"cookMinutes": 1440}).cook_minutes == 1440
+    with pytest.raises(ValidationError):
+        FamilyRecipe.model_validate(recipe | {"cookMinutes": minutes})
 
 
 @pytest.mark.parametrize(

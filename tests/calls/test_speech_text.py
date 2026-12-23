@@ -64,6 +64,17 @@ def test_ambiguous_number_is_left_as_is() -> None:
     assert to_speech("번호가 2 맞아?") == "번호가 2 맞아?"
 
 
+def test_minute_far_from_person_word_still_converts() -> None:
+    """앞말이 "이"·"계"·"있" 등으로 시작해도(계란, 이따가, 있다가) 숫자 바로 앞뒤가 아니면
+    사람을 세는 말로 잘못 보지 않는다 (운영 확인 2026-12-23)."""
+    assert to_speech("계란은 물이 끓기 시작한 뒤 6분쯤 삶으면 반숙이야.") == (
+        "계란은 물이 끓기 시작한 뒤 육 분쯤 삶으면 반숙이야."
+    )
+    assert to_speech("이따가 2분 뒤에 전화해") == "이따가 이 분 뒤에 전화해"
+    assert to_speech("있다가 3분만 기다려") == "있다가 삼 분만 기다려"
+    assert to_speech("2분이 오셨어요") == "2분이 오셨어요"
+
+
 def test_idempotent() -> None:
     """이미 한국어로 읽은 문장은 다시 바꾸지 않는다."""
     once = to_speech("2분 뒤에 와")

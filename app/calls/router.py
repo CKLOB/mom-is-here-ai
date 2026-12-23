@@ -112,13 +112,15 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 output=service.CallSummary,
             )
 
-        def summarize_memo(system: str, prompt: str) -> service.CallMemoDraft | None:
+        def summarize_memo(
+            system: str, prompt: str, output: type[service.CallMemoDraft]
+        ) -> service.CallMemoDraft | None:
             return llm.complete_json(
                 settings,
                 model=settings.light_model,
                 system=system,
                 prompt=prompt,
-                output=service.CallMemoDraft,
+                output=output,
             )
 
         yield service.CallDeps(

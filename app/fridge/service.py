@@ -83,6 +83,10 @@ _RECIPES = (
     f"{_NO_JUDGMENT}"
 )
 
+_FAMILY_TIME = (
+    " 조리 시간이 적힌 가족 레시피는 어림하지 말고 그 시간을 cookMinutes에 적는다. "
+    "시간 조건이 있으면 그 시간으로 따진다."
+)
 _TIME_LIMIT = (
     " 재료 손질부터 완성까지 {minutes}분 안에 끝나는 요리만 추천한다. 가족 레시피도 같다. "
     "시간을 맞추려고 cookMinutes를 줄여 적거나, 고기·달걀·해산물을 덜 익히거나, 해동·가열 단계를 "
@@ -222,6 +226,8 @@ def _system(req: RecipeRequest) -> str:
         rules += _EXCLUDE
     if rules != _RECIPES:
         rules += _FEWER
+    if any(r.cook_minutes is not None for r in req.family_recipes):
+        rules += _FAMILY_TIME
     return in_language(rules, req.language)
 
 
@@ -231,7 +237,8 @@ def _prompt(req: RecipeRequest) -> str:
     for i, r in enumerate(req.family_recipes, start=1):
         ingredients = "\n".join(_line(a) for a in r.ingredients)
         steps = "\n".join(f"{n}. {s}" for n, s in enumerate(r.steps, start=1))
-        body = untagged(f"이름: {r.title}\n재료:\n{ingredients}\n단계:\n{steps}")
+        time = "" if r.cook_minutes is None else f"조리 시간: {r.cook_minutes}분\n"
+        body = untagged(f"이름: {r.title}\n{time}재료:\n{ingredients}\n단계:\n{steps}")
         parts.append(f"<가족 레시피 {i}>\n{body}\n</가족 레시피 {i}>")
     if titles := [t for t in (clean_user_text(t, max_length=100) for t in req.exclude_titles) if t]:
         excluded = "\n".join(f"- {t}" for t in titles)
@@ -262,6 +269,7 @@ def _cook_minutes(draft: DishDraft, steps: list[str]) -> int | None:
 def _family_dish(recipe: FamilyRecipe, draft: DishDraft) -> Dish:
     # 승인된 가족 레시피는 고치지 않는다. 부족 재료만 그 레시피 재료 안에서 고른다
     names = {a.name for a in recipe.ingredients}
+    minutes = recipe.cook_minutes
     missing = {d.name.strip() for d in draft.missing_ingredients}
     return Dish(
         name=recipe.title,
@@ -269,7 +277,7 @@ def _family_dish(recipe: FamilyRecipe, draft: DishDraft) -> Dish:
         ingredients=recipe.ingredients,
         missing_ingredients=[a for a in recipe.ingredients if a.name in missing & names],
         steps=recipe.steps,
-        cook_minutes=_cook_minutes(draft, recipe.steps),
+        cook_minutes=_cook_minutes(draft, recipe.steps) if minutes is None else minutes,
     )
 
 
