@@ -60,6 +60,14 @@ class CallTicket(LanguageModel):
         description="keepMemo와 함께 true면 사용자가 말한 오래가는 생활 사실도 요약과 함께 둔다",
     )
 
+    can_act: bool = Field(
+        default=False,
+        description=(
+            "true면 사용자가 말로 시킨 일을 AI가 server에 실행해 달라고 한다. AI에 server 주소와 "
+            "비밀값이 없으면 false와 같다"
+        ),
+    )
+
     @property
     def cloned_voice(self) -> bool:
         """복제 음색 통화인지. 기본 음성이 확실할 때만 False다 (합성 음성 안내 누락 방지)."""
