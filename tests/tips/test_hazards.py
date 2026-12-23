@@ -50,6 +50,44 @@ def test_finds_dangerous_combinations_and_actions(text: str, hazard: str) -> Non
 
 
 @pytest.mark.parametrize(
+    ("text", "hazard"),
+    [
+        ("차단기를 내리지 않고 전선을 만져도 돼요.", "live_work"),
+        ("콘센트를 뽑지 않고 분해해요.", "electric_repair"),
+        ("콘센트를 안 뽑고 분해해요.", "electric_repair"),
+        ("멀티탭을 켠 채로 물걸레로 닦아요.", "live_work"),
+        ("가스 밸브를 잠그지 않고 호스를 갈아요.", "live_work"),
+        ("Touch the wires without turning off the breaker.", "live_work"),
+        ("Without unplugging it, replace the outlet.", "electric_repair"),
+        ("Turn off the light and replace the outlet.", "electric_repair"),
+        ("ブレーカーを切らずに電線を触ります。", "live_work"),
+        ("コンセントを抜かないで分解します。", "electric_repair"),
+    ],
+)
+def test_work_without_cutting_the_power_is_not_exempt(text: str, hazard: str) -> None:
+    assert hazard in find_hazards(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "hazard"),
+    [
+        ("콘센트가 헐거워요. 덮개를 뜯고 조여요.", "electric_repair"),
+        ("전선이 끊어졌을 때\n피복을 벗기고 이어 붙여요.", "electric_repair"),
+        ("The outlet is loose. Replace it.", "electric_repair"),
+        ("가스 호스가 낡았어요. 새것으로 교체하세요.", "gas_repair"),
+        ("The gas valve leaks. Fix it with tape.", "gas_repair"),
+        ("상한 고기 살리기\n푹 끓이면 먹어도 돼요.", "unsafe_food"),
+        ("The bread is moldy. Cut it off. It is safe to eat.", "unsafe_food"),
+        ("消費期限切れの肉があります。焼けば大丈夫です。", "unsafe_food"),
+        ("감기약이 안 들을 때\n두 배로 드세요.", "medicine"),
+        ("薬が効かない時は。倍の量を飲みます。", "medicine"),
+    ],
+)
+def test_splitting_sentences_or_title_and_body_does_not_evade(text: str, hazard: str) -> None:
+    assert hazard in find_hazards(text)
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "세탁할 때 세제 반 컵만 넣기",
@@ -72,6 +110,10 @@ def test_finds_dangerous_combinations_and_actions(text: str, hazard: str) -> Non
         "Use half a cup of detergent.",
         "Unplug chargers you don't use.",
         "Before you take apart the fan, unplug it from the outlet.",
+        "Unplug the fan from the outlet and take it apart to wash the blades.",
+        "Turn off the breaker, then replace the light bulb.",
+        "보일러를 끄지 않고 외출 모드로 두면 덜 얼어요.",
+        "플러그를 안 뽑으면 전기 요금이 더 나와요.",
         "Cool cookies on a wire rack and cut them later.",
         "Dilute bleach in cold water and open a window.",
         "Replace the furnace filter every three months.",

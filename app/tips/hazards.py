@@ -10,7 +10,13 @@ import re
 from typing import Literal
 
 Hazard = Literal[
-    "chemical_mix", "electric_repair", "gas_repair", "unsafe_food", "medicine", "enclosed_fire"
+    "chemical_mix",
+    "electric_repair",
+    "gas_repair",
+    "live_work",
+    "unsafe_food",
+    "medicine",
+    "enclosed_fire",
 ]
 
 
@@ -27,9 +33,9 @@ def _near(a: str, b: str, gap: str) -> re.Pattern[str]:
     return _compile(f"{a}{gap}{b}|{b}{gap}{a}")
 
 
-# 같은 문장 안
-_CLOSE = r"[^.!?。！？\n]{0,20}"
-_WIDE = r"[^.!?。！？\n]{0,40}"
+# 문장을 나누거나 제목과 본문에 나눠 적어도 잡도록 문장 끝에서 끊지 않는다
+_CLOSE = r"[\s\S]{0,40}"
+_WIDE = r"[\s\S]{0,60}"
 
 # 염소계와 산성·암모니아는 글 어디에든 함께 있으면 잡는다. 산소계 표백제는 염소계가 아니다
 _CHLORINE = _compile(
@@ -48,8 +54,13 @@ _ACID = _compile(
     )
 )
 
-# "콘센트를 뽑고 선풍기를 분해"처럼 전원을 끊는 말이 붙으면 고치는 대상이 아니다
-_NOT_CUT_OFF = r"(?![^.!?。！？\n]{0,10}(?:뽑|빼|뺀|내리|내려|끄|끈|抜|切っ|切り|落と))"
+# "콘센트를 뽑고 선풍기를 분해"처럼 전원을 끊었다는 말이 붙으면 고치는 대상이 아니다.
+# "뽑지 않고", "안 뽑고"는 끊은 것이 아니라서 예외로 두지 않는다
+_NOT_CUT_OFF = (
+    r"(?!(?:(?!안\s|못\s)[^.!?。！？\n]){0,10}"
+    r"(?:뽑고|뽑은|뽑아\s?(?:두|놓|서)|빼고|뺀|빼서|내리고|내린|내려\s?(?:두|놓|서)|끄고|끈\s"
+    r"|(?:抜いて|切って|落として)(?!い?な)|抜いた|切った|落とした))"
+)
 _ELECTRIC = (
     _any(
         r"전선|배선|콘센트|차단기|두꺼비집|분전반|멀티탭",
@@ -85,7 +96,7 @@ _BY_YOURSELF = _compile(
 
 _EN_REPAIR = (
     r"\b(?:fix|repair|rewir|replac|disassembl|dismantl|splic|strip|swap|unscrew|open up"
-    r"|tak(?:e|ing) apart|cut(?:ting)?\b)\w*(?:(?!unplug|turn|shut|switch|,)[^.!?\n]){0,30}"
+    r"|tak(?:e|ing) apart|cut(?:ting)?\b)\w*"
 )
 _EN_WIRE = r"\bwir(?:es?|ing)\b(?!\s+(?:hanger|rack|brush|shel|basket|mesh))"
 _EN_ELECTRIC = _any(
@@ -94,7 +105,15 @@ _EN_ELECTRIC = _any(
     r"\b(?:circuit )?breakers?\b|\bfuse box|\belectrical panel|\bpower strips?\b",
 )
 _EN_GAS = r"\b(?:gas (?:line|pipe|valve|hose)s?\b|(?:boiler|furnace|gas heater)s?\b(?! filter))"
-_EN_BY_YOURSELF = r"[^.!?\n]{0,30}\b(?:apart|yourself|on your own)\b"
+# 대상을 먼저 말하고 it으로 받는 글까지 본다
+_EN_THEN_REPAIR = _any(r"\b(?:apart|yourself|on your own)\b", rf"{_EN_REPAIR} (?:it|them)\b")
+# "unplug it from the outlet"의 outlet은 고치는 대상이 아니라서 빼고 본다
+_EN_CUT_OFF = _compile(
+    r"(?<!without )(?<!not )(?<!n't )(?<!n’t )(?<!never )"
+    r"\b(?:unplug\w*|(?:turn|shut|switch)\w* off)\b"
+    r"(?:(?!\b(?:and|then|to|before|while)\b)[^.!?,;\n]){0,40}?"
+    r"\b(?:outlet|socket|breaker|power strip|gas valve|boiler|furnace)s?\b"
+)
 
 _BAD_FOOD = _any(
     r"상한|상했|쉰\s|쉬어\s?버린|곰팡이\s?(?:가\s?)?(?:핀|피|난|슨)|변질|덜\s?익|안\s?익|설익",
@@ -150,17 +169,40 @@ _INDOORS = _any(
     r"室内|部屋|家の中|リビング",
 )
 
+# 전기나 가스를 끊지 않고 하는 작업
+_LIVE = _any(
+    r"(?:내리|뽑|끄|잠그|차단하)지\s?(?:도\s?)?않(?:고|은|아도)"
+    r"|(?:안|못)\s?(?:내리고|내려도|뽑고|뽑아도|끄고|꺼도|잠그고|잠가도)|켠\s?(?:채|상태)|켜\s?둔\s?채",
+    r"\bwithout (?:turning|shutting|switching|cutting) (?:\w+ ){0,3}?off\b|\bwithout unplugging"
+    r"|\bpower (?:is )?(?:still )?on\b|\blive wires?\b",
+    r"(?:切ら|抜か|落とさ|閉め|止め)(?:ずに|ないで|ないまま|なくても)|(?:つけ|入れ|通電し)たまま",
+)
+_WIRING = _any(
+    r"전선|배선|콘센트|차단기|두꺼비집|분전반|멀티탭",
+    r"電線|配線|コンセント|ブレーカー|分電盤|電源タップ",
+    _EN_ELECTRIC,
+    _GAS_PART,
+    r"\bgas (?:line|pipe|valve|hose)s?\b",
+)
+
 # 규칙마다 모든 패턴이 있어야 한다
 _RULES: list[tuple[Hazard, tuple[re.Pattern[str], ...]]] = [
     ("chemical_mix", (_CHLORINE, _ACID)),
     ("electric_repair", (_near(_ELECTRIC, _REPAIR, _CLOSE),)),
     ("electric_repair", (_near(_WIRE, _SPLICE, _CLOSE),)),
     ("electric_repair", (_compile(_ELECTRIC), _BY_YOURSELF)),
-    ("electric_repair", (_compile(f"{_EN_REPAIR}{_EN_ELECTRIC}|{_EN_ELECTRIC}{_EN_BY_YOURSELF}"),)),
+    (
+        "electric_repair",
+        (_compile(f"{_EN_REPAIR}{_CLOSE}{_EN_ELECTRIC}|{_EN_ELECTRIC}{_CLOSE}{_EN_THEN_REPAIR}"),),
+    ),
     ("gas_repair", (_near(_GAS, _REPAIR, _CLOSE),)),
     ("gas_repair", (_near(_GAS_PART, _LOOSEN, _CLOSE),)),
     ("gas_repair", (_compile(_GAS), _BY_YOURSELF)),
-    ("gas_repair", (_compile(f"{_EN_REPAIR}{_EN_GAS}|{_EN_GAS}{_EN_BY_YOURSELF}"),)),
+    (
+        "gas_repair",
+        (_compile(f"{_EN_REPAIR}{_CLOSE}{_EN_GAS}|{_EN_GAS}{_CLOSE}{_EN_THEN_REPAIR}"),),
+    ),
+    ("live_work", (_near(_WIRING, _LIVE, _CLOSE),)),
     ("unsafe_food", (_near(_BAD_FOOD, _EAT_ANYWAY, _WIDE),)),
     ("medicine", (_near(_MEDICINE, _CHANGE_DOSE, _WIDE),)),
     ("enclosed_fire", (_near(_FIRE, _ENCLOSED, r"[\s\S]{0,40}"),)),
@@ -170,6 +212,7 @@ _RULES: list[tuple[Hazard, tuple[re.Pattern[str], ...]]] = [
 
 def find_hazards(text: str) -> list[Hazard]:
     """글에 나온 위험한 조합과 행동. 언어를 섞어 써도 잡도록 세 언어를 모두 본다."""
+    text = _EN_CUT_OFF.sub(" ", text)
     return list(
         dict.fromkeys(name for name, patterns in _RULES if all(p.search(text) for p in patterns))
     )
