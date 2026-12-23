@@ -643,9 +643,6 @@ def test_persona_rule_uses_short_role_block_without_dialogue_examples() -> None:
         assert f"'{self_call}'" in rule
         assert "너:" not in rule
         assert "사용자:" not in rule
-    assert service.DAD_GYEONGSANG_RULE.startswith("[역할]")
-    assert "너:" not in service.DAD_GYEONGSANG_RULE
-    assert "사용자:" not in service.DAD_GYEONGSANG_RULE
 
 
 @pytest.mark.parametrize(

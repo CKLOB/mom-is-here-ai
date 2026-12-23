@@ -421,7 +421,7 @@ def test_other_languages_keep_fragment_like_text(language: Language) -> None:
     assert read == ["김치-have OK?"]
 
 
-# 아빠 기본 음성(Austin, 경상도). 패턴이 영숫자만 받아 하이픈 없이 쓴다
+# 아빠 기본 음성(Austin). 패턴이 영숫자만 받아 하이픈 없이 쓴다
 AUSTIN_ID = "AustinVoiceId"
 CLONE_ID = "ClonedVoiceId"
 FALLBACK_ID = "FallbackVoiceId"
@@ -475,23 +475,21 @@ def make_persona_call(
 
 
 @pytest.mark.parametrize(
-    ("persona", "voice_id", "custom_persona", "expected_tone", "expected_voice"),
+    ("persona", "voice_id", "custom_persona", "expected_voice"),
     [
-        # 아빠 + Austin 음성(기본 음성) → 경상도
-        ("dad", None, None, "gyeongsang", AUSTIN_ID),
-        # 아빠 + 사용자가 등록한 복제 음성(티켓 voice_id가 기본 음성보다 우선) → 표준어
-        ("dad", CLONE_ID, None, "standard", CLONE_ID),
-        # 아빠 + 커스텀 페르소나 → 기존 규칙 그대로(표준어, 경상도 적용 안 함)
-        ("dad", None, CustomPersona(name="아빠", relation_label="아빠"), "standard", AUSTIN_ID),
-        # 엄마는 경상도 대상이 아니다
-        ("mom", None, None, "standard", "MomVoiceId"),
+        # 아빠 + 기본 음성(Austin)
+        ("dad", None, None, AUSTIN_ID),
+        # 아빠 + 사용자가 등록한 복제 음성(티켓 voice_id가 기본 음성보다 우선)
+        ("dad", CLONE_ID, None, CLONE_ID),
+        # 아빠 + 커스텀 페르소나여도 기본 음성은 그대로다
+        ("dad", None, CustomPersona(name="아빠", relation_label="아빠"), AUSTIN_ID),
+        ("mom", None, None, "MomVoiceId"),
     ],
 )
-def test_dad_tone_follows_the_voice_actually_in_use(
+def test_persona_voice_follows_ticket_and_defaults(
     persona: Any,
     voice_id: str | None,
     custom_persona: CustomPersona | None,
-    expected_tone: str,
     expected_voice: str,
 ) -> None:
     call, _ = make_persona_call(
@@ -500,11 +498,11 @@ def test_dad_tone_follows_the_voice_actually_in_use(
         persona_voices={"dad": AUSTIN_ID, "mom": "MomVoiceId"},
         custom_persona=custom_persona,
     )
-    assert call._dad_tone == expected_tone
     assert call.voice_id == expected_voice
 
 
-def test_approved_speech_turns_off_preset_dad_tone() -> None:
+def test_approved_speech_turns_off_preset_persona_rule() -> None:
+    """부모가 승인한 말투가 있으면 정해 둔 엄마·아빠 말투 규칙과 섞지 않는다."""
     profile = ParentProfile.model_validate(
         {
             "label": "아빠",
@@ -514,30 +512,26 @@ def test_approved_speech_turns_off_preset_dad_tone() -> None:
     call, _ = make_persona_call(
         persona="dad", persona_voices={"dad": AUSTIN_ID}, parent_profile=profile
     )
-    assert call._own_speech and call._dad_tone == "standard"
+    assert call._own_speech
 
 
-def test_voice_fallback_switches_dad_tone_to_standard_and_keeps_call_alive() -> None:
+def test_voice_fallback_keeps_call_alive() -> None:
     """기본 음성(Austin)이 VOICE_NOT_FOUND면 대체 음성으로 한 번 더 시도해 통화가 끊기지
-    않고, 그 뒤부터는 말투도 표준어로 돌아간다."""
+    않는다."""
     call, spoken = make_persona_call(
         persona="dad",
         persona_voices={"dad": AUSTIN_ID},
         persona_voice_fallbacks={"dad": FALLBACK_ID},
         fail_voice_ids=frozenset({AUSTIN_ID}),
     )
-    tone_before: str = call._dad_tone
-    assert tone_before == "gyeongsang"
 
     async def run() -> list[bytes]:
-        return [chunk async for chunk in call._speak_safely("여보세요. 어, 뭐 하노?")]
+        return [chunk async for chunk in call._speak_safely("여보세요. 밥은 먹었어?")]
 
     pcm = asyncio.run(run())
     assert pcm == [b"\x00\x00"]
-    assert spoken == [("여보세요. 어, 뭐 하노?", FALLBACK_ID)]
+    assert spoken == [("여보세요. 밥은 먹었어?", FALLBACK_ID)]
     assert call.voice_id == FALLBACK_ID
-    tone_after: str = call._dad_tone
-    assert tone_after == "standard"
 
 
 def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
@@ -555,24 +549,14 @@ def test_voice_without_fallback_raises_instead_of_silently_dropping() -> None:
     assert exc_info.value.code == "VOICE_NOT_FOUND"
 
 
-def test_gyeongsang_fixed_and_first_lines_pass_answer_guard() -> None:
-    """사투리 어미('-노'·'-나')와 말버릇이 사칭·금지어 정규식을 오탐하지 않는지 확인한다."""
-    texts = [
-        *service.DAD_GYEONGSANG_FIXED.values(),
-        *(line for lines in service._FIRST_LINE_DAD_GYEONGSANG.values() for line in lines),
-    ]
-    for text in texts:
-        assert not blocked(text, language="ko"), text
-
-
-def test_turn_keeps_scope_and_call_rules_under_gyeongsang_tone() -> None:
-    """아빠 음성이 Austin이어서 경상도 말투 규칙을 쓸 때도 통화 전용 규칙과 대답 범위 규칙은
-    그대로 들어간다(둘은 말투 분기 밖에서 항상 붙는다)."""
+def test_turn_keeps_scope_and_call_rules_for_dad_persona() -> None:
+    """아빠 페르소나는 표준어 말투 규칙을 쓰고, 통화 전용 규칙과 대답 범위 규칙도 그대로
+    들어간다."""
     captured: dict[str, str] = {}
 
     async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
         captured["system"] = system
-        yield "맞나. 고생했다."
+        yield "그래. 고생했어."
 
     async def speak(
         text: str, voice_id: str | None, language: Language, voice_settings: Any = None
@@ -592,18 +576,17 @@ def test_turn_keeps_scope_and_call_rules_under_gyeongsang_tone() -> None:
         sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko", persona="dad"
     )
     call = Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60)
-    assert call._dad_tone == "gyeongsang"
-    asyncio.run(call._turn("뭐 하노", 0.0))
+    assert call.voice_id == AUSTIN_ID
+    asyncio.run(call._turn("뭐 해", 0.0))
     system = captured["system"]
-    assert service.DAD_GYEONGSANG_RULE in system
-    assert service.PERSONA_RULE["ko"]["dad"] not in system  # 표준 말투 규칙은 같이 쓰지 않는다
+    assert service.PERSONA_RULE["ko"]["dad"] in system
     assert service.CALL_RULE in system
     assert service.CALL_SCOPE_RULE in system
     assert service.ANSWER_RULE in system
 
 
 DAD_RULES_TEXT = (
-    f"{service.CALL_RULE} {service.DAD_GYEONGSANG_RULE}\n"
+    f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['dad']}\n"
     f"{service.CALL_SCOPE_RULE}\n{service.ANSWER_RULE}"
 )
 
@@ -634,7 +617,7 @@ def test_clean_or_none_filters_labels_and_meta_but_keeps_real_speech(
 
 def test_clean_or_none_drops_sentences_that_closely_copy_a_rule_line() -> None:
     """규칙 문장과 글자 70% 이상 겹치면(라벨도 대괄호도 없어도) 유출로 본다."""
-    rule_line = "숫자, 순서, 안전 안내는 표준어에 가깝게 또박또박 말한다"
+    rule_line = "말수는 적지만 속정 깊은 한국 아빠처럼 말한다"
     assert rule_line in DAD_RULES_TEXT
     assert service.clean_or_none(rule_line, DAD_RULES_TEXT) is None
 
@@ -660,7 +643,7 @@ def make_leaky_call(
     *replies: list[str],
     fixed_reply_count: int | None = None,
 ) -> tuple[Call, list[str]]:
-    """매 호출마다 replies를 순서대로 돌려주는 가짜 LLM을 쓰는 아빠(경상도) 통화."""
+    """매 호출마다 replies를 순서대로 돌려주는 가짜 LLM을 쓰는 아빠 통화."""
     left = iter(replies)
     read: list[str] = []
 
@@ -707,7 +690,7 @@ def test_turn_says_retry_when_leak_happens_twice_before_any_speech() -> None:
         ["[대답하는 범위] 이 범위 규칙이 우선한다."],
     )
     asyncio.run(call._turn("뭐 하노", 0.0))
-    assert read == [service.DAD_GYEONGSANG_FIXED["retry"]]
+    assert read == [service.RETRY["ko"]]
 
 
 def test_turn_stops_cleanly_when_leak_happens_after_something_was_already_said() -> None:
@@ -735,4 +718,4 @@ def test_turn_falls_back_when_nothing_is_said_at_all() -> None:
     재시도 안내를 말한다."""
     call, read = make_leaky_call([])
     asyncio.run(call._turn("뭐 하노", 0.0))
-    assert read == [service.DAD_GYEONGSANG_FIXED["retry"]]
+    assert read == [service.RETRY["ko"]]

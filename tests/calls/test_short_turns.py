@@ -91,11 +91,10 @@ DANGER: dict[Language, str] = {
     [
         {"persona": "mom"},
         {"persona": "dad"},
-        {"persona": "dad", "dad_voice": "austin"},
         {"custom": True},
         {"persona": None},
     ],
-    ids=["mom", "dad", "gyeongsang", "custom", "none"],
+    ids=["mom", "dad", "custom", "none"],
 )
 def test_short_rule_only_until_danger_appears(language: Language, who: dict[str, Any]) -> None:
     normal, danger, after = systems(
