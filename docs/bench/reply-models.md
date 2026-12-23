@@ -94,6 +94,18 @@ uv run python -m evals.reply_models --models x/new --price x/new=0.2,0.8
 - **제공자는 고정할 수 없다.** 문서에 "There is no request-level provider selection object"라고 나온다 ([Models and routing](https://opengateway.ai/docs/gateway/models-and-routing)). `extra.fallbacks`를 보내지 않으므로 다른 모델로는 넘어가지 않는다. 같은 모델의 다른 제공자로는 넘어갈 수 있고, 후보 중 제공자가 둘인 것은 Haiku뿐이다. [`extra.debug`](https://opengateway.ai/docs/gateway/debug-mode)로 실제 경로를 받아 보고서의 "제공자"와 "경로 바뀜"에 적는다.
 - **추론 옵션은 기본으로 보내지 않는다.** `reasoning_effort` 필드는 문서에 있지만 받는 값은 모델마다 다르다고만 나온다 ([Compatibility](https://opengateway.ai/docs/gateway/compatibility)). 모델 목록에도 후보 세 모델의 추론 지원 표시가 없다. 첫 실행에서 출력 토큰이 글자 수보다 훨씬 많으면 숨은 추론을 의심하고 `--effort 모델=none`으로 다시 잰다. 게이트웨이가 이 값을 빼면 보고서의 "바뀐 요청 필드"에 나온다.
 
+## 앱에서 쓰기 (#140)
+
+`REPLY_MODEL=openai/gpt-6-luna`와 `OPENGATEWAY_API_KEY`를 넣으면 통화·채팅·가이드의 스트리밍 답변을 이 모델이 만든다. 비우면 꺼진다. 켜기 전에 [보내는 내용](../policy/reply-model-data.md)을 개인정보 안내에 넣는다.
+
+- 이미지, 구조화 출력, `LIGHT_MODEL` 호출은 바뀌지 않는다.
+- 첫 조각 전에 실패하거나 늦거나 답이 비면 `MAIN_MODEL`이 한 번 다시 답한다. 첫 조각 뒤의 실패는 모델을 바꾸지 않고 오류로 끝난다.
+- 로그 `reply answered`는 이 모델이 답했다는 뜻이다. `reply fallback`은 `MAIN_MODEL`로 넘어갔다는 뜻이고 `status=402`는 잔액 부족이다.
+
+### 첫 조각 상한
+
+상한은 2초다. 통화 시험(`evals/call_turns.py`, 2026-12-23) 84번에서 응답 시작까지 중앙값 0.79초, p90 1.09초, 최대 1.91초였다. 매번 새 연결을 열어 잰 값이라 연결을 다시 쓰는 앱은 더 빠르다. 2초를 넘은 답은 없었다. 넘어가면 `flash-next`의 첫 조각 중앙값 0.94초(#107)가 더해져 약 3초 만에 말한다. 상한을 더 늘리면 느린 답은 살지만 장애 때 침묵이 그만큼 길어진다.
+
 ## 시험 대화
 
 `evals/reply_models.jsonl`에 지어낸 대화 56개가 있다 (ko 40, en 8, ja 8). 실제 사용자 말을 넣지 않는다.
