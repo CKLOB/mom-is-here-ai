@@ -1,0 +1,49 @@
+import datetime as dt
+
+from pydantic import AwareDatetime, Field
+
+from app.actions.results import ActionKind
+from app.chat.schemas import ChatTurn
+from app.language import LanguageModel
+from app.schemas import CamelModel
+
+
+class ActionCommand(CamelModel):
+    """사용자가 시킨 일 하나. AI는 id를 모르고 이름과 날짜만 말한다. 대상은 server가 찾는다."""
+
+    kind: ActionKind = Field(description="CONFIRM·CANCEL·UNDO는 앞 결과에 대한 말이다")
+    title: str | None = Field(
+        default=None, description="일이나 물건의 이름. null이면 말하지 않았거나 all이다"
+    )
+    date: dt.date | None = Field(
+        default=None, description="추가할 날. 고치거나 지울 때는 대상을 찾는 날"
+    )
+    time: str | None = Field(default=None, description="HH:mm. date와 쓰임이 같다")
+    end_time: str | None = Field(default=None, description="HH:mm. ADD_EVENT에만 있다")
+    new_title: str | None = Field(default=None, description="고칠 이름")
+    new_date: dt.date | None = Field(default=None, description="옮기거나 미룰 날")
+    new_time: str | None = Field(default=None, description="옮기거나 미룰 시각. HH:mm")
+    quantity: str | None = Field(default=None, description="말한 수량 그대로 (예: 2개, 한 판)")
+    all: bool = Field(default=False, description="여러 개를 한 번에 뜻하는지")
+
+
+class PlanRequest(LanguageModel):
+    message: str = Field(min_length=1, max_length=2000, description="이번 사용자 메시지")
+    history: list[ChatTurn] = Field(
+        default=[],
+        max_length=20,
+        description="최근 대화. 오래된 것부터. '그거' 같은 말을 풀 때만 마지막 6개를 쓴다",
+    )
+    now: AwareDatetime = Field(description="지금 (시간대 포함). 날짜는 한국 시각으로 센다")
+    pending: str | None = Field(
+        default=None,
+        max_length=1000,
+        description="확인을 기다리는 일의 글. 없으면 '응'은 명령이 아니다",
+    )
+    can_undo: bool = Field(default=False, description="방금 한 일을 되돌릴 수 있는지")
+
+
+class PlanResponse(CamelModel):
+    commands: list[ActionCommand] = Field(
+        max_length=5, description="말한 차례대로. 시킨 일이 없으면 빈 목록"
+    )
