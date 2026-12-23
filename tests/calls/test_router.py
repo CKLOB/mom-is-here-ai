@@ -786,6 +786,7 @@ def test_ticket_language_reaches_stt_tts_and_prompts(
         ws.send_text(CTX)
         ws.receive_bytes()
         assert ws.receive_json() == {"type": "listening"}
+        time.sleep(0.02)
         ws.send_bytes(b"final:hi")
         ws.receive_bytes()
         end(ws)
@@ -815,6 +816,7 @@ def test_guard_fallback_uses_ticket_language(client: TestClient) -> None:
         ws.send_text(CTX)
         ws.receive_bytes()
         ws.receive_json()
+        time.sleep(0.02)
         ws.send_bytes(b"final:hi")
         assert ws.receive_bytes() == f"<{service.FALLBACK['en']}>".encode()
         end(ws)
@@ -934,6 +936,7 @@ def test_retryable_reply_failure_asks_to_repeat_and_keeps_call(
         ws.send_text(CTX)
         ws.receive_bytes()
         ws.receive_json()  # listening
+        time.sleep(0.02)
         ws.send_bytes(b"final:q1")
         assert ws.receive_bytes() == f"<{service.RETRY[language]}>".encode()
         ws.receive_json()  # latency
