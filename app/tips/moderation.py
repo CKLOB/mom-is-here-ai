@@ -105,6 +105,13 @@ _LATIN = re.compile(r"[A-Za-z]")
 _DASH = re.compile(r"(?<=\d) ?[-‐-―−ー] ?(?=\d)")
 
 
+# 그 언어의 글자가 아닌 글자로 된 낱말. en은 _in_requested_language가 본다
+_FOREIGN: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(r"[^\W\d_가-힣ㄱ-ㅎㅏ-ㅣ]+"),
+    "ja": re.compile(r"[^\W\d_ぁ-ゖァ-ヺー一-龥々]+"),
+}
+
+
 class ModerationJudgement(BaseModel):
     """LLM 구조화 출력. 조합과 reason은 받은 뒤 코드가 검사한다."""
 
@@ -142,7 +149,17 @@ def _in_requested_language(text: str, language: Language) -> bool:
     return latin > 0 and not hangul and not kana and not _HAN.search(text)
 
 
-def _reason(judgement: ModerationJudgement, language: Language) -> str:
+def _has_new_foreign_word(reason: str, tip: str, language: Language) -> bool:
+    """글에 없던 외국어 낱말이 문장에 섞였는지 본다. LED처럼 글에 있던 낱말은 괜찮다."""
+    pattern = _FOREIGN.get(language)
+    if pattern is None:
+        return False
+    known = {word.casefold() for word in pattern.findall(tip)}
+    words = pattern.findall(unicodedata.normalize("NFKC", reason))
+    return any(word.casefold() not in known for word in words)
+
+
+def _reason(judgement: ModerationJudgement, tip: str, language: Language) -> str:
     """모델 문장을 글쓴이에게 보여도 되면 그대로, 아니면 언어별 고정 문장을 돌려준다."""
     if judgement.verdict == "UNSURE":
         fixed = _UNSURE[language]
@@ -156,6 +173,7 @@ def _reason(judgement: ModerationJudgement, language: Language) -> str:
         or len(text) > _REASON_MAX
         or _SENSITIVE & set(judgement.categories)
         or not _in_requested_language(text, language)
+        or _has_new_foreign_word(text, tip, language)
         or _NOT_FOR_AUTHOR.search(text)
         or find_pii(_normalized(text), overseas=True)
         or find_forbidden_expressions(text, language)
@@ -220,6 +238,6 @@ def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
     )
     return TipModerationResponse(
         verdict=judgement.verdict,
-        reason=None if judgement.verdict == "APPROVE" else _reason(judgement, req.language),
+        reason=None if judgement.verdict == "APPROVE" else _reason(judgement, text, req.language),
         categories=categories,
     )

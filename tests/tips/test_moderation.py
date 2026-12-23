@@ -228,6 +228,15 @@ def test_every_field_stays_inside_the_data_tag() -> None:
         ("ko", "010-1234-5678이 있어 공개하지 않았어요."),
         ("ko", "자세한 내용은 https://spam.example 에서 보세요."),
         ("ko", "가" * 201),
+        (
+            "ko",
+            "껍데기째 달걀을 전자레인지에 돌리면 폭발해 화상의 위험이 있어 "
+            "공개하기 Difficulty 없어요.",
+        ),
+        ("ko", "생활 팁으로 보기 難しい 내용이에요."),
+        ("ko", "생활 팁으로 보기 трудно 어려워요."),
+        ("ja", "生活のコツとは言いにくいdifficultな内容です。"),
+        ("ja", "生活のコツとは言いにくい내용です。"),
     ],
 )
 def test_unusable_reason_becomes_a_fixed_sentence(language: str, reason: str | None) -> None:
@@ -241,6 +250,23 @@ def test_unusable_reason_becomes_a_fixed_sentence(language: str, reason: str | N
             "ja": "公開の基準に合わない内容が含まれているため、公開しませんでした。",
         }[language]
     )
+
+
+@pytest.mark.parametrize(
+    ("language", "patch", "reason"),
+    [
+        ("ko", {"title": "LED 등"}, "LED 이야기만 있어 생활 팁으로 보기 어려워요."),
+        ("ko", {"body": "ai가 써 줬어요."}, "AI 이야기만 있어 생활 팁으로 보기 어려워요."),
+        ("ko", {"source": "NHK"}, "NHK 소개만 있어 생활 팁으로 보기 어려워요."),
+        ("ja", {"title": "LEDライト"}, "LEDの話だけで、生活のコツとは言いにくいです。"),
+    ],
+)
+def test_foreign_word_from_the_tip_can_stay_in_the_reason(
+    language: str, patch: dict[str, str], reason: str
+) -> None:
+    llm = FakeLlm(out("REJECT", "NOT_A_TIP", reason=reason))
+
+    assert moderate_tip(req(language=language, **patch), llm).reason == reason
 
 
 @pytest.mark.parametrize("category", ["PROFANITY", "HATE", "SEXUAL", "PERSONAL_INFO"])
