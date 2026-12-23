@@ -5,13 +5,14 @@ from collections.abc import Callable, Iterator
 
 from anthropic.types import MessageParam
 
-from app.chat.schemas import ChatDelta, TaskCandidate
+from app.chat.schemas import ChatDelta, ChatTurn, TaskCandidate
 from app.chat.service import Retrieve, StreamLlm, blocked, guarded_deltas, sources
 from app.errors import ProblemError
 from app.guides.schemas import GuideDone, GuideRequest
 from app.knowledge.schemas import KnowledgeHit
 from app.language import Language, in_language
 from app.prompt import untagged
+from app.safety import has_self_harm
 from app.schemas import CamelModel
 from app.style import style_prompt
 
@@ -78,8 +79,14 @@ def _request(req: GuideRequest) -> str:
     return untagged("\n".join(lines))
 
 
-def _kept(items: list[str], language: Language) -> list[str]:
-    return [i for i in items if i.strip() and not blocked(i, language=language)]
+def _harmed(req: GuideRequest) -> str | None:
+    """요청에 자해 신호가 있으면 사용자가 적은 말, 없으면 None (#149)."""
+    asked = "\n".join(filter(None, (req.question, req.environment, req.experience)))
+    return asked if has_self_harm([ChatTurn(role="user", content=asked)]) else None
+
+
+def _kept(items: list[str], language: Language, harmed: str | None) -> list[str]:
+    return [i for i in items if i.strip() and not blocked(i, language=language, harmed=harmed)]
 
 
 def _plan(req: GuideRequest, text: str, structure: StructureGuide) -> GuidePlan:
@@ -94,13 +101,12 @@ def _plan(req: GuideRequest, text: str, structure: StructureGuide) -> GuidePlan:
     if out is None:
         logger.warning("가이드 구조화 출력이 없어 비운다")
         return empty
+    harmed = _harmed(req)
     return GuidePlan(
-        supplies=_kept(out.supplies, req.language),
-        steps=_kept(out.steps, req.language),
-        checklist=_kept(out.checklist, req.language),
-        tasks=[
-            t for t in out.tasks if t.title.strip() and not blocked(t.title, language=req.language)
-        ],
+        supplies=_kept(out.supplies, req.language, harmed),
+        steps=_kept(out.steps, req.language, harmed),
+        checklist=_kept(out.checklist, req.language, harmed),
+        tasks=[t for t in out.tasks if _kept([t.title], req.language, harmed)],
     )
 
 
@@ -115,7 +121,9 @@ def guide(
     messages: list[MessageParam] = [
         {"role": "user", "content": f"<요청>\n{_request(req)}\n</요청>"}
     ]
-    text = yield from guarded_deltas(stream(_system(req, hits), messages), language=req.language)
+    text = yield from guarded_deltas(
+        stream(_system(req, hits), messages), language=req.language, harmed=_harmed(req)
+    )
     plan = _plan(req, text, structure)
     yield GuideDone(
         supplies=plan.supplies,

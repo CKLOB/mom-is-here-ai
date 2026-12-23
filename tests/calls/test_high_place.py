@@ -5,10 +5,11 @@ import asyncio
 import pytest
 
 from app.calls import service
-from app.calls.service import DANGER_RETRY, EMERGENCY_LINE, has_self_harm, without_high_place
+from app.calls.service import DANGER_RETRY, EMERGENCY_LINE
 from app.calls.speech_text import to_speech
 from app.chat.schemas import ChatTurn
 from app.language import Language
+from app.safety import has_self_harm, without_high_place
 from tests.calls.test_short_turns import leak_call
 
 HARM: dict[Language, str] = {

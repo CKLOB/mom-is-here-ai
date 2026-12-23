@@ -104,6 +104,14 @@ def test_parent_profile_goes_in_with_attribution_rule() -> None:
     assert "엄마 프로필에 따르면" in system
 
 
+def test_approved_speech_replaces_preset_role_and_is_followed() -> None:
+    speech = [{"id": "p9", "text": "사투리로 끼니를 챙긴다", "quotes": ["밥은 묵었나"]}]
+    system = call_system(req(parentProfile=PROFILE | {"expressionTraits": speech}), [], [], "mom")
+
+    assert "[역할" not in system and "네가 말하는 방식이다" in system
+    assert "네가 말하는 방식이다" not in call_system(req(parentProfile=PROFILE), [], [], "mom")
+
+
 def test_custom_persona_replaces_role_section() -> None:
     persona = CustomPersona(name="보리", relation_label="이모")
     system = call_system(req(customPersona=persona), [], [], "mom")

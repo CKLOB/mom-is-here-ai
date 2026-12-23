@@ -14,6 +14,7 @@ from app.language import Language, in_language
 from app.prompt import clean_user_text
 from app.style import find_forbidden_expressions
 from app.tips.hazards import find_hazards
+from app.tips.invisible import replace_invisible
 from app.tips.pii import Pii, find_pii, mask
 from app.tips.schemas import (
     ModerationCategory,
@@ -120,9 +121,9 @@ class ModerationJudgement(BaseModel):
     reason: str | None
 
 
-def _normalized(text: str) -> str:
-    """전각 숫자나 폭 없는 문자로 규칙을 피하지 못하게 모양을 맞추고 꺾쇠를 바꾼다."""
-    text = unicodedata.normalize("NFKC", text)
+def _normalized(text: str, blank: str = "") -> str:
+    """전각 숫자나 보이지 않는 문자로 규칙을 피하지 못하게 모양을 맞추고 꺾쇠를 바꾼다."""
+    text = unicodedata.normalize("NFKC", replace_invisible(text, blank)[0])
     text = clean_user_text(text, max_length=len(text), multiline=True)
     return _DASH.sub("-", text)
 
@@ -205,15 +206,28 @@ def _judge(prompt: str, llm: Llm, language: Language) -> ModerationJudgement:
     return judgement if consistent else _unsure(judgement.categories)
 
 
-def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
-    fields = [("제목", _normalized(req.title)), ("본문", _normalized(req.body))]
+def _fields(req: TipModerationRequest, blank: str) -> list[tuple[str, str]]:
+    fields = [("제목", _normalized(req.title, blank)), ("본문", _normalized(req.body, blank))]
     if req.source:
-        fields.append(("출처", _normalized(req.source)))
-    text = "\n".join(value for _, value in fields)
+        fields.append(("출처", _normalized(req.source, blank)))
+    return fields
+
+
+def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
+    # 폭 없는 문자는 늘 지우고, 빈칸처럼 보이는 문자(U+3164)는 지운 글과 빈칸으로 바꾼 글을 모두
+    # 본다. 지우기만 하면 그 문자로 띄운 낱말이 붙어 놓친다
+    copies = [_fields(req, blank) for blank in ("", " ")]
+    texts = ["\n".join(value for _, value in fields) for fields in copies]
     # 해외 형식을 켜면 종류가 바뀔 수 있어 확실한지는 국내 형식만으로 본다
-    certain_pii = any(_is_certain(v, p) for _, v in fields for p in find_pii(v))
-    found = [find_pii(value, overseas=True) for _, value in fields]
-    hazards = find_hazards(text)
+    certain_pii = any(
+        _is_certain(v, p) for fields in copies for _, v in fields for p in find_pii(v)
+    )
+    # 모델에는 개인정보를 더 많이 찾아 가린 쪽을 보낸다. 같으면 지운 글이다
+    fields, found = max(
+        ((fields, [find_pii(v, overseas=True) for _, v in fields]) for fields in copies),
+        key=lambda copy: sum(map(len, copy[1])),
+    )
+    hazards = list(dict.fromkeys(h for text in texts for h in find_hazards(text)))
 
     if certain_pii:
         # 결론이 정해져 모델을 부르지 않는다
@@ -225,7 +239,7 @@ def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
         judgement = _judge(f"<노하우>\n{masked}\n</노하우>", llm, req.language)
         if any(found) and judgement.verdict != "REJECT":
             judgement = _unsure([*judgement.categories, "PERSONAL_INFO"])
-        elif judgement.verdict == "APPROVE" and (hazards or _INJECTION.search(text)):
+        elif judgement.verdict == "APPROVE" and (hazards or any(map(_INJECTION.search, texts))):
             judgement = _unsure([])
 
     categories = list(dict.fromkeys(judgement.categories))
@@ -238,6 +252,8 @@ def moderate_tip(req: TipModerationRequest, llm: Llm) -> TipModerationResponse:
     )
     return TipModerationResponse(
         verdict=judgement.verdict,
-        reason=None if judgement.verdict == "APPROVE" else _reason(judgement, text, req.language),
+        reason=None
+        if judgement.verdict == "APPROVE"
+        else _reason(judgement, texts[0], req.language),
         categories=categories,
     )
