@@ -1552,6 +1552,30 @@ def test_korean_check_in_is_replaced_but_reply_may_contain_hangul(
     assert [t for t, _ in fakes.spoken[1:]] == [*groups, "Try 김치."]
 
 
+def test_tts_connection_outlives_the_gap_between_turns_and_closes_with_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx 기본값은 5초라 답변 재생과 사용자 발화 사이에 연결을 버린다 (#206)."""
+    opened: list[tuple[httpx.AsyncClient, httpx.Limits]] = []
+
+    class Client(httpx.AsyncClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            opened.append((self, kwargs.get("limits", httpx.Limits())))
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+
+    async def run() -> None:
+        settings = Settings(service_token=SecretStr("t"), _env_file=None)
+        async for _ in get_call_deps(settings):
+            [(client, limits)] = opened
+            assert limits.keepalive_expiry == 60
+            assert not client.is_closed
+
+    asyncio.run(run())
+    assert opened[0][0].is_closed
+
+
 def test_speak_with_cache_synthesizes_fixed_text_only_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
