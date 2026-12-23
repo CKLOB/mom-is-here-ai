@@ -92,8 +92,9 @@ class Settings(BaseSettings):
     # 끊기지 않는지 실기기로 확인한 뒤 켠다. call_turn_end도 켜져 있으면 끼어든 말인지 jev-omni에
     # 한 번 더 묻는다 (#219). 개인정보 안내가 먼저다. docs/bench/barge-in.md
     call_barge_in: bool = False
-    # 말이 끝났다고 확정되기 전에 답을 미리 만든다 (#218). 버린 답의 생성 비용이 더 든다. AI Hub만
-    # 쓰면(REPLY_MODEL이 비면) 켜도 쓰지 않는다. docs/bench/turn-end-detection.md
+    # 말이 끝났는지 판단하는 동안 답을 미리 만든다 (#218). 버린 답의 생성 비용이 더 든다.
+    # call_turn_end가 꺼져 있거나 AI Hub만 쓰면(REPLY_MODEL이 비면) 켜도 쓰지 않는다.
+    # docs/bench/turn-end-detection.md
     call_early_answer: bool = True
     # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
     # 없다(제공자 제약) - 쓰지 않으니 상관없다
