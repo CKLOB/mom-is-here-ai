@@ -30,6 +30,13 @@ class FamilyRecipe(CamelModel):
     steps: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
         min_length=1, max_length=50, description="조리 단계 (순서대로)"
     )
+    cook_minutes: int | None = Field(
+        default=None,
+        ge=1,
+        le=1440,
+        description="가족이 적은 조리 시간. 단위는 분입니다. 있으면 AI가 어림한 값 대신 씁니다. "
+        "없으면 AI가 단계를 보고 어림합니다",
+    )
 
 
 class RecipeRequest(LanguageModel):
@@ -68,8 +75,9 @@ class Dish(CamelModel):
     steps: list[str] = Field(description="조리 단계 (순서대로)")
     cook_minutes: int | None = Field(
         default=None,
-        description="손질부터 완성까지 걸리는 대략의 시간(분). AI가 어림해 5분 단위로 올린 값이라 "
-        "'약 N분'으로 보여 준다. 가족 레시피도 가족이 적은 값이 아니다. 모르면 null",
+        description="손질부터 완성까지 걸리는 시간. 단위는 분입니다. AI가 어림해 5분 단위로 올린 "
+        "값이라 '약 N분'으로 보여 줍니다. 가족 레시피에 가족이 적은 시간이 있으면 그 값을 그대로 "
+        "줍니다. 모르면 null입니다",
     )
 
 
