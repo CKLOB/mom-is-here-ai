@@ -21,6 +21,7 @@ from app.calls.schemas import CallContext
 from app.calls.service import Call, CallDeps, CallSummary
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
+from app.chat.service import prompt
 from app.config import Settings
 from app.errors import ProblemError
 from app.language import Language
@@ -64,6 +65,11 @@ class Talk:
     # LLM에 간 (시스템 프롬프트, 메시지)와 앱에 interrupt를 보낸 시각
     prompts: list[tuple[str, list[MessageParam]]] = field(default_factory=list)
     interrupted: list[float] = field(default_factory=list)
+    # LLM 스트림이 닫힌 시각과 동시에 열려 있던 최대 개수, 끝난 통화의 상태 (#218)
+    closed: list[float] = field(default_factory=list)
+    open_streams: int = 0
+    most_streams: int = 0
+    call: Any = field(default=None, compare=False)
 
     @property
     def latencies(self) -> list[int]:
@@ -92,14 +98,24 @@ def talk(
     greeting_seconds: float = 0.0,
     cut_ins: list[tuple[float, bool | None]] | None = None,
     interrupt_seconds: float = 0.0,
+    early: bool = False,
+    retrieve: service.Retrieve = lambda query, family_id: [],
+    search_seconds: float = 0.0,
+    failures: tuple[int, ...] = (),
+    tail_seconds: float = 0.0,
+    context: CallContext | None = None,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
     judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다. cut_ins는 끼어든 말인지 물을 때마다
-    (걸리는 초, 판단)이고 None이면 묻지 않는다. interrupt_seconds는 앱에 멈춤을 보내는 시간이다."""
+    (걸리는 초, 판단)이고 None이면 묻지 않는다. interrupt_seconds는 앱에 멈춤을 보내는 시간이다.
+    failures는 재시도 가능한 오류로 실패할 답변 생성의 차례(0부터)이고, tail_seconds는 답을 다 준 뒤
+    스트림이 끝나기까지의 시간이다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if search_seconds and func is prompt:
+            await asyncio.sleep(search_seconds)
         return func(*args, **kwargs)
 
     async def main() -> None:
@@ -134,8 +150,17 @@ def talk(
         async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
             result.answered.append((round(loop.time() - began, 2), str(messages[-1]["content"])))
             result.prompts.append((system, messages))
-            await asyncio.sleep(reply_seconds)
-            yield next(answers, "그래.")
+            result.open_streams += 1
+            result.most_streams = max(result.most_streams, result.open_streams)
+            try:
+                await asyncio.sleep(reply_seconds)
+                if len(result.answered) - 1 in failures:
+                    raise ProblemError(503, "UPSTREAM_UNAVAILABLE", "down", retryable=True)
+                yield next(answers, "그래.")
+                await asyncio.sleep(tail_seconds)
+            finally:
+                result.open_streams -= 1
+                result.closed.append(round(loop.time() - began, 2))
 
         async def finished(text: str) -> bool:
             result.judged.append(text)
@@ -173,7 +198,7 @@ def talk(
 
         call = Call(
             cast(Any, Socket()),
-            CallContext(style="gentle"),
+            context or CallContext(style="gentle"),
             CallTicket(
                 sub="u",
                 sid="s",
@@ -187,14 +212,16 @@ def talk(
                 transcribe=transcribe,
                 speak=speak,
                 reply=reply,
-                retrieve=lambda query, family_id: [],
+                retrieve=retrieve,
                 summarize=summarize,
                 finished=None if verdicts is None else finished,
                 barge_in=barge_in,
+                early=early,
                 cuts_in=None if cut_ins is None else cuts_in,
             ),
             max_seconds,
         )
+        result.call = call
         if judge:
             async with turn_end.open_judge(SETTINGS, judge) as real:
                 assert real is not None

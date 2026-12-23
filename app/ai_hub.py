@@ -25,9 +25,6 @@ from app.errors import ProblemError
 
 request_id: ContextVar[str] = ContextVar("ai_request_id", default="")
 logger = logging.getLogger(__name__)
-logger.addHandler(logging.StreamHandler())
-logger.setLevel(logging.INFO)
-logger.propagate = False
 
 # 통화 턴 사이(답변 재생 + 사용자 발화)에도 연결이 남게 httpx 기본값 5초보다 길게 둔다.
 # 서버가 먼저 닫은 연결은 httpcore가 꺼내기 전에 걸러 낸다
