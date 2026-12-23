@@ -2826,6 +2826,34 @@
         "title": "LifeCall",
         "description": "지난 AI 통화의 요약. server가 저장을 켰을 때만 온다."
       },
+      "LifeCompletion": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Title",
+            "description": "루틴 이름"
+          },
+          "lastDoneOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastdoneon",
+            "description": "마지막으로 완료한 날. null이면 완료 기록이 없다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "LifeCompletion"
+      },
       "LifeContext": {
         "properties": {
           "calendarConnected": {
@@ -2933,6 +2961,17 @@
             ],
             "description": "설정한 지역의 오늘 날씨"
           },
+          "lookup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LifeLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이번 메시지에 필요해 더 찾은 기록. 채팅에만 있고 통화에는 없다"
+          },
           "recentCalls": {
             "anyOf": [
               {
@@ -2989,6 +3028,77 @@
         ],
         "title": "LifeEvent"
       },
+      "LifeLookup": {
+        "properties": {
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifeEvent"
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events",
+            "description": "지난 날짜나 먼 날짜의 일정. 이른 것부터"
+          },
+          "purchases": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifePurchase"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchases",
+            "description": "구매 기록. 최근 것부터"
+          },
+          "completions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifeCompletion"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completions",
+            "description": "루틴의 마지막 완료일"
+          },
+          "recipes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifeRecipe"
+                },
+                "type": "array",
+                "maxItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipes",
+            "description": "이름이 맞는 가족 레시피의 본문"
+          }
+        },
+        "type": "object",
+        "title": "LifeLookup",
+        "description": "이번 메시지를 보고 server가 더 찾은 기록. null은 찾지 않은 것, 빈 목록은 찾았지만 없는 것."
+      },
       "LifePantryItem": {
         "properties": {
           "name": {
@@ -3016,6 +3126,78 @@
           "name"
         ],
         "title": "LifePantryItem"
+      },
+      "LifePurchase": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name",
+            "description": "산 물건"
+          },
+          "purchasedOn": {
+            "type": "string",
+            "format": "date",
+            "title": "Purchasedon",
+            "description": "앱에서 샀다고 표시한 날"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "purchasedOn"
+        ],
+        "title": "LifePurchase"
+      },
+      "LifeRecipe": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Title",
+            "description": "가족 레시피 제목"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Content",
+            "description": "조리 시간과 설명",
+            "default": ""
+          },
+          "ingredients": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Ingredients",
+            "description": "재료와 분량",
+            "default": []
+          },
+          "steps": {
+            "items": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Steps",
+            "description": "조리 단계. 순서대로",
+            "default": []
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "길어서 일부를 뺐는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "LifeRecipe"
       },
       "LifeTask": {
         "properties": {
