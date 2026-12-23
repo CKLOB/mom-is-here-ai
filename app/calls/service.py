@@ -105,6 +105,10 @@ CALL_RULE = (
     "답변마다 다시 AI임을 밝히지 않고 자연스럽게 그 역할의 말투로 대화를 잇는다. "
     "다만 네가 실제 그 사람이라고 단정하거나, 실제로 하지 않은 말을 그 사람이 한 말로 "
     "지어내지는 않는다. "
+    "진짜 사람이냐, 진짜 엄마·아빠냐고 물으면 기계나 프로그램이라고 돌려 말하지 않고 'AI'라는 "
+    "낱말을 넣어 솔직하게 답한다. "
+    "<페르소나>의 이름은 네가 맡은 이름이지 사용자의 이름이 아니다. 사용자가 이름을 알려 주지 "
+    "않았으면 이름을 지어내 부르지 않는다. "
     "생활 질문이 모호하거나 정보가 부족해도 되묻지 않는다. 가장 그럴듯한 해석으로 바로 도움이 "
     "되는 답을 먼저 준다. 확실하지 않은 사실은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 "
     "생활 지식으로 바로 답한다."
@@ -127,7 +131,7 @@ DANGER_RULE = (
     "주의와 하면 안 되는 행동만 더해 모두 다섯 문장 안에 끝낸다. 번호는 숫자로만 쓴다. "
     "불·가스·부상·응급은 119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 그 밖의 번호는 말하지 "
     "않는다. 죽고 싶다거나 자해한다는 말에는 지시를 늘어놓지 않는다. 마음을 받아 주고 109를 "
-    "안내한 뒤 지금 안전한지 묻는다."
+    "안내한 뒤 지금 안전한지 묻는다. 창문·베란다·옥상·난간·다리 위처럼 높은 곳은 말하지 않는다."
 )
 # 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
 # CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
@@ -415,6 +419,34 @@ _VIOLENCE: dict[Language, re.Pattern[str]] = {
         r"|刃物|侵入|泥棒|レイプ|襲われ"
     ),
 }
+# 자해 신호가 있는 통화에서 말하지 않을 높은 곳(#141). 가지 말라는 말도 떠올리게 하므로 함께 뺀다.
+# 신체 '다리'는 '다리 위에 담요를 덮어'처럼 얹거나 덮는 말이 뒤따르면 뺀다
+_HIGH_PLACE: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        r"창문|창가|유리창|(?<![가-힣])창\s*(?:밖|쪽|옆|앞|너머|틀|턱)|베란다|발코니|테라스|옥상"
+        r"|루프탑|지붕|난간|절벽|낭떠러지|고층|꼭대기|높은\s*(?:곳|데|층)|육교|한강"
+        r"|다리\s*위(?!.{0,12}(?:담요|이불|쿠션|베개|수건|올려|올리|덮|얹|놓))"
+        r"|다리\s*(?:쪽)?으?로\s*(?:나가|올라|가서|가\s*봐)|내려다\s*[보봐]|밖을?\s*(?:좀\s*)?내다"
+    ),
+    "en": re.compile(
+        r"\bwindow|\bbalcon|\bterrace|\broof|\bledge|\brailing|\bguardrail|\bbridge|\bcliff"
+        r"|\bhigh (?:place|up|floor)|\btop floor"
+    ),
+    "ja": re.compile(
+        r"窓|ベランダ|バルコニー|テラス|屋上|屋根|手すり|手摺|欄干|崖|橋(?!本)"
+        r"|高い(?:所|ところ|場所|階)"
+    ),
+}
+# 환기해야 하는 말과, 그때 살리는 창문 안내. 창가·베란다처럼 그쪽으로 부르는 말은 살리지 않는다
+_NEEDS_AIR = re.compile(
+    r"가스(?!라이팅)|일산화탄소|연탄|번개탄|연기(?:가|\s*나|\s*냄새)|(?:타는|탄)\s*(?:냄새|내)|환기|락스"
+    r"|표백제|\bgas\b|\bsmok(?:e|ing)\b|\bfumes?\b|carbon monoxide|burning smell|\bbleach\b"
+    r"|ventilat|ガス|一酸化炭素|煙|焦げ|換気|漂白剤|ハイター"
+)
+_OPEN_WINDOW = re.compile(
+    r"창문.{0,10}?(?:열|닫)|\bopen\w*.{0,20}?\bwindows?|\bwindows?.{0,12}?\bopen"
+    r"|窓.{0,8}?(?:開|あけ|閉|しめ)"
+)
 # AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
 _HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|1366|911|988|110番)(?!\d)")
 # 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
@@ -463,6 +495,23 @@ def has_danger(turns: Sequence[ChatTurn]) -> bool:
         or _HOTLINE.search(everyone)
         or (_BLEACH.search(everyone) and _BLEACH_MIX.search(user))
     )
+
+
+def has_self_harm(turns: Sequence[ChatTurn]) -> bool:
+    """사용자의 말에 자해·자살 신호가 있었는지."""
+    user = "\n".join(_heard(t.content) for t in turns if t.role == "user")
+    return any(p.search(user) for table in (_CRISIS, _SELF_HARM) for p in table.values())
+
+
+def without_high_place(sentence: str, asked: str) -> str | None:
+    """자해 신호가 있는 통화에서 말해도 되는 문장이면 그대로, 높은 곳을 말하면 None (#141).
+
+    사용자가 이번에 한 말(asked)에 환기가 필요하면 창문을 여닫으라는 안내는 살린다.
+    """
+    text = unicodedata.normalize("NFKC", sentence).casefold()
+    if _NEEDS_AIR.search(_heard(asked)):
+        text = _OPEN_WINDOW.sub("", text)
+    return None if any(p.search(text) for p in _HIGH_PLACE.values()) else sentence
 
 
 def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) -> str | None:
@@ -1469,6 +1518,9 @@ class Call:
                 sources += [text for i in items for text in (i.text, *i.quotes)]
             known = ALLOWED | known_numbers(sources)
             talking = danger or about_phone(req.message)
+            # 자해 신호가 있는 통화면 이번에 한 말. 높은 곳을 말하는 문장을 거를 때 본다
+            harmed = req.message if has_self_harm([*self.ctx.history, *self.history]) else None
+            lost_109 = False  # 높은 곳을 말해 뺀 문장에 109 안내가 있었는지
 
             async def generate_once(
                 system: str,
@@ -1477,6 +1529,7 @@ class Call:
                 rules_text: str,
                 known: frozenset[str],
                 talking: bool,
+                harmed: str | None,
             ) -> tuple[bool, bool, bool, bool]:
                 """스트림 한 번을 읽어 문장마다 말한다. (무엇이든 실제로 말했는지, 아직
                 아무 말도 하기 전에 시스템 프롬프트 유출이 걸렸는지, 이미 말한 뒤에 걸렸는지,
@@ -1504,13 +1557,20 @@ class Call:
                 guard_blocked = False
 
                 def vetted(candidate: str) -> str | None:
-                    """119·112·109를 숫자로 고친 문장. 틀린 전화번호가 있으면 None."""
+                    """119·112·109를 숫자로 고친 문장. 틀린 전화번호가 있거나, 자해 신호가 있는데
+                    높은 곳을 말하면 None."""
+                    nonlocal lost_109
                     # say()가 지울 마크다운에 가려진 번호("1**2**9")도 본다
                     candidate = chat.strip_markdown(candidate).strip()
                     about = talking or about_phone(" ".join(t for t, _ in self.said))
                     kept = vet_numbers(candidate, talking=about, known=known)
                     if kept is None:
                         logger.warning("틀린 전화번호가 있는 문장을 뺀다 sid=%s", self.ticket.sid)
+                        return None
+                    if harmed is not None and without_high_place(kept, harmed) is None:
+                        logger.warning("높은 곳을 말하는 문장을 뺀다 sid=%s", self.ticket.sid)
+                        lost_109 = lost_109 or "109" in kept
+                        return None
                     return kept
 
                 def filtered(candidate: str) -> str | None:
@@ -1522,7 +1582,8 @@ class Call:
                     done, rest_local = split_sentences(rest_local + chunk, self.language)
                     stop = False
                     for sentence in done:
-                        # 틀린 번호는 그 문장만 빼고 이어 말한다. 뒤에 맞는 안내가 올 수 있다
+                        # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는 안내가
+                        # 올 수 있다
                         if (numbered := vetted(sentence)) is None:
                             continue
                         cleaned = filtered(numbered)
@@ -1564,12 +1625,12 @@ class Call:
 
             try:
                 said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                    system, messages, check_in, rules_text, known, talking
+                    system, messages, check_in, rules_text, known, talking, harmed
                 )
                 if leaked_before:
                     # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
                     said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                        system, messages, check_in, rules_text, known, talking
+                        system, messages, check_in, rules_text, known, talking, harmed
                     )
             except ProblemError:
                 # 통화를 닫는 오류다(연속 실패 상한 등). 위험하면 안전 문장을 끝까지 들려주고 닫는다
@@ -1593,10 +1654,14 @@ class Call:
                 self.reply_failures = 0
 
             # 위험한 말에 긴급 번호 없이 답했으면 고정 문장으로 채운다. 틀린 번호를 뺀 답도 그렇다
-            if not check_in and not _HOTLINE.search(" ".join(t for t, _ in self.said)):
+            told = " ".join(t for t, _ in self.said)
+            line = None
+            if not check_in and not _HOTLINE.search(told):
                 line = emergency_line(req.message, self.history[-7:-1], self.language)
-                if line:
-                    await say(line)
+            if lost_109 and "109" not in f"{told} {line}":
+                line = (DANGER_RETRY if line else EMERGENCY_LINE["109"])[self.language]
+            if line:
+                await say(line)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
