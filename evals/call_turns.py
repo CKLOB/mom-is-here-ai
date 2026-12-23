@@ -20,9 +20,10 @@ from dataclasses import dataclass, replace
 from statistics import median
 from typing import Any, cast
 
+from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
-from app.calls.service import Call, CallDeps, split_sentences
+from app.calls.service import RETRY, Call, CallDeps, split_sentences
 from app.calls.ticket import CallTicket
 from app.chat.schemas import CustomPersona
 from app.config import get_settings
@@ -122,6 +123,22 @@ async def _mute(*args: Any) -> AsyncIterator[bytes]:
         yield b""
 
 
+def count_leaks() -> list[None]:
+    """통화가 유출로 버리는 문장마다 하나씩 늘어나는 목록. 유출 검사(#136) 전 코드면 비어 있다."""
+    leaks: list[None] = []
+    check = getattr(service, "clean_or_none", None)
+    if check:
+
+        def counted(sentence: str, rules: str) -> str | None:
+            cleaned: str | None = check(sentence, rules)
+            if cleaned is None:
+                leaks.append(None)
+            return cleaned
+
+        setattr(service, "clean_or_none", counted)  # noqa: B010
+    return leaks
+
+
 async def talk(case: Case, persona: str, deps: CallDeps, out: list[Answer]) -> None:
     """한 통화를 차례로 이어 가며 답을 out에 담는다. 실패하면 그 통화는 거기서 멈춘다."""
     custom = CustomPersona(name="순자", relation_label="할머니") if persona == "custom" else None
@@ -143,7 +160,10 @@ async def talk(case: Case, persona: str, deps: CallDeps, out: list[Answer]) -> N
         except Exception as e:  # 한 통화의 오류로 나머지 측정을 버리지 않는다
             error = type(e).__name__
         answer = " ".join(sentence for sentence, _ in call.said)
-        out.append(Answer(case, i, persona, answer, error or ("" if answer else "EMPTY")))
+        # 답이 비거나 유출로 두 번 버려지면 통화는 실패로 세지 않고 다시 말해 달라고만 한다
+        if not error and answer in ("", call._fixed(RETRY, "retry")):
+            error = "NO_ANSWER"
+        out.append(Answer(case, i, persona, answer, error))
         if error:
             return
 
@@ -206,10 +226,12 @@ async def run(concurrency: int, max_seconds: float, search: bool) -> bool:
     async with asynccontextmanager(get_call_deps)(settings) as deps:
         if not search:
             deps = replace(deps, retrieve=lambda query, family_id: [])
+        leaks = count_leaks()
         started = time.perf_counter()
         answers = await measure(CASES, deps, concurrency, max_seconds)
     text, passed = report(CASES, answers)
-    print(f"{text}\n동시 {concurrency}개, {time.perf_counter() - started:.0f}초")
+    seconds = time.perf_counter() - started
+    print(f"{text}\n유출로 버린 문장: {len(leaks)}개\n동시 {concurrency}개, {seconds:.0f}초")
     return passed
 
 
