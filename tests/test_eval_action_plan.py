@@ -18,7 +18,7 @@ from evals.action_plan import (
 
 ORDER = Case("명령", "ko", "우유 장보기에 추가해줘", ({"kind": "ADD_SHOPPING", "title": "우유"},))
 # 규칙이 거르지 못해 모델까지 가는 말
-OTHER = Case("아님", "ko", "오늘 회의가 취소됐어")
+OTHER = Case("아님", "ko", "옷 정리하다가 옛날 사진 찾았어")
 
 
 def run(cases: Sequence[Case], llm: Llm, max_seconds: float = 5) -> list[Result]:
