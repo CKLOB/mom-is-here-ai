@@ -115,6 +115,16 @@ def test_fragment_is_removed_from_korean_chat_only() -> None:
     assert text_of(chunks, parentProfile=profile) == "".join(chunks)
 
 
+def test_separate_foreign_word_is_removed_from_korean_chat_only() -> None:
+    chunks = ["아니, 나는 AI야. ад", "ам 급하면 119에 전화해."]
+    assert text_of(chunks) == "아니, 나는 AI야. 급하면 119에 전화해."
+    for language in ("en", "ja"):
+        assert text_of(chunks, language=language) == "".join(chunks)
+    assert text_of(chunks, message="아담이 러시아어로 뭐야?") == "".join(chunks)
+    profile = PROFILE | {"advice": [{"id": "p2", "text": "адам", "quotes": ["x"]}]}
+    assert text_of(chunks, parentProfile=profile) == "".join(chunks)
+
+
 def test_long_answer_is_never_cut() -> None:
     long = "물을 붓고 끓여. " * 60
     assert text_of([long]) == long
