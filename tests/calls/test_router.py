@@ -1174,11 +1174,11 @@ def test_silence_does_not_end_call_after_crisis_signal(
     """위기 신호가 있었으면 오래 조용해도 끊지 않고 계속 기다린다."""
     monkeypatch.setattr(service, "_SILENCE_PROMPT_SECONDS", 0.05)
     monkeypatch.setattr(service, "_SILENCE_END_SECONDS", 0.1)
-    fakes = use(Fakes(["괜찮아?"]))
+    fakes = use(Fakes(["109에 전화해 봐."]))
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes("final:나 자살하고 싶어".encode())
-        assert ws.receive_bytes() == "<괜찮아?>".encode()
+        assert ws.receive_bytes() == "<109에 전화해 봐.>".encode()
         ws.receive_json()  # latency
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()
         assert ws.receive_bytes() == f"<{service.SILENCE_PROMPT['ko']}>".encode()

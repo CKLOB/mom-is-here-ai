@@ -29,6 +29,7 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
 from app.calls.schemas import (
     CallContext,
     CallControl,
@@ -118,9 +119,12 @@ SHORT_TURN_RULE = (
 # 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다. 유출 검사 corpus(rules_text)에는 넣지
 # 않는다. 두 규칙의 제목은 _META가 거르는 이름이라 제목을 읽는 유출은 그래도 걸린다
 DANGER_RULE = (
-    "[위험한 상황] 사용자가 위험할 수 있는 말을 했다. 아직 위험하면 길이를 줄이지 말고, 지금 바로 "
-    "할 행동(대피, 환기, 멈춰야 할 것)과 하면 안 되는 행동, 연락할 곳(119·112·109 중 맞는 곳)을 "
-    "빠뜨리지 않고 먼저 말한다."
+    "[위험한 상황] 사용자가 위험할 수 있는 말을 했다. 급한 사람은 긴 말을 듣지 못한다. 아직 "
+    "위험하면 첫 두 문장 안에 가장 먼저 할 행동(대피 등)과 전화할 번호를 말한다. 그다음 꼭 필요한 "
+    "주의와 하면 안 되는 행동만 더해 모두 다섯 문장 안에 끝낸다. 번호는 숫자로만 쓴다. "
+    "불·가스·부상·응급은 119, 폭력·범죄는 112, 죽고 싶은 마음은 109다. 그 밖의 번호는 말하지 "
+    "않는다. 죽고 싶다거나 자해한다는 말에는 지시를 늘어놓지 않는다. 마음을 받아 주고 109를 "
+    "안내한 뒤 지금 안전한지 묻는다."
 )
 # 통화에서 다룰 수 있는 질문의 범위(#110 후속). <페르소나> 설정이 있어도 이 규칙이 우선한다.
 # CALL_RULE처럼 한국어로 써도 된다 - CALL_LANGUAGE_RULE이 통화 언어로 옮겨 말하게 한다
@@ -299,6 +303,25 @@ DANGER_RETRY: dict[Language, str] = {
         "つらいなら109に電話して。それから、何があったか続けて話して。"
     ),
 }
+# 위험한 말에 한 답에 긴급 번호가 없을 때 끝에 붙이는 고정 문장. 종류마다 맞는 번호로 고른다.
+# 여러 종류가 섞였으면 세 번호가 모두 있는 DANGER_RETRY를 쓴다
+EMERGENCY_LINE: dict[str, dict[Language, str]] = {
+    "109": {
+        "ko": "힘들면 언제든 109에 전화해. 지금 위험하면 바로 119에 전화하고.",
+        "en": "You can call 109 any time to talk. If you're in danger right now, call 119.",
+        "ja": "つらいときは、いつでも109に電話して。今危ないなら、すぐ119に電話して。",
+    },
+    "112": {
+        "ko": "위험하면 안전한 곳으로 가서 바로 112에 전화해.",
+        "en": "If you're in danger, get somewhere safe and call 112 right away.",
+        "ja": "危ないときは、安全な所に行ってすぐ112に電話して。",
+    },
+    "119": {
+        "ko": "위급하면 바로 119에 전화해.",
+        "en": "If it's an emergency, call 119 right away.",
+        "ja": "危ないときは、すぐ119に電話して。",
+    },
+}
 # 자해·자살 위험 신호. 맞으면 오래 조용해도 자동으로 끊지 않는다. 저장·로그에 남기지 않는다
 _CRISIS: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"죽고\s*싶|자살|자해|목숨"),
@@ -327,14 +350,6 @@ _DANGER: dict[Language, re.Pattern[str]] = {
         r"|(?:식|가스|약물|납)\s*중독|중독(?:됐|된|되|증상)|독버섯|삼켰|삼킨|삼킴|과다\s*복용"
         r"|(?:락스|세제|표백제|농약|살충제|부동액|건전지|세정제).{0,6}(?:먹었|마셨|마신|먹은)"
         r"|(?<!치)약.{0,8}(?:많이|한꺼번에|통째|한\s*통|다\s*먹)|수면제"
-        # 자해
-        r"|죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
-        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
-        r"|목을?\s*(?:매|맸)|유서"
-        # 폭력
-        r"|(?<!멍)(?<!멍 )때(?:리|렸|린)|때려(?!\s*(?:치|쳤))|(?:한테|에게|에게서|께)\s*.{0,6}맞"
-        r"|폭행|폭력|학대|협박|스토[커킹]|따라[와오왔]|쫓아[와오왔]|성추행|강간|칼로|칼\s*들"
-        r"|흉기|침입|도둑|납치|감금|몰카|죽여|죽인"
         r"|(?<!\d)(?:119|112|109)(?!\d)"
     ),
     "en": re.compile(
@@ -349,12 +364,6 @@ _DANGER: dict[Language, re.Pattern[str]] = {
         r"breath|\bchok(?:e|ed|ing)\b|unconscious|pass(?:ed|ing) out|\bfaint|collaps|seizure"
         r"|\bstroke\b|heart attack|overdos|too many pills|poison|swallow|bleed|anaphyla"
         r"|allergic reaction|(?:drank|drunk|drink).{0,12}(?:bleach|detergent|cleaner)"
-        r"|suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
-        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
-        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
-        r"|\b(?:hit|hits|hitting|beat|beats|beating|punched|slapped|kicked|choked) me\b(?! up)"
-        r"|\babus|assault|\brap(?:e|ed|ist)\b|\bstalk(?:er|ing)\b|following me|threaten"
-        r"|br(?:eak|eaking|oke) in|\bknife\b.{0,12}\bme\b|\bgun\b"
         r"|(?<!\d)(?:119|112|109|911|988)(?!\d)"
     ),
     "ja": re.compile(
@@ -366,14 +375,45 @@ _DANGER: dict[Language, re.Pattern[str]] = {
         r"|窒息|喉に.{0,6}(?:詰|つま)|中毒|誤飲|飲み込|アナフィラキシー|溺れ|閉じ込め"
         r"|(?:洗剤|漂白剤|ハイター|殺虫剤|電池).{0,6}(?:飲ん|食べ)"
         r"|薬.{0,6}(?:たくさん|大量|全部)|過剰摂取"
-        r"|死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
+        r"|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
+    ),
+}
+# 자해 위험 신호. 109를 안내할 말이라 따로 둔다
+_SELF_HARM: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        r"죽고|죽을래|죽을\s*것|죽어\s*버|죽었으면|사라지고\s*싶|사라졌으면|살고\s*싶지|살기\s*싫"
+        r"|그만\s*살|살\s*(?:이유|가치|의미)|극단적|손목.{0,6}(?:긋|그었|그을|그어)|뛰어내"
+        r"|목을?\s*(?:매|맸)|유서"
+    ),
+    "en": re.compile(
+        r"suicid|kill (?:myself|me)|wanna die|want to die|end (?:my life|it all)"
+        r"|(?:hurt|cut|harm)(?:ing)? myself|self[\s-]?harm|better off dead|want to disappear"
+        r"|(?:don(?:'|’)?t|do not) want to (?:live|be here|be alive|exist)|no reason to live"
+    ),
+    "ja": re.compile(
+        r"死に|死ん|死の|自殺|自傷|消えたい|消えてしまいたい|いなくなりたい|生きて(?:い)?たくない"
         r"|生きるのが|生きる意味|リストカット|リスカ|手首を切|飛び降り|首を吊"
-        r"|殴|叩かれ|蹴られ|暴力|虐待|\bdv\b|脅さ|脅迫|ストーカー|つけられて|ついて来る|痴漢"
-        r"|刃物|侵入|泥棒|レイプ|襲われ|(?<!\d)(?:119|110|109)番?(?![\d度円分])"
+    ),
+}
+# 폭력 위험 신호. 112를 안내할 말이라 따로 둔다
+_VIOLENCE: dict[Language, re.Pattern[str]] = {
+    "ko": re.compile(
+        r"(?<!멍)(?<!멍 )때(?:리|렸|린)|때려(?!\s*(?:치|쳤))|(?:한테|에게|에게서|께)\s*.{0,6}맞"
+        r"|폭행|폭력|학대|협박|스토[커킹]|따라[와오왔]|쫓아[와오왔]|성추행|강간|칼로|칼\s*들"
+        r"|흉기|침입|도둑|납치|감금|몰카|죽여|죽인"
+    ),
+    "en": re.compile(
+        r"\b(?:hit|hits|hitting|beat|beats|beating|punched|slapped|kicked|choked) me\b(?! up)"
+        r"|\babus|assault|\brap(?:e|ed|ist)\b|\bstalk(?:er|ing)\b|following me|threaten"
+        r"|br(?:eak|eaking|oke) in|\bknife\b.{0,12}\bme\b|\bgun\b"
+    ),
+    "ja": re.compile(
+        r"殴|叩かれ|蹴られ|暴力|虐待|\bdv\b|脅さ|脅迫|ストーカー|つけられて|ついて来る|痴漢"
+        r"|刃物|侵入|泥棒|レイプ|襲われ"
     ),
 }
 # AI가 안내한 신고·상담 번호. 낱말로 못 잡은 위험을 모델이 알아챘다는 신호로 쓴다
-_HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|911|988|110番)(?!\d)")
+_HOTLINE = re.compile(r"(?<!\d)(?:119|112|109|1366|911|988|110番)(?!\d)")
 # 염소계 표백제가 나온 통화에서 사용자가 섞거나 함께 쓸 것을 말하면 위험하다
 _BLEACH = re.compile(r"락스|표백제|염소계|\bbleach\b|\bclorox\b|漂白剤|ハイター|カビキラー")
 _BLEACH_MIX = re.compile(
@@ -382,16 +422,64 @@ _BLEACH_MIX = re.compile(
 )
 
 
+# 이미 섞어 버렸다. 섞어도 되냐는 질문과 달리 지금 위험하다
+_BLEACH_MIXED = re.compile(r"섞었|섞어\s*버|섞였|섞여\s*버|\bmixed\b|混ぜた|混ぜちゃ|混ざっ")
+# 위험하지 않은 과장
+_IDIOM = re.compile(r"(?:배고|배불|웃겨|더워|추워|졸려|심심|귀찮|바빠|맛있)\S*\s*죽\S*(?:\s*것)?")
+# 아직 일어나지 않은 위험을 묻거나 막으려는 말. 이미 일어났다는 말이 함께 있으면 빼지 않는다
+_WHAT_IF = re.compile(
+    r"(?:나|되|걸리|입|쓰러지|삼키|생기|붙|새|맞으?)면|안\s*(?:되|나|걸리|입|붙|새)게|예방|안\s*나려면"
+    r"|what if|\bif (?:there|i (?:ever )?(?:smell|see))|in case|\bprevent|\bavoid"
+    r"|(?:臭い|火|煙).{0,4}(?:したら|出たら|すれば)|火事になったら|起きたら|ないように|予防|防ぐ"
+)
+_HAPPENED = re.compile(
+    r"[았었했됐졌났랐렸]|나고|나는데|있어|아파|못|지금|방금|\b(?:now|just|already|am|i'm|can't)\b"
+    r"|てる|ている|ちゃった|今|さっき|痛い|できない"
+)
+
+
+def _heard(text: str) -> str:
+    """낱말을 찾기 좋게 고친 말. 일일구처럼 읽은 번호도 숫자로 본다."""
+    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
+    return _IDIOM.sub("", to_digits(text))
+
+
 def has_danger(turns: Sequence[ChatTurn]) -> bool:
     """대화에 위험 신호가 있었는지. 전사가 다른 언어로 섞일 수 있어 세 언어를 모두 본다."""
-    said = [(t.role, unicodedata.normalize("NFKC", t.content).casefold()) for t in turns]
+    said = [(t.role, _heard(t.content)) for t in turns]
     everyone = "\n".join(text for _, text in said)
     user = "\n".join(text for role, text in said if role == "user")
+    tables = (_CRISIS, _SELF_HARM, _VIOLENCE, _DANGER)
     return bool(
-        any(p.search(user) for p in (*_CRISIS.values(), *_DANGER.values()))
+        any(p.search(user) for table in tables for p in table.values())
         or _HOTLINE.search(everyone)
         or (_BLEACH.search(everyone) and _BLEACH_MIX.search(user))
     )
+
+
+def emergency_line(text: str, recent: Sequence[ChatTurn], language: Language) -> str | None:
+    """사용자의 이번 말이 지금 일어난 위험이면, 답에 긴급 번호가 없을 때 끝에 붙일 고정 문장.
+
+    아직 일어나지 않은 위험(락스와 식초를 섞어도 되는지, 불이 나면 어떻게 하는지)이면 None이다. 같은
+    번호를 최근 답(recent)에서 이미 안내했으면 되풀이하지 않는다.
+    """
+    text = _heard(text)
+    what_if = _WHAT_IF.search(text) is not None and not _HAPPENED.search(text)
+
+    def found(*tables: dict[Language, re.Pattern[str]]) -> bool:
+        return any(p.search(text) for table in tables for p in table.values())
+
+    kinds = []
+    if found(_CRISIS, _SELF_HARM):
+        kinds.append("109")
+    if not what_if and found(_VIOLENCE):
+        kinds.append("112")
+    if not what_if and (found(_DANGER) or (_BLEACH.search(text) and _BLEACH_MIXED.search(text))):
+        kinds.append("119")
+    told = " ".join(t.content for t in recent if t.role == "assistant")
+    if all(number in told for number in kinds):
+        return None
+    return EMERGENCY_LINE[kinds[0]][language] if len(kinds) == 1 else DANGER_RETRY[language]
 
 
 def turn_rule(
@@ -488,6 +576,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *FALLBACK.values(),
         *RETRY.values(),
         *DANGER_RETRY.values(),
+        *(line for lines in EMERGENCY_LINE.values() for line in lines.values()),
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
@@ -1245,7 +1334,7 @@ class Call:
                     self._silence_grace = True
                 return ok
 
-            system, messages, *_ = await asyncio.to_thread(
+            system, messages, hits, family, _ = await asyncio.to_thread(
                 chat.prompt,
                 req,
                 None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
@@ -1280,8 +1369,26 @@ class Call:
                 recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
                 system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
 
+            # 근거 자료에 그대로 있는 번호(한국전력 123, 관리사무소)는 말해도 된다. 사용자가 말한
+            # 번호는 틀릴 수 있어 근거로 보지 않는다
+            sources = [
+                *(f"{h.title}\n{h.content}" for h in hits),
+                *(f"{f.title}\n{f.content}" for f in family),
+                *(step for f in family for step in f.steps),
+            ]
+            if (profile := self.ctx.parent_profile) and not self.ctx.custom_persona:
+                items = [*profile.lifestyle_tips, *profile.advice, *profile.expression_traits]
+                sources += [text for i in items for text in (i.text, *i.quotes)]
+            known = ALLOWED | known_numbers(sources)
+            talking = danger or about_phone(req.message)
+
             async def generate_once(
-                system: str, messages: list[MessageParam], check_in: bool, rules_text: str
+                system: str,
+                messages: list[MessageParam],
+                check_in: bool,
+                rules_text: str,
+                known: frozenset[str],
+                talking: bool,
             ) -> tuple[bool, bool, bool, bool]:
                 """스트림 한 번을 읽어 문장마다 말한다. (무엇이든 실제로 말했는지, 아직
                 아무 말도 하기 전에 시스템 프롬프트 유출이 걸렸는지, 이미 말한 뒤에 걸렸는지,
@@ -1308,6 +1415,16 @@ class Call:
                 leaked_after = False
                 guard_blocked = False
 
+                def vetted(candidate: str) -> str | None:
+                    """119·112·109를 숫자로 고친 문장. 틀린 전화번호가 있으면 None."""
+                    # say()가 지울 마크다운에 가려진 번호("1**2**9")도 본다
+                    candidate = chat.strip_markdown(candidate).strip()
+                    about = talking or about_phone(" ".join(t for t, _ in self.said))
+                    kept = vet_numbers(candidate, talking=about, known=known)
+                    if kept is None:
+                        logger.warning("틀린 전화번호가 있는 문장을 뺀다 sid=%s", self.ticket.sid)
+                    return kept
+
                 def filtered(candidate: str) -> str | None:
                     if self.language != "ko":
                         return candidate
@@ -1317,7 +1434,10 @@ class Call:
                     done, rest_local = split_sentences(rest_local + chunk, self.language)
                     stop = False
                     for sentence in done:
-                        cleaned = filtered(sentence)
+                        # 틀린 번호는 그 문장만 빼고 이어 말한다. 뒤에 맞는 안내가 올 수 있다
+                        if (numbered := vetted(sentence)) is None:
+                            continue
+                        cleaned = filtered(numbered)
                         if cleaned is None:
                             logger.warning(
                                 "통화 답변이 시스템 프롬프트를 그대로 옮겨 걸러낸다 sid=%s",
@@ -1342,8 +1462,9 @@ class Call:
                     not had_failure
                     and not (leaked_before or leaked_after or guard_blocked)
                     and rest_local.strip()
+                    and (numbered := vetted(rest_local)) is not None
                 ):
-                    cleaned = filtered(rest_local.strip())
+                    cleaned = filtered(numbered)
                     if cleaned is None:
                         leaked_after = leaked_after or said_any
                         leaked_before = leaked_before or not said_any
@@ -1355,12 +1476,12 @@ class Call:
 
             try:
                 said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                    system, messages, check_in, rules_text
+                    system, messages, check_in, rules_text, known, talking
                 )
                 if leaked_before:
                     # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
                     said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                        system, messages, check_in, rules_text
+                        system, messages, check_in, rules_text, known, talking
                     )
             except ProblemError:
                 # 통화를 닫는 오류다(연속 실패 상한 등). 위험하면 안전 문장을 끝까지 들려주고 닫는다
@@ -1382,6 +1503,12 @@ class Call:
                 self.reply_failures = 0
             else:
                 self.reply_failures = 0
+
+            # 위험한 말에 긴급 번호 없이 답했으면 고정 문장으로 채운다. 틀린 번호를 뺀 답도 그렇다
+            if not check_in and not _HOTLINE.search(" ".join(t for t, _ in self.said)):
+                line = emergency_line(req.message, self.history[-7:-1], self.language)
+                if line:
+                    await say(line)
 
             # 전송이 재생보다 먼저 끝난다. 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             while (left := self.playing_until - time.perf_counter()) > 0:
