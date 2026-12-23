@@ -1,6 +1,11 @@
 import pytest
 
-from app.fragments import has_english_or_code, has_foreign_or_code, remove_fragments
+from app.fragments import (
+    has_english_or_code,
+    has_foreign_or_code,
+    remove_fragments,
+    remove_fragments_from_stream,
+)
 
 
 @pytest.mark.parametrize(
@@ -145,3 +150,46 @@ def test_notice_accepts_foreign_words_the_user_wrote() -> None:
     # 낱말의 일부만 같거나 사용자가 쓰지 않은 글자는 걸린다
     assert has_foreign_or_code("net 해지해요", user_text)
     assert has_foreign_or_code("京東 가요", user_text)
+
+
+def _streamed(text: str, size: int, user_text: str = "") -> str:
+    chunks = [text[i : i + size] for i in range(0, len(text), size)]
+    return "".join(remove_fragments_from_stream(chunks, user_text))
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 100])
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        ("저녁=time쯤 됐네", "저녁쯤 됐네"),
+        ("오늘은 마음really은 어때?\n속fully 답답했는데", "오늘은 마음은 어때?\n속 답답했는데"),
+        ("지금 저녁${file}무렵인데", "지금 저녁무렵인데"),
+        ("잠깐 숨 고를 시간-have", "잠깐 숨 고를 시간"),
+        # 정상 표현은 어디서 잘려도 그대로다
+        *(
+            (text, text)
+            for text in (
+                "카카오talk으로 보내고 LED등 켜. 약30cm 띄우고 3kg만 넣어.",
+                "네이버.com이나 https://example.com/빨래=time?q=세탁$file 에서 봐.",
+                "불이 나면 밖으로 나가서 119에 전화해. 힘들면 109야.",
+                "번호=tel119 로 전화해.",
+                "I have\u3000it. 今日は寒い。  \n\n끝",
+                "",
+            )
+        ),
+    ],
+)
+def test_stream_reads_the_same_wherever_it_is_split(text: str, read: str, size: int) -> None:
+    assert _streamed(text, size) == read
+
+
+def test_stream_holds_only_a_possible_fragment() -> None:
+    chunks = ["밥은 ", "먹었어", "? 저녁", "really", "은", " 뭐야."]
+    out = list(remove_fragments_from_stream(chunks))
+    assert out == ["밥은 ", "먹었어", "? 저녁", "은 뭐야."]
+    # 마침표를 먼저 보냈으면 그 뒤의 조각은 놓친다. 보낸 글자와 어긋나게 고치지 않는다
+    assert list(remove_fragments_from_stream(["날씨.", "getTime()는"])) == ["날씨.", "getTime()는"]
+
+
+def test_stream_keeps_english_the_user_said() -> None:
+    assert _streamed("저녁=time쯤 됐네", 2, "time이 무슨 뜻이야?") == "저녁=time쯤 됐네"

@@ -2122,6 +2122,18 @@
             "type": "array",
             "title": "Steps",
             "description": "조리 단계 (순서대로)"
+          },
+          "cookMinutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cookminutes",
+            "description": "손질부터 완성까지 걸리는 대략의 시간(분). AI가 어림해 5분 단위로 올린 값이라 '약 N분'으로 보여 준다. 가족 레시피도 가족이 적은 값이 아니다. 모르면 null"
           }
         },
         "type": "object",
@@ -3663,6 +3675,31 @@
             "maxItems": 20,
             "title": "Familyrecipes",
             "description": "server가 넘기는 승인된 가족 레시피"
+          },
+          "maxCookMinutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1440.0,
+                "minimum": 5.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxcookminutes",
+            "description": "최대 조리 시간(분). 넣으면 cookMinutes가 이 값 이하인 요리만 준다. 가족 레시피도 같고, 시간을 어림하지 못한 요리는 뺀다. 맞는 요리가 적으면 적은 대로 준다"
+          },
+          "excludeTitles": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Excludetitles",
+            "description": "추천에서 뺄 요리 이름 (예: 최근에 추천한 요리). 앞 100자만 쓰고 띄어쓰기·문장부호·대소문자는 무시하고 비교한다. 가족 레시피도 뺀다"
           }
         },
         "type": "object",
@@ -3679,7 +3716,7 @@
             },
             "type": "array",
             "title": "Dishes",
-            "description": "가족 레시피가 먼저 온다"
+            "description": "가족 레시피가 먼저 온다. 조건에 맞는 요리가 없으면 빈 목록이다"
           }
         },
         "type": "object",

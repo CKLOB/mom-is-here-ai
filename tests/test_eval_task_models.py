@@ -1,0 +1,95 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from app.config import Settings
+from evals import task_models
+from evals.task_models import CASES, Outcome, format_report, main, measure
+
+SETTINGS = Settings(
+    _env_file=None,
+    service_token=SecretStr("t"),
+    llm_provider="ai_hub",
+    task_model="x/m",
+    clone_model="x/m",
+    opengateway_api_key=SecretStr("gateway-key"),
+)
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, status: int, content: str) -> list[httpx.Request]:
+    sent: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        usage = {"prompt_tokens": 1000, "completion_tokens": 100}
+        body: dict[str, Any] = {"choices": [{"message": {"content": content}}], "usage": usage}
+        return httpx.Response(status, json=body)
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+    )
+    return sent
+
+
+def _case(feature: str) -> task_models.Case:
+    return next(c for c in CASES if c.feature == feature)
+
+
+def test_measures_the_app_path_with_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _serve(monkeypatch, 200, '{"verdict": "APPROVE", "categories": [], "reason": null}')
+
+    out = measure(SETTINGS, "x/m", _case("tip-moderation"), (0.1, 0.5))
+
+    assert (out.error, out.expected, out.calls) == ("", True, 1)
+    assert out.cost == pytest.approx((1000 * 0.1 + 100 * 0.5) / 1e6)
+    assert json.loads(sent[0].content)["response_format"]["json_schema"]["strict"]
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "error"),
+    [(500, "", "UPSTREAM_UNAVAILABLE"), (200, "{}", "UNPARSABLE")],
+)
+@pytest.mark.parametrize("feature", ["tip-moderation", "tip-review", "chat-tasks", "guide-plan"])
+def test_failure_hidden_by_the_app_default_is_counted(
+    monkeypatch: pytest.MonkeyPatch, feature: str, status: int, content: str, error: str
+) -> None:
+    _serve(monkeypatch, status, content)
+
+    assert measure(SETTINGS, "x/m", _case(feature), None).error == error
+
+
+def test_every_case_reaches_the_model_and_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _serve(monkeypatch, 500, "")
+
+    outcomes = [measure(SETTINGS, "x/m", c, None) for c in CASES]
+
+    assert all(o.error for o in outcomes)
+    assert all(o.calls for o in outcomes)
+    assert {r.url.host for r in sent} == {"apis.opengateway.ai"}
+
+
+def test_report_counts_failures_apart() -> None:
+    good = Outcome("m", "nag", "a", 1.0, 1, 0.001, expected=True)
+    text = format_report([good, Outcome("m", "nag", "b", 3.0, 2, 0.001, error="timeout")])
+
+    assert "| m | nag | 1/2 | 1/2 | 0 | 1.5 | 2.00 / 2.80 / 3.00초 | $1.00 |" in text
+
+
+def test_dry_run_and_missing_key_send_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)  # .env를 읽지 않게 한다
+    monkeypatch.delenv("OPENGATEWAY_API_KEY", raising=False)
+    monkeypatch.delenv("AI_HUB_API_KEY", raising=False)
+    sent = _serve(monkeypatch, 200, "{}")
+
+    assert main(["--dry-run"]) == 0
+    assert main(["--baseline"]) == 1
+
+    assert not sent
+    assert "SKIP: OPENGATEWAY_API_KEY" in capsys.readouterr().out
