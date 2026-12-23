@@ -81,10 +81,10 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
     limits = httpx.Limits(keepalive_expiry=60)
     async with (
         httpx.AsyncClient(timeout=voice.TIMEOUT_SECONDS, limits=limits) as http,
-        turn_end.open_judge(settings) as finished,
+        turn_end.open_judge(settings) as judge,
     ):
         stt_settings = settings
-        if finished:
+        if judge:
             stt_settings = settings.model_copy(
                 update={"call_stt_silence_secs": service.TURN_END_STT_SILENCE_SECONDS}
             )
@@ -145,7 +145,8 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             },
             knowledge_min_score=settings.knowledge_min_score,
             family_min_score=settings.family_min_score,
-            finished=finished,
+            finished=judge.finished if judge else None,
+            cuts_in=judge.cuts_in if judge else None,
             barge_in=settings.call_barge_in,
         )
 

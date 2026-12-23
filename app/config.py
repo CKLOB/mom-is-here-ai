@@ -89,7 +89,8 @@ class Settings(BaseSettings):
     # 끝났다고 볼 최소 확률. 올리면 말을 덜 끊고 더 기다린다 (#108)
     call_turn_end_threshold: Annotated[float, Field(ge=0, le=1)] = 0.9
     # AI가 말하는 중에 온 분명한 새 말에 멈추고 답한다 (#130). 스피커폰에서 AI 목소리에 스스로
-    # 끊기지 않는지 실기기로 확인한 뒤 켠다. docs/bench/barge-in.md
+    # 끊기지 않는지 실기기로 확인한 뒤 켠다. call_turn_end도 켜져 있으면 끼어든 말인지 jev-omni에
+    # 한 번 더 묻는다 (#219). 개인정보 안내가 먼저다. docs/bench/barge-in.md
     call_barge_in: bool = False
     # 배경 소음·주변 말소리로 잘못 반응하는 것을 줄인다. include_timestamps와는 같이 켤 수
     # 없다(제공자 제약) - 쓰지 않으니 상관없다
