@@ -66,8 +66,8 @@ CUTS_IN = Question(
     "else nearby",
 )
 # 가로챘다고 볼 최소 확률. 올리면 덜 멈추고, 놓친 말은 AI의 말이 끝난 뒤 답한다
-# ponytail: 재지 않은 값이다. evals.barge_in의 문턱값 표를 보고 고친다
-CUT_IN_THRESHOLD = 0.5
+# 지어낸 말로 골랐다. 실제 전사로는 재지 않았다 (docs/bench/barge-in.md, 2026-12-23)
+CUT_IN_THRESHOLD = 0.6
 
 # 판단을 기다리는 상한. 넘으면 덜 끝난 것으로 본다
 _WAIT_SECONDS = 0.4
