@@ -63,6 +63,33 @@ _PATTERNS: list[tuple[PiiType, re.Pattern[str]]] = [
 
 _ACCOUNT_DIGITS = range(10, 15)
 
+# 영어·일본어 글의 전화번호와 주소. 오탐이 더 많아 자동 판정(moderation)에서만 켠다
+_OVERSEAS: list[tuple[PiiType, re.Pattern[str]]] = [
+    (
+        "phone",
+        re.compile(
+            # +81 90-1234-5678, (415) 555-1234, 090-1234-5678, 09012345678
+            rf"(?<![\d+])(?:\+\d{{1,3}}{_SEP}\(?\d{{1,4}}\)?(?:{_SEP}\d{{2,4}}){{2,3}}"
+            r"|\(?[2-9]\d{2}\)?[ .-]\d{3}[ .-]\d{4}"
+            r"|\(?0\d{1,3}\)?[ .-]?\d{2,4}[ .-]\d{4}"
+            r"|0[789]0\d{8})(?!\d)"
+        ),
+    ),
+    (
+        "address",
+        re.compile(
+            # 123 Main Street, 〒150-0001, 神南1丁目2-3, 渋谷区神南1-2-3
+            r"\b\d{1,5} (?:[A-Z][A-Za-z.]{0,20} ){1,3}"
+            r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln)\b"
+            r"|〒 ?\d{3}-\d{4}"
+            r"|[一-龥ぁ-んァ-ヶ]{1,12}\d{1,4}(?:丁目|番地)[\d番地号-]*"
+            r"|[市区町村][一-龥ぁ-んァ-ヶ]{0,10}\d{1,4}-\d{1,4}(?:-\d{1,4})?"
+        ),
+    ),
+]
+# 계좌번호 패턴이 해외 전화번호를 먼저 가져가지 않게 앞에 둔다
+_WITH_OVERSEAS = [*_PATTERNS[:3], *_OVERSEAS, *_PATTERNS[3:]]
+
 
 @dataclass(frozen=True)
 class Pii:
@@ -71,10 +98,13 @@ class Pii:
     end: int
 
 
-def find_pii(text: str) -> list[Pii]:
-    """개인정보 위치를 글 순서대로 찾는다. 오프셋은 text의 문자(코드 포인트) 인덱스다."""
+def find_pii(text: str, *, overseas: bool = False) -> list[Pii]:
+    """개인정보 위치를 글 순서대로 찾는다. 오프셋은 text의 문자(코드 포인트) 인덱스다.
+
+    overseas면 영어·일본어 글의 전화번호와 주소도 찾는다.
+    """
     found: list[Pii] = []
-    for kind, pattern in _PATTERNS:
+    for kind, pattern in _WITH_OVERSEAS if overseas else _PATTERNS:
         for m in pattern.finditer(text):
             if kind == "account" and sum(c.isdigit() for c in m.group()) not in _ACCOUNT_DIGITS:
                 continue
