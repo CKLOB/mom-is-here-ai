@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import selectors
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,12 +15,15 @@ import pytest
 from anthropic.types import MessageParam
 from pydantic import SecretStr, ValidationError
 
+from app.actions.results import ActionResult
+from app.actions.schemas import ActionCommand, PlanRequest
 from app.calls import service, turn_end
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
 from app.calls.service import Call, CallDeps, CallSummary
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
+from app.chat.schemas import TaskCandidate
 from app.chat.service import prompt
 from app.config import Settings
 from app.errors import ProblemError
@@ -69,6 +72,10 @@ class Talk:
     closed: list[float] = field(default_factory=list)
     open_streams: int = 0
     most_streams: int = 0
+    # 명령을 물은 시각과 요청, server에 보낸 시각과 명령, 그 결과를 받은 시각 (#226)
+    planned: list[tuple[float, PlanRequest]] = field(default_factory=list)
+    acted: list[tuple[float, list[str]]] = field(default_factory=list)
+    settled: list[float] = field(default_factory=list)
     call: Any = field(default=None, compare=False)
 
     @property
@@ -105,21 +112,41 @@ def talk(
     tail_seconds: float = 0.0,
     chunk_seconds: float = 0.0,
     context: CallContext | None = None,
+    plan: Callable[[PlanRequest], list[ActionCommand]] | None = None,
+    plan_seconds: float = 0.0,
+    acts: list[tuple[float, list[ActionResult] | None]] | None = None,
+    can_act: bool = True,
+    tasks: list[str] | None = None,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
     judge가 있으면 실제 판단 클라이언트를 이 가짜 전송으로 쓴다. cut_ins는 끼어든 말인지 물을 때마다
     (걸리는 초, 판단)이고 None이면 묻지 않는다. interrupt_seconds는 앱에 멈춤을 보내는 시간이다.
     failures는 재시도 가능한 오류로 실패할 답변 생성의 차례(0부터)이고, tail_seconds는 답을 다 준 뒤
-    스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다."""
+    스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다.
+    plan은 말을 명령으로 바꾸는 함수이고, acts는 server가 명령을 받을 때마다 (걸리는 초, 결과)다.
+    tasks는 요약 모델이 낼 할 일이다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         if search_seconds and func is prompt:
             await asyncio.sleep(search_seconds)
+        if func is planner:
+            result.planned.append((now(), args[0]))
+            await asyncio.sleep(plan_seconds)
         return func(*args, **kwargs)
 
+    def planner(req: PlanRequest) -> list[ActionCommand]:
+        assert plan is not None
+        return plan(req)
+
+    def now() -> float:
+        return round(asyncio.get_running_loop().time() - began, 2)
+
+    began = 0.0
+
     async def main() -> None:
+        nonlocal began
         loop = asyncio.get_running_loop()
         monkeypatch.setattr(service, "time", SimpleNamespace(perf_counter=loop.time))
         monkeypatch.setattr(asyncio, "to_thread", inline)
@@ -127,6 +154,7 @@ def talk(
         left = iter(verdicts or [])
         answers = iter(replies or [])
         cut_in_verdicts = iter(cut_ins or [])
+        outcomes = iter(acts or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -179,9 +207,17 @@ def talk(
             await asyncio.sleep(seconds)
             return verdict
 
+        async def act(sid: str, commands: Sequence[ActionCommand]) -> list[ActionResult] | None:
+            result.acted.append((now(), [c.kind for c in commands]))
+            seconds, outcome = next(outcomes)
+            await asyncio.sleep(seconds)
+            result.settled.append(now())
+            return outcome
+
         def summarize(system: str, prompt: str) -> CallSummary:
             result.summarized.append(prompt)
-            return CallSummary(summary="요약", tasks=[])
+            found = [TaskCandidate(title=t) for t in tasks or []]
+            return CallSummary(summary="요약", tasks=found)
 
         steps = iter([*(controls or []), (end, "end")])
 
@@ -212,6 +248,7 @@ def talk(
                 jti="j",
                 language=language,
                 check_in=check_in,
+                can_act=can_act and plan is not None,
             ),
             CallDeps(
                 transcribe=transcribe,
@@ -223,6 +260,8 @@ def talk(
                 barge_in=barge_in,
                 early=early,
                 cuts_in=None if cut_ins is None else cuts_in,
+                plan=planner if plan else None,
+                act=act if plan else None,
             ),
             max_seconds,
         )

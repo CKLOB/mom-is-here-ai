@@ -14,7 +14,7 @@ import re
 import time
 import unicodedata
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +28,16 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.actions.results import (
+    CHECK_APP_LINE,
+    ActionResult,
+    fixed_answer,
+    is_done,
+    mentions,
+    results_prompt,
+)
+from app.actions.schemas import ActionCommand, PlanRequest
+from app.calls.act import NOT_DONE, Act, names, readable, tells
 from app.calls.memo import CallMemo, keep
 from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
 from app.calls.schemas import (
@@ -130,6 +140,10 @@ class CallDeps:
     cuts_in: CutsIn | None = None
     # 요약을 남기는 통화에서 summarize 대신 쓴다. 정한 일과 기억할 음식까지 한 번에 뽑는다
     summarize_memo: Callable[[str, str, type[CallMemoDraft]], CallMemoDraft | None] | None = None
+    # 말을 명령으로 바꾸고(동기 호출이라 스레드에서 부른다) server에 실행해 달라고 한다 (#226).
+    # 티켓 canAct까지 셋이 모두 있어야 쓴다
+    plan: Callable[[PlanRequest], list[ActionCommand]] | None = None
+    act: Act | None = None
 
 
 CALL_RULE = (
@@ -306,6 +320,11 @@ _MEMO = (
     "이어 쓰려고 보관한다. 병명·약·상담 내용, 돈 문제의 자세한 사정, 비밀번호·계좌·주소·전화번호, "
     "다른 사람의 사적인 일은 적지 않는다."
 )
+# 앱에 시킨 일이 있던 통화의 요약에 붙인다 (#226)
+_ALREADY_DID = (
+    " 통화 중에 앱에 시킨 일은 앱이 이미 처리했으니 tasks와 decisions에 넣지 않는다. summary에는 "
+    "앱이 한 일을 통화에 적힌 대로만 쓴다."
+)
 # 최대 통화 시간에 닿으면 읽는 고정 문장. 존댓말로 남아 있으면 반말 페르소나 뒤에 갑자기
 # 다른 사람처럼 들린다(#110) - 다른 고정 문장들과 같이 반말로 맞춘다
 CLOSING: dict[Language, str] = {
@@ -326,6 +345,9 @@ RETRY: dict[Language, str] = {
     "en": "Sorry, I couldn't get my answer out. Could you say that again?",
     "ja": "ごめん、今うまく答えられなかった。もう一回言ってくれる？",
 }
+# 명령을 알아듣거나 실행하느라 오래 조용할 때 내는 소리 (#226). 했다고도 하겠다고도 하지 않는다.
+# "잠깐만"은 쓰지 않는다. 에코로 돌아오면 멈춤 말(_STOP_WORD)이라 AI가 제 말을 끊는다
+FILLER: dict[Language, str] = {"ko": "음, 보자.", "en": "Let me see.", "ja": "えっとね。"}
 # 위험 신호가 있는 통화에서 답을 만들지 못했을 때 RETRY 대신 읽는 고정 문장. 119가 필요한
 # 사람에게 다시 말해 달라고만 하지 않는다
 DANGER_RETRY: dict[Language, str] = {
@@ -622,6 +644,8 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
         *CHECK_IN.values(),
+        *FILLER.values(),
+        *CHECK_APP_LINE.values(),
     }
 )
 
@@ -632,6 +656,17 @@ CHECK_IN_TIMEOUT_SECONDS = 4.0
 MAX_REPLY_FAILURES = 3
 # 재생이 끝나고 이 시간 안에 온 확정 전사까지 AI 음성의 에코인지 본다. VAD 확정이 늦게 온다
 ECHO_SECONDS = 3.0
+# 말을 명령으로 바꾸는 것을 기다리는 상한. 넘으면 시킨 일을 못 했다고 한다. 실제로 p50 1.3초,
+# p95 2.3초다 (#225의 실제 모델 시험)
+_PLAN_SECONDS = 4.0
+# 앱이 한 일을 말하는 답을 기다리는 상한. 다 받아야 견줄 수 있다. 넘으면 고정 문장을 쓴다
+_TELL_SECONDS = 4.0
+# 명령을 처리하느라 확정 전사부터 이만큼 조용하면 FILLER를 낸다
+_FILLER_SECONDS = 1.5
+# 확인을 묻는 말의 재생이 끝나고 이만큼 지난 뒤 들리기 시작한 말만 그 답으로 본다. 부분 전사는
+# 말보다 늦게 오므로, 그 전에 온 것은 묻는 중에 시작한 맞장구나 에코일 수 있다
+# ponytail: 재지 않은 값이다. 빠른 "응"이 버려지면 줄인다 (docs/bench/call-actions.md)
+_ANSWER_GAP_SECONDS = 0.3
 # 이보다 짧은 전사(공백·문장부호 제외 글자 수)는 AI 말에 들어 있어도 사용자의 되물음으로 본다
 _ECHO_MIN_LETTERS: dict[Language, int] = {"ko": 8, "en": 20, "ja": 8}
 # 에코로 볼 때 허용하는 전사 오류. 글자 10개마다 하나
@@ -1080,6 +1115,10 @@ class _Made(NamedTuple):
 _DraftKey = tuple[str, list[ChatTurn], bool]
 
 
+# 말을 명령으로 바꾸는 태스크. 바꾸지 못했으면 None이다
+type _Planning = asyncio.Task[list[ActionCommand] | None]
+
+
 class _Draft:
     """말이 끝났다고 확정되기 전에 미리 만드는 답 하나 (#218).
 
@@ -1242,6 +1281,27 @@ class Call:
         self._draft: _Draft | None = None
         self._thrown_away = 0
         self._draft_search: asyncio.Task[_Made] | None = None
+        # 말로 앱 바꾸기 (#226). 셋이 모두 있어야 켜진다
+        self._can_act = bool(ticket.can_act and deps.plan and deps.act)
+        # 말이 끝났는지 판단하는 동안 미리 묻는 명령: 말, 그 전까지의 기록, 태스크(실패하면 None)
+        self._plan: tuple[str, list[ChatTurn], _Planning] | None = None
+        # server에 보낸 요청과, 지금 답하는 말로 보냈는지. 끼어들거나 통화가 끝나도 취소하지 않는다
+        self._acting: asyncio.Task[None] | None = None
+        self._acted = False
+        # 지금까지 나간 소리가 FILLER뿐인지
+        self._only_filler = False
+        # 아직 끝까지 들려주지 못한 결과의 문장들과, 끝까지 묻지 못한 확인
+        self._untold: list[str] = []
+        self._unasked = ""
+        # 끝까지 물은 확인과 그 재생이 끝난 시각. 바로 다음 말만 답으로 본다
+        self._asked = ""
+        self._asked_until = 0.0
+        self._can_undo = False
+        # 앱이 한 일의 이름들. 요약에서 다시 제안하지 않는다
+        self._did: list[str] = []
+        # 지금 듣는 말의 첫 부분 전사 시각과, 답할 말에 AI 말의 짧은 에코가 섞였을 수 있는지
+        self._voice_from = 0.0
+        self._echoed = False
         # 침묵 감지 기준 시각. 사용자가 말하거나 AI가 말을 마치면 뒤로 민다
         self._last_activity = time.perf_counter()
         # 자해·자살 위험 신호가 있었는지. 있으면 침묵으로 자동 종료하지 않는다. 저장하지 않는다
@@ -1378,6 +1438,7 @@ class Call:
             async for pcm in self._speak_safely(SILENCE_END[self.language]):
                 await self.ws.send_bytes(pcm)
         # end: 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
+        await self.finish_acting()
         self._close_history()
         await _send(self.ws, await self._summary(self.history))
         await self.ws.close()
@@ -1388,6 +1449,8 @@ class Call:
         now = time.perf_counter()
         self.said = [(text, end) for text, end in self.said if end <= now]
         self._record_said()
+        self.history += [ChatTurn(role="assistant", content=line) for line in self._untold]
+        self._untold = []
         if left := self._join(self._held, self._cut_in):
             self.history.append(ChatTurn(role="user", content=left[:2000]))
 
@@ -1489,6 +1552,9 @@ class Call:
         if not any(t.role == "user" for t in turns):
             return empty
         lines = "\n".join(f"{'사용자' if t.role == 'user' else 'AI'}: {t.content}" for t in turns)
+        did = " ".join(self._did)
+        if did:
+            rules += _ALREADY_DID
         try:
             out = await asyncio.to_thread(
                 summarize,
@@ -1508,12 +1574,16 @@ class Call:
             task_candidates=[
                 t
                 for t in out.tasks
-                if t.title.strip() and not chat.blocked(t.title, language=self.language)
+                if t.title.strip()
+                and not chat.blocked(t.title, language=self.language)
+                and not mentions(t.title, did)
             ][:3],
         )
         found = out.decisions if isinstance(out, CallMemoDraft) and message.summary else []
         decisions = [
-            d.strip() for d in found if d.strip() and not chat.blocked(d, language=self.language)
+            d.strip()
+            for d in found
+            if d.strip() and not chat.blocked(d, language=self.language) and not mentions(d, did)
         ]
         foods = out.memories if isinstance(out, CallMemoFoodDraft) else None
         return message, decisions[:5], foods or []
@@ -1654,6 +1724,7 @@ class Call:
         """사용자가 끼어들었다. AI의 말을 멈추고, 아직 답하지 못한 말은 _held에 두어 끼어든 말과
         함께 답하게 한다."""
         question, waiting, owed = self._question, self._pending_text or "", self._owed
+        answered = self._audible and not self._only_filler
         stt_ms = self._stt_ms
         await self._interrupt()
         self._stt_ms = stt_ms
@@ -1661,9 +1732,10 @@ class Call:
         owed = (owed | emergency_numbers(expose_danger(question))).difference(heard)
         # 앞말과 합치면 "불이 나면 어떡해"에 가려질 수 있어 끼어든 말에 필요한 번호는 따로도 남긴다
         self._owed = owed | emergency_numbers(expose_danger(text))
-        self._was_cut = self._audible
-        if self._audible:
-            question = ""  # 이미 답을 듣던 말이다. 다시 묻지 않는다
+        self._was_cut = answered
+        if answered or self._acted:
+            # 이미 답을 듣던 말이거나 실행해 달라고 보낸 말이다. 다시 묻거나 두 번 실행하지 않는다
+            question = ""
         elif question and self.history[-1:] == [ChatTurn(role="user", content=question)]:
             self.history.pop()
         self._held = self._join(question, waiting)
@@ -1671,9 +1743,10 @@ class Call:
 
     def _past(self) -> list[ChatTurn]:
         """지금까지의 기록. 아직 기록으로 옮기지 않은 방금 한 답도 넣는다."""
-        if not self.said:
+        said = [text for text, _ in self.said if text not in FILLER.values()]
+        if not said:
             return [*self.history]
-        content = " ".join(text for text, _ in self.said)[:4000]
+        content = " ".join(said)[:4000]
         return [*self.history, ChatTurn(role="assistant", content=content)]
 
     def _record_said(self) -> None:
@@ -1742,11 +1815,12 @@ class Call:
                     # 초기화해서 말하는 중에 침묵 안내나 종료로 끼어들지 않게 한다
                     self._last_activity = self._voice_to
                     if self._voice_over is None:
-                        self._voice_over = self._answering_aloud()
+                        self._voice_over, self._voice_from = self._answering_aloud(), now
                     await self._hear_partial(text)
                 continue
             agreed, self._agreed, self._partial = self._agreed, False, ""
             stt_ms = self._partial_ms()
+            began = self._began()
             over = self._talked_over()
             if not text:
                 self._keep_deadline()
@@ -1762,6 +1836,18 @@ class Call:
             if over and verdict != "stop" and not self._must_hear(text):
                 logger.info("AI가 말하는 중에 시작된 말을 버린다 sid=%s", self.ticket.sid)
                 continue
+            echoed = self._can_act and self._short_echo(text)
+            if echoed and _letters(text) in _letters(FILLER[self.language]):
+                continue
+            early = began < self.playing_until + _ANSWER_GAP_SECONDS
+            if self._awaiting():
+                if echoed or (early and verdict == "drop"):
+                    logger.info("확인을 묻는 중에 시작된 맞장구나 에코를 버린다")
+                    self._keep_deadline()
+                    continue
+                if early:
+                    self._asked = ""
+            echoed = echoed and early
             if self._speaking():
                 if self.deps.barge_in and _REACTION[self.language].fullmatch(_letters(text)):
                     verdict = "drop"
@@ -1778,6 +1864,7 @@ class Call:
                         f"{self._pending_text} {text}" if self._pending_text else text
                     )
                     self._note_partials(stt_ms)
+                    self._echoed |= echoed
                     if asks:
                         self._stop_judging()
                         judging = self._judge_final(text, time.perf_counter())
@@ -1789,6 +1876,7 @@ class Call:
                 self._stay_stopped()
                 continue
             self._cut_in = ""
+            self._echoed |= echoed
             self._note_partials(stt_ms)
             self._last_activity = time.perf_counter()
             if self.deps.finished:
@@ -1820,8 +1908,8 @@ class Call:
             self._stt_ms["부분간격"] = longest
 
     def _answering_aloud(self) -> bool:
-        """답변 소리가 나가는 중인지. 시작 안내 중이거나 답을 만드는 중이면 아니다."""
-        return self._audible and self._speaking()
+        """답변 소리가 나가는 중인지. 시작 안내 중이거나 답을 만드는 중(FILLER 포함)이면 아니다."""
+        return self._audible and not self._only_filler and self._speaking()
 
     def _talked_over(self) -> bool:
         """끼어들기가 꺼져 있을 때, 방금 확정된 말이 AI가 답하는 중에 시작됐는지. 답이 끝난 뒤로도
@@ -1832,6 +1920,24 @@ class Call:
         if over is None:
             return self._answering_aloud()
         return over and self._voice_to <= self.playing_until + 1.0
+
+    def _began(self) -> float:
+        """방금 확정된 말이 들리기 시작한 때. 부분 전사가 없었으면 말이 끝났을 때로 어림한다."""
+        if self._voice_over is not None:
+            return self._voice_from
+        silence = TURN_END_STT_SILENCE_SECONDS if self.deps.finished else _HOLD_SILENCE_SECONDS
+        return time.perf_counter() - silence
+
+    def _short_echo(self, text: str) -> bool:
+        """is_echo가 보지 않는 짧은 말이 AI가 방금 한 말에 그대로 들어 있는지. "지워도 돼"가 돌아와
+        확인이 되거나 "빨래 다 했어"가 돌아와 완료가 되면 안 된다. "응"은 낱말 속에도 있어 보지
+        않는다."""
+        said = _letters(text)
+        return len(said) >= 3 and self._echo_window() and said in _letters(" ".join(self.spoken))
+
+    def _awaiting(self) -> str:
+        """지금 하는 말이 답이 될 수 있는 확인. 그 뒤에 다른 소리(침묵 안내 등)를 냈으면 없다."""
+        return self._asked if self.playing_until == self._asked_until else ""
 
     def _must_hear(self, text: str) -> bool:
         return (
@@ -1960,13 +2066,20 @@ class Call:
         self._drop_draft()
         if not self.deps.early or self._thrown_away >= _MAX_THROWN_AWAY:
             return
-        self._draft = draft = _Draft()
-        draft.task = self.group.create_task(self._make(draft, self._held))
+        past = self._past()
+        self._draft_now(self._held, past, self._was_cut)
+        if task := self._start_plan(self._held[:2000], past):
+            self._plan = (self._held[:2000], past, task)
 
-    async def _make(self, draft: _Draft, text: str) -> None:
+    def _draft_now(self, text: str, past: list[ChatTurn], was_cut: bool) -> _Draft:
+        assert self.group is not None
+        self._draft = draft = _Draft()
+        draft.task = self.group.create_task(self._make(draft, text, past, was_cut))
+        return draft
+
+    async def _make(self, draft: _Draft, text: str, past: list[ChatTurn], was_cut: bool) -> None:
         if self._draft_search and not self._draft_search.done():
             return  # 버린 검색이 아직 스레드와 DB 연결을 쥐고 있다. 더 쌓지 않는다
-        past, was_cut = self._past(), self._was_cut
         req = self._request(text, past)
         draft.key = (req.message, past, was_cut)
         draft.started_at = time.perf_counter()
@@ -1989,7 +2102,10 @@ class Call:
         draft.set_ready()
 
     def _drop_draft(self) -> None:
-        """미리 만들던 답을 멈춘다. 쓰지 않았으면 버린 것으로 센다."""
+        """미리 만들던 답과 미리 묻던 명령을 멈춘다. 쓰지 않은 답은 버린 것으로 센다."""
+        if self._plan:
+            self._plan[2].cancel()
+            self._plan = None
         draft, self._draft = self._draft, None
         if draft is None:
             return
@@ -2006,6 +2122,124 @@ class Call:
             return draft
         self._drop_draft()
         return None
+
+    def _start_plan(self, text: str, past: Sequence[ChatTurn]) -> _Planning | None:
+        """이번 말이 시킨 일을 묻기 시작한다. 묻기만 하고 아무것도 바꾸지 않는다. 통화에서 plan을
+        부르는 곳은 여기뿐이다. 위급한 말은 plan이 거르고, 자해 신호가 있던 통화면 묻지도 않는다."""
+        if not self._can_act or self._echoed or self._crisis:
+            return None
+        if has_self_harm([*self.ctx.history, *past]):
+            return None
+        req = PlanRequest(
+            message=text,
+            history=list(past[-20:]),
+            now=_now(),
+            pending=self._awaiting()[:1000] or None,
+            can_undo=self._can_undo or (self._acting is not None and not self._acting.done()),
+        )
+        plan = self.deps.plan
+        assert plan and self.group
+
+        async def ask() -> list[ActionCommand] | None:
+            try:
+                async with asyncio.timeout(_PLAN_SECONDS):
+                    return await asyncio.to_thread(plan, req)
+            except Exception as e:  # noqa: BLE001 - 통화는 이어진다. 본문에는 말이 섞일 수 있다
+                logger.warning("통화의 말을 명령으로 바꾸지 못했다 %s", type(e).__name__)
+                return None
+
+        return self.group.create_task(ask())
+
+    def _take_plan(self, message: str, past: list[ChatTurn]) -> _Planning | None:
+        """확정된 말의 명령. 미리 묻던 것이 같은 말이면 그것을, 아니면 지금 묻는다."""
+        plan, self._plan = self._plan, None
+        if plan and plan[:2] == (message, past):
+            return plan[2]
+        if plan:
+            plan[2].cancel()
+        return self._start_plan(message, past)
+
+    async def _send_orders(self, orders: list[ActionCommand]) -> list[ActionResult]:
+        """server에 실행해 달라고 하고 결과를 받는다. 이 턴이 끊겨도 요청은 끝까지 두고 결과를
+        _settle이 남긴다. 했는지 알 수 없으면 빈 목록이다."""
+        results: list[ActionResult] = []
+
+        async def run(before: asyncio.Task[None] | None) -> None:
+            if before:  # 앞 요청이 끝난 뒤에 보내야 되돌리기와 확인이 그 결과를 본다
+                await before
+            assert self.deps.act
+            outcome = await self.deps.act(self.ticket.sid, orders)
+            self._settle(orders, outcome)
+            results.extend(outcome or [])
+
+        self._acted = True
+        # TaskGroup에 넣으면 통화가 끝날 때 취소된다
+        self._acting = asyncio.create_task(run(self._acting))
+        await asyncio.shield(self._acting)
+        return results
+
+    def _settle(self, orders: Sequence[ActionCommand], results: list[ActionResult] | None) -> None:
+        """결과를 통화 상태에 남긴다. 들려주기 전까지 _untold와 _unasked에 둔다."""
+        # 새 명령이 가면 server는 앞의 확인 대기를 취소한다
+        self._unasked = ""
+        self._can_undo = any(is_done(r) and r.undoable for r in results or [])
+        if results is None:
+            self._untold.append(CHECK_APP_LINE[self.language])
+            self._did += [o.title for o in orders if o.title]
+            return
+        asks = [r for r in results if r.status == "NEEDS_CONFIRM"]
+        if rest := [r for r in results if r.status != "NEEDS_CONFIRM"]:
+            self._untold.append(self._fixed(rest))
+        if asks:
+            self._unasked = self._fixed(asks)
+        self._did += [n for r in results if is_done(r) for n in names(r)]
+
+    async def finish_acting(self) -> None:
+        """통화가 끝나도 보낸 요청의 결과는 받는다. 상한은 act가 둔다."""
+        if self._acting:
+            await self._acting
+
+    def _fixed(self, results: Sequence[ActionResult]) -> str:
+        """결과로 만든 고정 문장. 이름에 금지 표현이 있으면 앱에서 확인해 달라고 한다."""
+        text = readable(fixed_answer(results, self.language))
+        if chat.blocked(text, self.quotes, self.language) or _SEXUAL[self.language].search(text):
+            return CHECK_APP_LINE[self.language]
+        return text
+
+    async def _tell(
+        self, req: ChatRequest, past: Sequence[ChatTurn], was_cut: bool, results: list[ActionResult]
+    ) -> str:
+        """앱이 한 일을 말하는 답. 다 받아 결과와 견주고, 다르거나 빠진 것이 있거나 늦으면 고정
+        문장을 쓴다. 되돌리기는 모델이 거꾸로 말하는 일이 있어 늘 고정 문장이다."""
+        fixed = self._fixed(results)
+        if any(r.kind == "UNDO" for r in results):
+            return fixed
+        req = req.model_copy(update={"action_results": results})
+        try:
+            async with asyncio.timeout(_TELL_SECONDS):
+                made = await self._prepare(req, past, was_cut)
+                system = "\n\n".join([made.system, *results_prompt(results)]) + self.prompt_tail
+                text = "".join([c async for c in self.deps.reply(system, made.messages)])
+        except (ProblemError, TimeoutError) as e:
+            logger.warning("앱이 한 일의 답을 만들지 못했다 %s", type(e).__name__)
+            return fixed
+        text = chat.strip_markdown(text).strip()
+        if self.language == "ko":
+            text = remove_fragments(text, self._user_text(), system).strip()
+        known = ALLOWED | known_numbers([r.text for r in results])
+        done, rest = split_sentences(text, self.language)
+        if (
+            not tells(text, results, _now())
+            or chat.blocked(text, self.quotes, self.language)
+            or _SEXUAL[self.language].search(text)
+            or vet_numbers(text, known=known) is None
+            or self.language == "ko"
+            and any(clean_or_none(s, made.rules_text) != s for s in [*done, rest] if s.strip())
+        ):
+            logger.warning("답이 앱의 결과와 달라 고정 문장으로 바꾼다")
+            return fixed
+        self._family_ids.update(f.id for f in made.family)
+        return text
 
     async def _reply(self, chunks: AsyncIterator[str]) -> AsyncIterator[str]:
         """답변 조각. 재시도 가능한 생성 오류면 reply_failures만 늘리고 거기서 끝낸다.
@@ -2126,7 +2360,10 @@ class Call:
             if not check_in:
                 self.history.append(ChatTurn(role="user", content=req.message))
             self._question, self._audible = "" if check_in else req.message, False
+            self._acted = self._only_filler = False
             was_cut, self._was_cut = self._was_cut, False
+            planning = None if check_in else self._take_plan(req.message, past)
+            self._asked, self._echoed = "", False
 
             batch = ""
             # batch를 이루는 원래 문장들. 끼어들기로 중간에 잘려도 실제로 들은 문장만
@@ -2211,6 +2448,28 @@ class Call:
                     await flush(force=False)
                 return True
 
+            async def say_all(text: str) -> None:
+                done, rest = split_sentences(text, self.language)
+                for sentence in [*done, rest]:
+                    await say(sentence)
+                await flush(force=True)
+
+            async def unless_quiet[T](work: Awaitable[T], since: float = heard_at) -> T:
+                """work를 기다린다. 아직 소리를 내지 않았고 너무 오래 조용하면 FILLER를 낸다."""
+                nonlocal least
+                task = asyncio.ensure_future(work)
+                try:
+                    if not self._audible:
+                        left = since + _FILLER_SECONDS - time.perf_counter()
+                        waited, _ = await asyncio.wait({task}, timeout=max(0.0, left))
+                        if not waited:
+                            self._only_filler = True
+                            await say_all(FILLER[self.language])
+                            least = _TTS_FIRST_BATCH_MIN_LETTERS
+                    return await task
+                finally:
+                    task.cancel()
+
             draft = None if check_in else self._take_draft(req.message, past, was_cut)
             if draft:
                 # 답한 말이 마지막으로 확정된 때부터 잰다
@@ -2218,8 +2477,45 @@ class Call:
             early["버림"], self._thrown_away = self._thrown_away, 0
             early |= self._stt_ms
             self._stt_ms = {}
+            results: list[ActionResult] = []
+            answer = question = ""
+            told: list[str] = []
+            if planning:
+                began = heard_at
+                if not draft and self.deps.early and not planning.done():
+                    # 시킨 일이 없을 때 늦지 않게 답을 함께 만든다
+                    draft = self._draft_now(req.message, past, was_cut)
+                    draft.used = True
+                spent = {"명령": 0, "명령대기": 0}
+                since = time.perf_counter()
+                orders = await unless_quiet(planning)
+                now = time.perf_counter()
+                spent["명령"] = round((now - began) * 1000)
+                if draft and draft.ready.is_set():
+                    since = max(since, draft.ready_at + draft.delay)
+                if not (draft and not draft.ready.is_set()):
+                    spent["명령대기"] = round(max(0.0, now - since) * 1000)
+                if orders != [] or (draft and not draft.key):
+                    self._drop_draft()
+                    draft = None
+                if orders is None:
+                    results = [NOT_DONE]
+                    self._unasked = ""
+                    self._untold.append(self._fixed(results))
+                elif orders:
+                    results = await unless_quiet(self._send_orders(orders))
+                    spent["실행"] = round((time.perf_counter() - began) * 1000)
+                    question = self._unasked
+                if results:
+                    answer = await unless_quiet(self._tell(req, past, was_cut, results))
+                    spent["답"] = round((time.perf_counter() - began) * 1000)
+                parts = " ".join(f"{k}={ms}" for k, ms in spent.items())
+                logger.info("통화 명령 지연 %s 뜸=%s", parts, self._only_filler)
+            acted = self._acted or bool(results)
             if draft:
                 made = await draft.made()
+            elif acted:
+                made = _Made("", [], [], [], "")
             else:
                 made = await self._prepare(req, past, was_cut, check_in=check_in)
             system, messages, hits, family, rules_text = made
@@ -2388,9 +2684,20 @@ class Call:
                 await flush(force=True)
                 return said_any, leaked_before, leaked_after, had_failure
 
+            self._only_filler = False
+            # 지난번에 끝까지 들려주지 못한 결과를 먼저 말한다. 위급한 말에는 미룬다
+            calm = harmed is None and not emergency_numbers(expose_danger(req.message))
+            if calm and self._untold:
+                told = [*self._untold]
+                mine = self._fixed([r for r in results if r.status != "NEEDS_CONFIRM"])
+                await say_all(" ".join(t for t in told if not answer or t != mine))
             try:
-                said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                    system, messages, check_in, rules_text, known, talking, harmed, draft
+                said_any, leaked_before, _leaked_after, had_failure = (
+                    (True, False, False, False)
+                    if acted
+                    else await generate_once(
+                        system, messages, check_in, rules_text, known, talking, harmed, draft
+                    )
                 )
                 self._drop_draft()  # 유출로 멈췄으면 남은 생성도 끊는다
                 if leaked_before:
@@ -2409,6 +2716,14 @@ class Call:
                 await say(self._retry_line(danger))
                 said_any = True
                 had_failure = False
+            if answer:
+                await say_all(answer)
+            elif calm and not acted:
+                # 답하는 사이에 저장된 결과를 잇고, 끝까지 묻지 못한 확인은 한 번만 다시 묻는다
+                late = [t for t in self._untold if t not in told]
+                told += late
+                question, self._unasked = self._unasked, ""
+                await say_all(" ".join([*late, question]))
             if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
                 await say(self._retry_line(danger))
@@ -2435,6 +2750,11 @@ class Call:
             # 재생이 끝날 때까지 턴을 이어 그동안 온 질문도 받는다
             await self._play_out()
             self._question, self._owed = "", set[str]()
+            self._untold = [t for t in self._untold if t not in told]
+            if question:
+                self._unasked = ""
+            if not line and not self._pending_text:
+                self._asked, self._asked_until = question, self.playing_until
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
             heard_at = time.perf_counter()
@@ -2462,6 +2782,7 @@ async def run_call(
             ProblemError(500, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다."),
             call.unheard_safety_line(),
         )
+    await call.finish_acting()
     try:
         await call.keep_memo()
     except Exception as e:  # noqa: BLE001 - 통화는 끝났다. 내용이 남지 않게 종류만 적는다

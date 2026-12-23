@@ -1,0 +1,593 @@
+"""통화에서 말로 앱 바꾸기 (#226). 시각은 가짜 시계로 재고 server와 모델은 부르지 않는다."""
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from app.actions import service as actions
+from app.actions.results import CHECK_APP_LINE, ActionResult
+from app.actions.schemas import ActionCommand, PlanRequest
+from app.calls import act as calls_act
+from app.calls import service
+from app.calls.act import NOT_DONE, open_server
+from app.calls.router import get_call_deps
+from app.calls.speech_text import to_speech
+from app.chat.schemas import ChatTurn
+from app.config import Settings
+from app.errors import ProblemError
+from tests.calls.test_turn_end import Talk, talk
+
+ORDER = "우유 장보기에 넣어줘"
+DELETE = "우유 장보기에서 지워줘"
+CHAT = "우유 어디 둬"
+
+
+def result(kind: str, status: str, text: str = "", **patch: Any) -> ActionResult:
+    return ActionResult.model_validate({"kind": kind, "status": status, "text": text} | patch)
+
+
+MILK = result("ADD_SHOPPING", "DONE", "'우유'를 장보기에 추가했어요.", undoable=True)
+ASK = result("DELETE_SHOPPING", "NEEDS_CONFIRM", "'우유' 장보기 항목을 지울까요?")
+DELETED = result("CONFIRM", "DONE", "'우유' 장보기 항목을 지웠어요.", undoable=True)
+DENTIST = result(
+    "ADD_EVENT", "DONE", "'치과'(12월 24일 15:00~16:00) 일정을 추가했어요.", undoable=True
+)
+
+
+def fake_plan(req: PlanRequest) -> list[ActionCommand]:
+    """확인과 되돌리기는 실제 규칙을 쓰고, 모델 대신 "넣어"와 "지워"만 알아듣는다."""
+    if (decided := actions.by_rule(req)) is not None:
+        return decided
+    if "지워" in req.message:
+        return [ActionCommand(kind="DELETE_SHOPPING", title="우유")]
+    if "넣어" in req.message:
+        return [ActionCommand(kind="ADD_SHOPPING", title="우유")]
+    return []
+
+
+def order(
+    monkeypatch: pytest.MonkeyPatch,
+    script: list[tuple[float, str]],
+    *,
+    verdicts: list[tuple[float, bool]] | None = None,
+    plan: Callable[[PlanRequest], list[ActionCommand]] = fake_plan,
+    **kwargs: Any,
+) -> Talk:
+    finals = sum(not text.startswith("…") for _, text in script)
+    verdicts = [(0.1, True)] * finals if verdicts is None else verdicts
+    return talk(monkeypatch, script, verdicts, plan=plan, early=True, **kwargs)
+
+
+def kinds(r: Talk) -> list[list[str]]:
+    return [k for _, k in r.acted]
+
+
+# --- 실행하는 때 ---
+
+
+def test_order_is_sent_after_the_verdict_and_told_after_it_is_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER)],
+        plan_seconds=0.3,
+        acts=[(0.5, [MILK])],
+        replies=["미리 만든 답이야.", "우유 장보기에 넣어 뒀어."],
+        reply_seconds=0.2,
+    )
+    # 명령은 판단(0.1초)과 함께 묻기 시작해 1.3초에 나온다. 저장된 1.8초 뒤에야 답을 만든다
+    assert [at for at, _ in r.planned] == [1.0]
+    assert r.acted == [(1.3, ["ADD_SHOPPING"])] and r.settled == [1.8]
+    assert r.answered[-1] == (1.8, ORDER)
+    assert "<앱결과>" in r.prompts[-1][0] and "'우유'를 장보기에 추가했어요" in r.prompts[-1][0]
+    assert r.spoken[1:] == ["우유 장보기에 넣어 뒀어."] and r.spoken_at[1:] == [2.0]
+
+
+def test_order_waits_for_the_verdict_even_if_the_plan_is_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER)],
+        verdicts=[(0.4, True)],
+        acts=[(0.0, [MILK])],
+        replies=["", "우유 넣어 뒀어."],
+    )
+    assert r.acted == [(1.4, ["ADD_SHOPPING"])]
+
+
+def test_nothing_is_sent_for_partials_or_speech_that_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = [(1.0, ORDER), (1.2, "…말고"), (2.0, "말고 두부 넣어줘")]
+    r = order(
+        monkeypatch,
+        script,
+        verdicts=[(0.4, True), (0.1, True)],
+        acts=[(0.0, [MILK])],
+        replies=["우유 넣어 뒀어."] * 3,
+    )
+    assert [p.message for _, p in r.planned] == [ORDER, f"{ORDER} 말고 두부 넣어줘"]
+    assert r.acted == [(2.1, ["ADD_SHOPPING"])]
+    r = order(monkeypatch, [(1.0, f"…{ORDER}")])
+    assert (r.planned, r.acted) == ([], [])
+
+
+def test_ending_the_call_before_the_verdict_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert order(monkeypatch, [(1.0, ORDER)], verdicts=[(0.4, True)], end=1.2).acted == []
+
+
+def test_order_without_end_judgement_is_sent_on_the_final(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = talk(
+        monkeypatch,
+        [(1.0, ORDER)],
+        None,
+        plan=fake_plan,
+        plan_seconds=0.3,
+        acts=[(0.0, [MILK])],
+        replies=["우유 넣어 뒀어."],
+    )
+    assert r.acted == [(1.3, ["ADD_SHOPPING"])]
+    assert r.spoken[1:] == ["우유 넣어 뒀어."]
+
+
+def test_call_without_the_claim_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], can_act=False)
+    assert (r.planned, r.acted) == ([], [])
+    assert r.answered == [(1.0, ORDER)] and r.spoken[1:] == ["그래."]
+
+
+# --- 시키지 않은 말은 느려지지 않는다 ---
+
+
+@pytest.mark.parametrize(
+    ("plan_seconds", "late"), [(0.0, 0.0), (0.9, 0.0), (1.5, 0.5)], ids=["rule", "model", "slow"]
+)
+@pytest.mark.parametrize("judge", [True, False], ids=["judge", "no-judge"])
+def test_answer_waits_only_for_the_part_of_the_plan_longer_than_itself(
+    monkeypatch: pytest.MonkeyPatch, plan_seconds: float, late: float, judge: bool
+) -> None:
+    on, off = (
+        talk(
+            monkeypatch,
+            [(1.0, CHAT)],
+            [(0.1, True)] if judge else None,
+            plan=fake_plan,
+            plan_seconds=plan_seconds,
+            can_act=can_act,
+            early=True,
+            reply_seconds=1.0,
+        )
+        for can_act in (True, False)
+    )
+    assert on.spoken == off.spoken and on.acted == []
+    assert on.spoken_at[1] == round(off.spoken_at[1] + late, 2)
+    # 미리 만든 답 하나만 만든다
+    assert len(on.answered) == 1
+
+
+def test_without_early_answers_the_plan_comes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI Hub는 자리가 하나라 버릴 수 있는 답을 함께 만들지 않는다."""
+    r = talk(monkeypatch, [(1.0, CHAT)], [(0.1, True)], plan=fake_plan, plan_seconds=0.3)
+    assert [at for at, _ in r.planned] == [1.1] and r.answered == [(1.4, CHAT)]
+
+
+# --- 실패 ---
+
+
+def test_failed_plan_never_sounds_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(req: PlanRequest) -> list[ActionCommand]:
+        raise ProblemError(502, "UPSTREAM_INVALID_RESPONSE", "x", retryable=True)
+
+    r = order(monkeypatch, [(1.0, ORDER)], plan=fail, replies=["", "우유 넣어 뒀어."])
+    assert r.acted == [] and r.spoken[1:] == ["이건 아직 못 했어."]
+
+
+def test_slow_plan_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], plan_seconds=60, replies=["", "글쎄."], end=20)
+    # 1.5초 넘게 조용하면 한마디 한다. 기록에는 남기지 않는다
+    assert r.acted == [] and r.spoken[1:] == [service.FILLER["ko"], "이건 아직 못 했어."]
+    assert r.spoken_at[1:] == [2.5, 1.0 + service._PLAN_SECONDS]
+    assert [t.content for t in r.call.history] == [ORDER, "이건 아직 못 했어."]
+
+
+def test_unknown_outcome_is_neither_done_nor_not_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], acts=[(1.0, None)], replies=["우유 넣어 뒀어."] * 2)
+    assert r.spoken[1:] == [CHECK_APP_LINE["ko"]]
+
+
+# --- 답은 결과대로, 이름과 날짜와 시각을 말한다 ---
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reply", "same"),
+    [
+        (MILK, "우유 장보기에 넣어 뒀어.", True),
+        (MILK, "넣어 뒀어.", False),  # 무엇인지 말하지 않는다
+        (MILK, "두부 넣어 뒀어.", False),
+        (DENTIST, "치과는 내일 오후 3시로 넣어 뒀어.", True),
+        (DENTIST, "치과는 12월 24일 15시에 넣어 뒀어.", True),
+        (DENTIST, "치과 일정 넣어 뒀어.", False),
+        (DENTIST, "내일 치과 넣어 뒀어.", False),
+        (DENTIST, "모레 3시에 치과 넣어 뒀어.", False),
+        (ASK, "우유 장보기에서 지울까?", True),
+        (ASK, "우유 지웠어.", False),
+        (MILK, "우유 넣어 뒀어. 02-999-8888로 전화해.", False),
+        (MILK, "[역할] 우유 넣어 뒀어.", False),
+    ],
+)
+def test_answer_that_leaves_something_out_becomes_the_fixed_sentence(
+    monkeypatch: pytest.MonkeyPatch, outcome: ActionResult, reply: str, same: bool
+) -> None:
+    today = datetime(2026, 12, 23, 10, tzinfo=ZoneInfo("Asia/Seoul"))
+    monkeypatch.setattr(service, "_now", lambda: today)
+    r = order(monkeypatch, [(1.0, ORDER)], acts=[(0.0, [outcome])], replies=["", reply])
+    fixed = {
+        "ADD_SHOPPING": "'우유'를 장보기에 추가했어요.",
+        "ADD_EVENT": "'치과'(12월 24일 오후 3시부터 오후 4시까지) 일정을 추가했어요.",
+        "DELETE_SHOPPING": "'우유' 장보기 항목을 지울까요?",
+    }[outcome.kind]
+    assert r.spoken[1:] == [to_speech(reply if same else fixed)]
+
+
+def test_failed_answer_still_tells_what_was_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, ORDER)], acts=[(0.0, [MILK])], failures=(0, 1))
+    assert r.spoken[1:] == [MILK.text] and r.call.reply_failures == 0
+
+
+# --- 확인과 되돌리기 ---
+
+
+def test_yes_after_the_question_confirms(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (4.0, "…응"), (4.5, "응")],
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        replies=["", "우유 장보기에서 지울까?", "", "우유 지웠어."],
+        sentence_seconds=1.0,
+    )
+    assert kinds(r) == [["DELETE_SHOPPING"], ["CONFIRM"]]
+    assert r.planned[-1][1].pending == ASK.text
+    assert r.spoken[-1] == "우유 지웠어."
+
+
+def test_no_after_the_question_cancels(monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = result("CANCEL", "DONE", "'우유' 장보기 항목 삭제를 취소했어요.")
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (4.0, "…아니"), (4.5, "아니")],
+        acts=[(0.0, [ASK]), (0.0, [kept])],
+    )
+    assert kinds(r) == [["DELETE_SHOPPING"], ["CANCEL"]]
+
+
+@pytest.mark.parametrize("barge_in", [False, True])
+def test_yes_started_during_the_question_is_not_a_confirmation(
+    monkeypatch: pytest.MonkeyPatch, barge_in: bool
+) -> None:
+    """맞장구가 질문 중에 시작돼 끝난 뒤 확정된다. 버리고, 뒤에 온 "응"은 확인으로 본다."""
+    r = order(
+        monkeypatch,
+        # 질문은 1.1초부터 3.1초까지다
+        [(1.0, DELETE), (2.9, "…응"), (3.3, "응"), (4.0, "…응"), (4.5, "응")],
+        verdicts=[(0.1, True), (0.1, True)],
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        replies=["", "우유 장보기에서 지울까?"],
+        sentence_seconds=2.0,
+        barge_in=barge_in,
+        cut_ins=[] if barge_in else None,
+    )
+    assert r.acted[1:] == [(4.6, ["CONFIRM"])]
+
+
+def test_echo_of_the_question_is_not_a_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (2.6, "…지워도"), (2.8, "지워도 돼"), (4.0, "…응"), (4.5, "응")],
+        verdicts=[(0.1, True), (0.1, True)],
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        replies=["", "우유 장보기에서 지워도 돼?"],
+        sentence_seconds=1.0,
+        barge_in=True,
+    )
+    assert r.acted[1:] == [(4.6, ["CONFIRM"])]
+
+
+def test_only_the_very_next_words_answer_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (3.0, CHAT), (5.0, "응")],
+        acts=[(0.0, [ASK])],
+        replies=["", "우유 장보기에서 지울까?", "냉장고에 둬. 알겠지?"],
+    )
+    assert kinds(r) == [["DELETE_SHOPPING"]] and r.planned[-1][1].pending is None
+
+
+def test_yes_to_the_silence_prompt_is_not_a_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (155.0, "응")],
+        acts=[(0.0, [ASK])],
+        replies=["", "우유 장보기에서 지울까?"],
+        end=160,
+    )
+    assert service.SILENCE_PROMPT["ko"] in r.spoken
+    assert kinds(r) == [["DELETE_SHOPPING"]]
+
+
+def test_undo_right_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    undone = result("UNDO", "DONE", "'우유' 장보기 추가를 되돌렸어요.")
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (3.0, "취소해줘"), (5.0, "취소해줘")],
+        acts=[(0.0, [MILK]), (0.0, [undone])],
+    )
+    # 되돌린 뒤에는 되돌릴 것이 없어 두 번째 "취소해줘"는 명령이 아니다
+    assert kinds(r) == [["ADD_SHOPPING"], ["UNDO"]]
+
+
+# --- 끼어들기와 끊김 ---
+
+
+def test_cutting_in_while_saving_does_not_save_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (1.5, CHAT)],
+        acts=[(2.0, [MILK])],
+        barge_in=True,
+        cut_ins=[],
+        reply_seconds=2.5,
+        replies=["냉장고에 둬."],
+        end=15,
+    )
+    assert kinds(r) == [["ADD_SHOPPING"]] and r.settled == [3.1]
+    # 저장한 말은 새 말과 합치지 않는다
+    assert [p.message for _, p in r.planned] == [ORDER, CHAT]
+    # 답을 만드는 사이에 저장돼 그 답 끝에 알린다
+    assert r.spoken[1:] == ["냉장고에 둬.", MILK.text]
+
+
+def test_order_cut_off_before_it_is_sent_is_not_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """명령을 알아듣기 전에 뜸 들이는 소리를 듣고 말을 이었다. 앞말과 합쳐 한 번만 실행한다."""
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (3.5, "그리고 계란은 어디에 두냐고")],
+        plan_seconds=3.0,
+        acts=[(0.0, [MILK])],
+        barge_in=True,
+        cut_ins=[(0.1, True)],
+        replies=["", "", "우유 장보기에 넣어 뒀어."],
+        sentence_seconds=1.5,
+        end=15,
+    )
+    assert r.spoken[1] == service.FILLER["ko"] and r.interrupted == [3.6]
+    assert [p.message for _, p in r.planned][-1] == f"{ORDER} 그리고 계란은 어디에 두냐고"
+    assert kinds(r) == [["ADD_SHOPPING"]]
+
+
+def test_words_over_the_filler_are_kept_but_its_echo_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """끼어들기를 꺼도 뜸 들이는 소리 위에 한 말은 버리지 않는다. 아직 답하지 않았다."""
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.6, "…음"), (2.9, "음 보자"), (3.0, f"…{CHAT[:2]}"), (3.4, CHAT)],
+        plan_seconds=2.6,
+        acts=[(0.0, [MILK])],
+        replies=["", "우유 장보기에 넣어 뒀어."],
+        sentence_seconds=1.0,
+        end=15,
+    )
+    assert kinds(r) == [["ADD_SHOPPING"]]
+    assert [p.message for _, p in r.planned] == [ORDER, CHAT]
+
+
+def test_undo_is_told_without_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    undone = result("UNDO", "DONE", "'우유' 장보기 추가를 되돌렸어요.")
+    r = order(monkeypatch, [(1.0, "방금 거 취소해줘")], acts=[(0.0, [undone])], search_seconds=0.2)
+    assert r.answered == [] and r.spoken[1:] == [undone.text]
+
+
+def test_result_cut_off_is_told_in_the_next_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.0, "아니 계란은 어디에 두냐고"), (12.0, CHAT)],
+        acts=[(0.0, [MILK])],
+        barge_in=True,
+        replies=["", "우유 장보기에 넣어 뒀어.", "계란은 냉장고에 둬.", "문 쪽은 피해."],
+        sentence_seconds=3.0,
+        end=20,
+    )
+    assert r.interrupted == [2.0] and kinds(r) == [["ADD_SHOPPING"]]
+    # 끝까지 들려준 뒤에는 되풀이하지 않는다
+    assert r.spoken[2:] == [MILK.text, "계란은 냉장고에 둬.", "문 쪽은 피해."]
+
+
+def test_question_cut_off_is_asked_again_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, DELETE), (2.0, "아니 계란은 어디에 두냐고"), (12.0, "…응"), (12.5, "응")],
+        acts=[(0.0, [ASK]), (0.0, [DELETED])],
+        barge_in=True,
+        replies=["", "우유 장보기에서 지울까?", "계란은 냉장고에 둬.", "", "우유 지웠어."],
+        sentence_seconds=3.0,
+        end=20,
+    )
+    assert r.spoken[2:] == ["계란은 냉장고에 둬.", ASK.text, "우유 지웠어."]
+    assert kinds(r) == [["DELETE_SHOPPING"], ["CONFIRM"]]
+
+
+@pytest.mark.parametrize("how", ["end", "interrupt"])
+def test_request_in_flight_is_finished_and_kept_for_the_summary(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER)],
+        acts=[(3.0, [MILK])],
+        controls=[(1.5, "interrupt")] if how == "interrupt" else None,
+        end=1.5 if how == "end" else 2.0,
+        tasks=["우유 사기", "빨래하기"],
+    )
+    assert r.settled == [4.1] and r.spoken[1:] == []
+    assert f"AI: {MILK.text}" in r.summarized[0]
+    # 이미 한 일은 할 일로 다시 제안하지 않는다
+    assert [t["title"] for t in r.sent[-1]["taskCandidates"]] == ["빨래하기"]
+
+
+# --- 실행하지 않는 말 ---
+
+
+@pytest.mark.parametrize("text", [f"불났어 {ORDER}", f"죽고 싶어 {ORDER}"])
+def test_emergency_words_are_never_carried_out(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    r = order(monkeypatch, [(1.0, text)], verdicts=[])
+    assert r.acted == [] and any("일일구" in s or "일공구" in s for s in r.spoken)
+
+
+def test_nothing_is_carried_out_after_self_harm(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, "죽고 싶어"), (4.0, ORDER)], end=9)
+    assert (r.planned[1:], r.acted) == ([], [])
+
+
+def test_check_in_question_is_not_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [], check_in=True)
+    assert len(r.answered) == 1 and (r.planned, r.acted) == ([], [])
+
+
+def test_echo_of_the_answer_is_not_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI가 "우유 넣어줘"라고 말한 소리가 짧게 전사됐다. 8글자보다 짧아 에코로 버려지지 않는다."""
+    r = order(
+        monkeypatch,
+        [(1.0, CHAT), (2.5, "…우유"), (3.3, "우유 넣어줘")],
+        replies=["국 끓일 때 우유 넣어줘."],
+        sentence_seconds=2.0,
+        barge_in=True,
+    )
+    assert r.acted == []
+
+
+def test_log_has_no_words_of_the_user(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    order(monkeypatch, [(1.0, ORDER)], acts=[(0.2, [MILK])], replies=["", "우유 넣어 뒀어."])
+    assert "우유" not in caplog.text
+    assert "명령=100 명령대기=0 실행=300 답=300 뜸=False" in caplog.text
+
+
+# --- server 호출 ---
+
+URL = "http://app:8080"
+TOKEN = "action-secret"
+COMMANDS = [ActionCommand(kind="ADD_SHOPPING", title="우유")]
+
+
+def settings(**patch: Any) -> Settings:
+    values: dict[str, Any] = {"server_base_url": URL, "ai_action_token": SecretStr(TOKEN)} | patch
+    return Settings(_env_file=None, service_token=SecretStr("t"), **values)
+
+
+def send(*answers: Any) -> tuple[list[ActionResult] | None, list[httpx.Request]]:
+    """차례로 돌려줄 응답이나 던질 예외. (결과, server가 받은 요청)"""
+    requests: list[httpx.Request] = []
+    left = iter(answers)
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        answer = next(left)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer == "slow":
+            await asyncio.sleep(10)
+        assert isinstance(answer, httpx.Response)
+        return answer
+
+    async def main() -> list[ActionResult] | None:
+        async with open_server(settings(), httpx.MockTransport(handle)) as act:
+            assert act is not None
+            return await act("call/7", COMMANDS)
+
+    return asyncio.run(main()), requests
+
+
+def ok(*results: ActionResult) -> httpx.Response:
+    return httpx.Response(200, json={"results": [r.model_dump(by_alias=True) for r in results]})
+
+
+def test_request_follows_the_server_contract() -> None:
+    results, [request] = send(ok(MILK))
+    assert results == [MILK]
+    assert str(request.url) == f"{URL}/internal/ai-calls/call%2F7/actions"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    body = json.loads(request.content)
+    assert body.pop("requestId") and len(body) == 1
+    assert body["commands"] == [{"kind": "ADD_SHOPPING", "title": "우유", "all": False}]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.ConnectError("down"),
+        httpx.Response(503),
+        httpx.Response(200, text="<html>"),
+        httpx.Response(200, json={"results": []}),
+        "slow",
+    ],
+    ids=["connect", "5xx", "not-json", "missing-results", "timeout"],
+)
+def test_same_request_is_sent_once_more(monkeypatch: pytest.MonkeyPatch, first: Any) -> None:
+    monkeypatch.setattr(calls_act, "ACT_SECONDS", 0.05)
+    results, requests = send(first, ok(MILK))
+    assert results == [MILK] and len(requests) == 2
+    assert requests[0].content == requests[1].content
+
+
+def test_outcome_is_unknown_after_two_failures() -> None:
+    results, requests = send(httpx.ReadTimeout("x"), httpx.Response(404))
+    assert results is None and len(requests) == 2
+
+
+@pytest.mark.parametrize("status", [400, 401, 404])
+def test_refused_request_is_certainly_not_done(status: int) -> None:
+    results, requests = send(httpx.Response(status))
+    assert results == [NOT_DONE] and len(requests) == 1
+
+
+def test_server_log_has_only_kind_status_and_time(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="app")
+    send(httpx.ConnectError(f"{URL} {TOKEN}"), ok(MILK))
+    said = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("app"))
+    assert "ADD_SHOPPING=DONE" in said and "ConnectError" in said
+    assert not any(word in said for word in ("우유", TOKEN, "app:8080", "call"))
+
+
+@pytest.mark.parametrize(
+    ("patch", "on"),
+    [({}, True), ({"server_base_url": ""}, False), ({"ai_action_token": SecretStr("")}, False)],
+)
+def test_server_is_called_only_when_both_settings_are_present(
+    patch: dict[str, Any], on: bool
+) -> None:
+    async def main() -> bool:
+        async for deps in get_call_deps(settings(**patch)):
+            return deps.act is not None and deps.plan is not None
+        raise AssertionError
+
+    assert asyncio.run(main()) is on
+
+
+def test_history_sent_to_the_plan_is_this_call_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(monkeypatch, [(1.0, CHAT), (3.0, ORDER)], acts=[(0.0, [MILK])], replies=["냉장고."])
+    assert r.planned[-1][1].history == [
+        ChatTurn(role="user", content=CHAT),
+        ChatTurn(role="assistant", content="냉장고."),
+    ]
