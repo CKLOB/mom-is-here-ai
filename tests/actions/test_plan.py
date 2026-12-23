@@ -1,5 +1,7 @@
+import time
 from typing import Any
 
+import anthropic
 import pytest
 from pydantic import SecretStr
 
@@ -26,6 +28,18 @@ def req(message: str, **patch: Any) -> PlanRequest:
     return PlanRequest.model_validate({"message": message, "now": NOW} | patch)
 
 
+def draft_of(fields: dict[str, Any]) -> CommandDraft:
+    """{"dateText": "내일", "date": "2026-12-24"}처럼 펴서 쓴 초안을 모델이 내는 모양으로."""
+    said = [
+        {"slot": slot, "text": fields.get(f"{slot}Text") or "", "value": fields.get(slot) or ""}
+        for slot in ("date", "time", "newDate", "newTime", "endTime", "repeat")
+        if fields.get(f"{slot}Text") or fields.get(slot)
+    ]
+    said += [{"slot": k, "text": fields[k]} for k in ("newTitle", "quantity") if fields.get(k)]
+    rest = {k: fields[k] for k in ("kind", "title", "all") if fields.get(k) is not None}
+    return CommandDraft.model_validate(rest | {"said": said})
+
+
 class Model:
     """정해 둔 명령을 내는 가짜 모델."""
 
@@ -38,7 +52,7 @@ class Model:
         self.calls.append((system, prompt))
         if self.broken:
             return None
-        return PlanDraft(commands=[CommandDraft.model_validate(c) for c in self.commands])
+        return PlanDraft(commands=[draft_of(c) for c in self.commands])
 
 
 def commands_of(request: PlanRequest, model: Model) -> list[ActionCommand]:
@@ -519,3 +533,37 @@ def test_jamo_yes_confirms() -> None:
     [command] = plan(req("ㅇㅇ", pending=PENDING), Model()).commands
 
     assert command.kind == "CONFIRM"
+
+
+def test_long_messages_are_checked_quickly() -> None:
+    words = (
+        "감사,",
+        "안녕히 가,",
+        "고맙습니다.",
+        "수고~",
+        "응 ",
+        "그거 ",
+        "취소 ",
+        "ㅋ",
+        "\n",
+        " ",
+        "빨래 ",
+        "3시 ",
+    )
+    late = {"kind": "UPDATE_EVENT", "title": "우유", "timeText": "3시", "newDateText": "내일"}
+    started = time.process_time()
+
+    for word in words:
+        message = (word * 2000)[:1990] + " 우유"
+        plan(req(message), Model(late), lambda m: True)
+
+    assert time.process_time() - started < 5
+
+
+def test_output_schema_stays_within_the_limits_of_current_models() -> None:
+    """Claude 5.5 이하는 anyOf 칸 16개, 필수가 아닌 칸 24개까지만 받는다."""
+    schema = anthropic.transform_schema(PlanDraft)
+    nodes = [schema, *schema["$defs"].values()]
+
+    assert "anyOf" not in str(schema)
+    assert sum(len(n["properties"]) - len(n.get("required", [])) for n in nodes) <= 24

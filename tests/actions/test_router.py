@@ -13,7 +13,11 @@ from app.main import app
 
 AUTH = {"Authorization": "Bearer token"}
 BODY = {"message": "내일 3시에 치과 넣어줘", "now": "2026-12-23T10:00:00+09:00"}
-DRAFT = {"kind": "ADD_EVENT", "title": "치과", "dateText": "내일", "timeText": "3시"}
+DRAFT = {
+    "kind": "ADD_EVENT",
+    "title": "치과",
+    "said": [{"slot": "date", "text": "내일"}, {"slot": "time", "text": "3시"}],
+}
 
 
 @pytest.fixture

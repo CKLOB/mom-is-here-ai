@@ -112,6 +112,41 @@ def _is_order(sentence: str) -> bool:
     return _FINISHED.search(text) is not None and not _FEELING.search(text)
 
 
+# 목록 이름을 말했으면 바꾸라는 말로 본다: "취소됐다 달력에서 없애야지"
+_LIST = re.compile(
+    r"장바구니|달력|캘린더|목록|리스트|할\s*일|살\s*[것거]|\b(?:list|calendar|to-?dos?|tasks)\b"
+    r"|リスト|カレンダー|やること"
+    # "사야겠다 적어 둘래"
+    r"|(?:적어|써|기록해)\s*(?:두|둘|둬|놓|놔|놀)"
+)
+_CANCELED = re.compile(
+    r"취소\s*(?:됐|되었|됬|된대|돼\s*버)|없어졌|\b(?:is|was|got|been) (?:cancell?ed|called off)\b"
+    r"|(?:キャンセル|中止)に?な|なくなった"
+)
+_DUTY = re.compile(
+    r"[가-힣]야\s*(?:돼|되|됨|해|하는|할|겠|지)"
+    r"|\b(?:have|has|got|ought) to\b|\b(?:gotta|needs?|should)\b"
+    r"|(?:なきゃ|なくちゃ|なければ|ないと)"
+)
+
+
+def _asks(message: str) -> bool:
+    """바꾸라거나 적어 두겠다는 말, 목록 이름이 있는지. 다 했다는 말만으로는 아니다."""
+    text = _TELL_ME.sub(" ", _plain(message))
+    cues = (*_ORDER, _REMIND, _AND, _POLITE, _LIST)
+    return any(p.search(text) for p in cues)
+
+
+def only_canceled(message: str) -> bool:
+    """약속이 취소됐다는 소식만 있고 지우라는 말은 없는지."""
+    return _CANCELED.search(_plain(message)) is not None and not _asks(message)
+
+
+def only_duty(message: str) -> bool:
+    """해야 한다는 말만 있고 적어 두라는 말은 없는지."""
+    return _DUTY.search(_plain(message)) is not None and not _asks(message)
+
+
 def may_be_order(message: str) -> bool:
     """시키거나 다 했다고 알리는 말이 있을 수 있는지. 문장마다 본다."""
     return any(_is_order(s.strip()) for s in re.split(r"(?<=[.!?。\n])", _plain(message)) if s)
@@ -165,8 +200,8 @@ def hesitates(message: str) -> bool:
 
 # 1100-11ff는 정규화한 "ㅋㅋ", "ㅠㅠ"의 글자다
 _SMALL_TALK = _only(
-    rf"{_YES}|{_NO}|안녕(?:하세요|히\s*\S+)?|하이|반가워(?:요)?|고마워(?:요)?|고맙\S*|감사\S*|미안(?:해)?(?:요)?"
-    r"|잘\s*자(?:요)?|굿(?:모닝|나잇)|좋은\s*(?:아침|밤)(?:이야)?|수고\S*|사랑해(?:요)?|엄마|아빠|[\u1100-\u11ff]+|[하호헤히]+"
+    rf"{_YES}|{_NO}|안녕(?:하세요|히\s*\w+)?|하이|반가워(?:요)?|고마워(?:요)?|고맙\w*|감사\w*|미안(?:해)?(?:요)?"
+    r"|잘\s*자(?:요)?|굿(?:모닝|나잇)|좋은\s*(?:아침|밤)(?:이야)?|수고\w*|사랑해(?:요)?|엄마|아빠|[\u1100-\u11ff]+|[하호헤히]+"
     r"|hi|hello|hey"
     r"|(?:good )?(?:morning|night|evening)|thanks|thank you|thx|bye|see you|lol|haha\w*"
     r"|mom|dad|おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|ありがとう(?:ございます)?|ごめん(?:ね)?"
