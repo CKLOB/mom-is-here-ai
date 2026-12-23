@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -24,6 +25,7 @@ from app.chat.schemas import ChatTurn, CustomPersona
 from app.chat.service import blocked
 from app.errors import ProblemError
 from app.language import Language
+from app.voice.service import Heard
 
 
 @pytest.mark.parametrize(
@@ -376,9 +378,97 @@ def test_check_in_keeps_word_the_user_wrote_in_chat() -> None:
 def test_reply_reads_echoes_and_records_sentence_without_fragment() -> None:
     call, read = make_call(["속fully 답답했", "겠네. 저녁=time쯤 USB로 충전해."])
     asyncio.run(call._turn("힘들어", 0.0))
-    assert read == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
-    assert list(call.spoken) == read
-    assert [text for text, _ in call.said] == read
+    assert read == ["속 답답했겠네. 저녁쯤 USB로 충전해."]
+    assert list(call.spoken) == ["속 답답했겠네.", "저녁쯤 USB로 충전해."]
+    assert [text for text, _ in call.said] == list(call.spoken)
+
+
+def test_tts_flushes_at_twenty_letters() -> None:
+    call, read = make_call(
+        ["오늘은 날씨가 정말 참 좋구나. ", "산책을 함께 나가 볼까? ", "저녁에는 쉬자."]
+    )
+    asyncio.run(call._turn("오늘 뭐 해?", 0.0))
+    assert read == ["오늘은 날씨가 정말 참 좋구나. 산책을 함께 나가 볼까?", "저녁에는 쉬자."]
+
+
+@pytest.mark.parametrize(
+    ("partial_at", "final_at", "words", "expected"),
+    [
+        (1.0, 2.0, "오늘 뭐 해?", []),
+        (1.0, 6.1, "오늘 뭐 해?", ["오늘 뭐 해?"]),
+        (5.1, 5.2, "오늘 뭐 해?", ["오늘 뭐 해?"]),
+        (1.0, 1.1, "살려줘", ["살려줘"]),
+    ],
+)
+def test_listen_uses_first_partial_time(
+    monkeypatch: pytest.MonkeyPatch,
+    partial_at: float,
+    final_at: float,
+    words: str,
+    expected: list[str],
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+    call, _ = make_call()
+    call.playing_until = 5.0
+    recorded: list[str] = []
+
+    async def transcribe(frames: Any, language: Language) -> AsyncIterator[Heard]:
+        clock[0] = partial_at
+        yield Heard(False, words)
+        clock[0] = final_at
+        yield Heard(True, words)
+
+    async def turn(text: str, heard_at: float) -> None:
+        recorded.append(text)
+
+    call.deps = replace(call.deps, transcribe=transcribe)
+    monkeypatch.setattr(call, "_turn", turn)
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            call.group = group
+            with pytest.raises(ProblemError):
+                await call._listen()
+
+    asyncio.run(run())
+    assert recorded == expected
+
+
+def test_speech_during_generation_combines_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [10.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+    call, _ = make_call()
+    started = asyncio.Event()
+    recorded: list[str] = []
+
+    async def transcribe(frames: Any, language: Language) -> AsyncIterator[Heard]:
+        yield Heard(False, "첫 질문")
+        yield Heard(True, "첫 질문")
+        await started.wait()
+        clock[0] = 11.0
+        yield Heard(False, "추가 질문")
+        yield Heard(True, "추가 질문")
+
+    async def turn(text: str, heard_at: float) -> None:
+        recorded.append(text)
+        call.history.append(ChatTurn(role="user", content=text))
+        started.set()
+        if text == "첫 질문":
+            await asyncio.Future()
+
+    call.deps = replace(call.deps, transcribe=transcribe)
+    monkeypatch.setattr(call, "_turn", turn)
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            call.group = group
+            with pytest.raises(ProblemError):
+                await call._listen()
+
+    asyncio.run(run())
+    assert recorded == ["첫 질문", "첫 질문 추가 질문"]
+    assert [turn.content for turn in call.history] == ["첫 질문 추가 질문"]
 
 
 def test_guard_checks_sentence_after_fragment_is_removed() -> None:
