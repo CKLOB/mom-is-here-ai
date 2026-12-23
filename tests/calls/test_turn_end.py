@@ -54,6 +54,7 @@ class Talk:
     answered: list[tuple[float, str]] = field(default_factory=list)
     judged: list[str] = field(default_factory=list)
     spoken: list[str] = field(default_factory=list)
+    spoken_at: list[float] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
     summarized: list[str] = field(default_factory=list)
     leftover_tasks: int = 0
@@ -116,6 +117,7 @@ def talk(
         async def speak(text: str, *_: Any) -> AsyncIterator[bytes]:
             seconds = sentence_seconds if result.spoken else greeting_seconds
             result.spoken.append(text)
+            result.spoken_at.append(round(loop.time() - began, 2))
             yield bytes(max(2, int(seconds * 32000)))
 
         async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
