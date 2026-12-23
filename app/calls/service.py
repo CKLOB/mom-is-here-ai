@@ -1095,6 +1095,9 @@ class Call:
         self._crisis = False
         # 다음 침묵 판단 한 번만 _SILENCE_GRACE_SECONDS로 늘릴지
         self._silence_grace = False
+        # 침묵 안내를 몇 번 했는지. 사용자가 다시 말하거나 AI가 새로 답하면(_turn) 0으로
+        # 되돌아간다 - 그래야 안내 뒤에도 전처럼 완전한 침묵 시간을 다시 기다린다
+        self._silence_prompts = 0
 
     async def _speak_safely(self, text: str) -> AsyncGenerator[bytes]:
         """기본 음성이 실패하면(VOICE_NOT_FOUND) 대체 음성으로 한 번 더 시도하고, 이어지는
@@ -1203,22 +1206,23 @@ class Call:
     async def _silence_watch(self) -> None:
         """오래 조용하면 한 번만 묻고, 그래도 조용하면 인사하고 끊는다.
 
-        위기 신호(self._crisis)가 있었으면 끊지 않고 안내만 하고 계속 듣는다.
+        물은 뒤 사용자가 다시 말하거나 AI가 새로 답하면(_turn) self._silence_prompts가 0으로
+        돌아가므로, 다음에 조용해지면 또 한 번 물을 수 있다. 위기 신호(self._crisis)가
+        있었으면 끊지 않고 안내만 하고 계속 듣는다.
         """
-        prompts = 0
         while True:
             await asyncio.sleep(0.5)
             if self.muted or self._speaking() or self._held or self._cut_in:
                 continue
             idle = self._idle_seconds()
-            if prompts < _MAX_SILENCE_PROMPTS:
+            if self._silence_prompts < _MAX_SILENCE_PROMPTS:
                 threshold = (
                     _SILENCE_GRACE_SECONDS if self._silence_grace else _SILENCE_PROMPT_SECONDS
                 )
                 if idle < threshold:
                     continue
                 self._silence_grace = False
-                prompts += 1
+                self._silence_prompts += 1
                 self._last_activity = time.perf_counter()
                 async for pcm in self._speak_safely(SILENCE_PROMPT[self.language]):
                     await self._play(pcm)
@@ -1658,6 +1662,9 @@ class Call:
         check_in이면 첫 바퀴는 사용자 발화 없이 AI가 먼저 안부를 묻는다. text는 연결 신호이고
         기록에 남기지 않는다. heard_at이 0이면 지연을 보내지 않는다.
         """
+        # 사용자가 다시 말했거나 AI가 새로 답하니 침묵 안내 횟수를 되돌려, 다음 침묵도 처음부터
+        # 센다 - 그러지 않으면 한 번 물은 뒤 짧은 침묵에도 바로 끝난다
+        self._silence_prompts = 0
         while text:
             self._record_said()
             req = ChatRequest(
