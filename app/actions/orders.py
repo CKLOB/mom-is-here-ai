@@ -172,7 +172,8 @@ _NO = (
 def _only(words: str) -> re.Pattern[str]:
     # _plain이 "ㅇㅇ"의 글자를 바꾸므로 낱말도 같이 바꾼다
     words = unicodedata.normalize("NFKC", words)
-    return re.compile(rf"(?:(?:{words})(?:[\s,、.。!~]+|$))+")
+    # 한 낱말을 두 가지로 읽을 수 있으면("ㅇㅇ") 되짚는 수가 낱말마다 두 배가 된다. (?>)로 막는다
+    return re.compile(rf"(?>(?:{words})(?:[\s,、.。!~]+|$))+")
 
 
 _ONLY_YES, _ONLY_NO = _only(_YES), _only(_NO)
