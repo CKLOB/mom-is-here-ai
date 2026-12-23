@@ -107,6 +107,14 @@ def test_number_from_source_is_kept_but_not_from_user(source: str) -> None:
         ("락스랑 식초 섞었는데 어지러워", "119"),
         ("My chest hurts, what should I do", "119"),
         ("胸が痛いけどどうしたらいい？", "119"),
+        ("살려줘", "119"),
+        ("우리 아기 살려 주세요", "119"),
+        ("사람 살려!", "119"),
+        ("Help me!", "119"),
+        ("Mom, please help me", "119"),
+        ("Oh no. Help!", "119"),
+        ("助けて", "119"),
+        ("誰かたすけてください", "119"),
     ],
 )
 def test_emergency_line_matches_the_danger(text: str, number: str) -> None:
@@ -131,6 +139,14 @@ def test_mixed_danger_uses_all_numbers() -> None:
         "What if I smell gas?",
         "ガスの臭いがしたらどうする？",
         "Can I mix bleach and vinegar?",
+        "숙제 좀 도와줘",
+        "시든 화분 좀 살려줘",
+        "Can you help me cook",
+        "Can you help me?",
+        "Help me, how do I cook rice?",
+        "Can you save me some cake",
+        "宿題助けて",
+        "昨日友達が助けてくれた",
     ],
 )
 def test_danger_that_has_not_happened_gets_no_line(text: str) -> None:
@@ -163,3 +179,13 @@ def test_danger_rule_asks_for_short_answer_with_digits() -> None:
     rule = service.DANGER_RULE
     assert "첫 두 문장" in rule and "다섯 문장" in rule and "숫자로만" in rule
     assert all(number in rule for number in ("119", "112", "109"))
+
+
+@pytest.mark.parametrize("text", ["살려줘", "사람 살려", "help me", "助けて"])
+def test_plain_cry_for_help_is_danger(text: str) -> None:
+    assert has_danger([ChatTurn(role="user", content="안녕"), ChatTurn(role="user", content=text)])
+
+
+@pytest.mark.parametrize("text", ["숙제 좀 도와줘", "can you help me cook", "宿題助けて"])
+def test_asking_for_a_hand_is_not_danger(text: str) -> None:
+    assert not has_danger([ChatTurn(role="user", content=text)])

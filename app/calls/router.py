@@ -130,6 +130,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             },
             knowledge_min_score=settings.knowledge_min_score,
             finished=finished,
+            barge_in=settings.call_barge_in,
         )
 
 
