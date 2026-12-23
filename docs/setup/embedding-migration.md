@@ -8,7 +8,19 @@
 DC() { docker compose -f docker-compose.prod.yml "$@"; }
 ```
 
-`.ai-hub.env`를 고치면 `DC up -d ai`로 컨테이너를 다시 만들어야 적용된다. 단, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`는 server 레포의 `docker-compose.prod.yml`에 고정돼 있어 `.ai-hub.env`로 바뀌지 않는다.
+임베딩 설정 8개는 서버의 `.env`에서 `AI_`로 시작하는 이름으로 바꾼다. `.ai-hub.env`에 적으면 적용되지 않는다. 키(`OPENGATEWAY_API_KEY`, `AI_HUB_API_KEY`)는 그대로 `.ai-hub.env`에 둔다. 이 방법은 [server PR #263](https://github.com/CKLOB/mom-is-here-server/pull/263)이 운영에 배포된 뒤에만 된다. 서버의 `docker-compose.prod.yml`에 `AI_EMBEDDING_PROVIDER`가 없으면 아직 배포되지 않은 것이다.
+
+이름은 두 가지다. `.env`에는 `AI_EMBEDDING_MODEL`처럼 `AI_`를 붙여 쓴다. 컨테이너 안과 `exec -e`에서는 `EMBEDDING_MODEL`처럼 `AI_` 없이 쓴다.
+
+`.env`를 고치기 전에 백업한다. 백업에는 비밀값이 들어 있으므로 커밋하거나 다른 곳으로 옮기지 않는다.
+
+```sh
+# step: env-backup
+mkdir -p backups
+install -m 600 .env "backups/env-$(date +%Y%m%d-%H%M%S)"
+```
+
+고친 값은 `DC up -d ai`로 컨테이너를 다시 만들어야 적용된다. 이때 진행 중인 통화가 끊기므로 통화가 없을 때 한다.
 
 ## 켜기 전
 
@@ -98,13 +110,12 @@ SQL
 
 ## 새 벡터 채우기
 
-1. `.ai-hub.env`에 넣고 컨테이너를 다시 만든다. 이때부터 저장하는 가족 지식의 원문이 OpenGateway로 나간다.
+1. `.env`를 백업하고 아래 값을 넣은 뒤 `DC up -d ai`를 실행한다. 나머지 5개는 비워 둔다. 비우면 지금 운영 값을 쓴다. `OPENGATEWAY_API_KEY`는 운영의 `.ai-hub.env`에 이미 있다. 이때부터 저장하는 가족 지식의 원문이 OpenGateway로 나간다.
 
    ```sh
-   OPENGATEWAY_API_KEY=<키>
-   EMBEDDING_NEXT_MODEL=sionic-ai/comsat-embed-ko-8b-preview
-   EMBEDDING_NEXT_PROVIDER=opengateway
-   EMBEDDING_NEXT_DIMENSIONS=2048
+   AI_EMBEDDING_NEXT_PROVIDER=opengateway
+   AI_EMBEDDING_NEXT_MODEL=sionic-ai/comsat-embed-ko-8b-preview
+   AI_EMBEDDING_NEXT_DIMENSIONS=2048
    ```
 
 2. 공통 지식을 새 모델로 한 번 더 색인한다. 옛 벡터는 그대로 남는다.
@@ -133,39 +144,72 @@ SQL
 
 - `knowledge/*.md`를 고치면 두 모델로 모두 색인한다. 스크립트는 `EMBEDDING_MODEL`만 색인한다.
 - 로그에 `다음 모델의 가족 지식 벡터를 넣지 못했다`가 나오면 3번을 다시 돌린다. 저장 자체는 성공한 것이다.
-- `EMBEDDING_NEXT_MODEL`을 껐다가 다시 켰으면 3번을 다시 돌린다. 꺼진 동안 고친 항목은 새 벡터가 없다.
+- `AI_EMBEDDING_NEXT_MODEL`을 껐다가 다시 켰으면 3번을 다시 돌린다. 꺼진 동안 고친 항목은 새 벡터가 없다.
 - 채우기 시작한 뒤 차원을 바꾸지 않는다. 한 모델에 차원이 섞이면 검색이 오류로 끝난다. 바꾸려면 새 모델의 행만 지우고 처음부터 채운다.
 
 ## 하한 정하기
 
-새 모델은 점수의 분포가 다르다. 지금 값(공통 0.7, 가족 0.5)을 그대로 쓰지 않는다.
+새 모델은 점수의 분포가 다르다. 지금 값(공통 0.7, 가족 0.5)을 그대로 쓰면 맞는 글이 많이 빠진다. 2026-12-23에 지어낸 문장으로 재서 아래 값으로 정했다 ([#168](https://github.com/CKLOB/mom-is-here-ai/issues/168)의 댓글).
+
+| `.env` 이름 | 값 | 이 값에서 남는 맞는 글 |
+|---|---|---|
+| `AI_KNOWLEDGE_MIN_SCORE` | `0.40` | 한국어 27/28, 영어 15/16, 일본어 15/16 |
+| `AI_FAMILY_MIN_SCORE` | `0.35`(잠정) | 한국어 22/24, 영어 10/10, 일본어 8/10 |
+
+가족 값은 지어낸 글 12개로만 잰 잠정값이다. 실제 글이 쌓이면 다시 정한다.
+
+다시 잴 때는 이렇게 한다.
 
 - 공통: 이미지에는 `evals`가 없다. 로컬 pgvector에 새 모델로 공통 지식을 색인하고 `EMBEDDING_*`을 새 모델로 둔 채 `uv run python -m evals.search_live`를 돌린다. 정답 청크의 최저 점수와 범위 밖 질문의 점수 사이로 `KNOWLEDGE_MIN_SCORE`를 정한다 ([ADR 0005](../adr/0005-embedding-model.md)의 방법).
 - 가족: 평가 문항이 없다. 로컬에 지어낸 가족 지식을 저장하고 `/v1/knowledge/search`가 돌려주는 `score`를 맞는 질문과 무관한 질문으로 견줘 `FAMILY_MIN_SCORE`를 정한다. 실제 가족의 글을 쓰지 않는다.
 
 ## 전환
 
-server 레포의 `docker-compose.prod.yml`과 `.ai-hub.env`를 함께 고치고 컨테이너를 한 번에 다시 만든다. 한쪽만 고치면 두 모델이 같아져 앱이 시작하지 않는다.
+전환 직전에 `DC exec ai python -m scripts.backfill_family_embeddings`를 한 번 더 돌린다. 출력에서 두 모델의 행 수가 같은지 본다. 다르면 다시 돌리고, 같아질 때까지 전환하지 않는다.
 
-| 설정 | 위치 | 전환 | 되돌리기 |
-|---|---|---|---|
-| `EMBEDDING_PROVIDER` | compose | `opengateway` | `ai_hub` |
-| `EMBEDDING_MODEL` | compose | `sionic-ai/comsat-embed-ko-8b-preview` | `embeddinggemma-2` |
-| `EMBEDDING_DIMENSIONS` | compose | `2048` | `768` |
-| `EMBEDDING_NEXT_PROVIDER` | `.ai-hub.env` | `ai_hub` | `opengateway` |
-| `EMBEDDING_NEXT_MODEL` | `.ai-hub.env` | `embeddinggemma-2` | `sionic-ai/comsat-embed-ko-8b-preview` |
-| `EMBEDDING_NEXT_DIMENSIONS` | `.ai-hub.env` | `768` | `2048` |
-| `KNOWLEDGE_MIN_SCORE` | `.ai-hub.env` | 새로 정한 값 | `0.7` |
-| `FAMILY_MIN_SCORE` | `.ai-hub.env` | 새로 정한 값 | `0.5` |
+`.env`를 백업하고 아래 8개를 함께 고친 뒤 `DC up -d ai`를 한 번 실행한다. `AI_EMBEDDING_MODEL`만 고치면 두 모델이 같아져 앱이 시작하지 않는다.
+
+| `.env` 이름 | 전환 | 되돌리기 |
+|---|---|---|
+| `AI_EMBEDDING_PROVIDER` | `opengateway` | `ai_hub` |
+| `AI_EMBEDDING_MODEL` | `sionic-ai/comsat-embed-ko-8b-preview` | `embeddinggemma-2` |
+| `AI_EMBEDDING_DIMENSIONS` | `2048` | `768` |
+| `AI_EMBEDDING_NEXT_PROVIDER` | `ai_hub` | `opengateway` |
+| `AI_EMBEDDING_NEXT_MODEL` | `embeddinggemma-2` | `sionic-ai/comsat-embed-ko-8b-preview` |
+| `AI_EMBEDDING_NEXT_DIMENSIONS` | `768` | `2048` |
+| `AI_KNOWLEDGE_MIN_SCORE` | `0.40` | `0.7` |
+| `AI_FAMILY_MIN_SCORE` | `0.35`(잠정) | `0.5` |
 
 전환한 뒤에는 옛 모델이 "다음 모델" 자리에 있어서, 새로 저장한 항목도 옛 벡터를 갖는다. 그래서 설정만 되돌리면 된다. `AI_HUB_API_KEY`는 지우지 않는다.
 
 확인: 채팅에서 공통 지식과 가족 지식이 출처로 나오는지 본다. 로그의 `OpenGateway embedding status=200`과 `duration_ms`를 본다. `status=402`는 잔액 부족이다. 검색이 실패하면 채팅과 통화는 지식 없이 답한다.
 
+전환 직후에 두 모델의 가족 지식 행 수도 비교한다.
+
+```sh
+# step: after-switch
+DC exec -T -e PGOPTIONS='-c default_transaction_read_only=on' ai-db sh -c 'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT embedding_model, count(*) FROM family_knowledge_items GROUP BY 1 ORDER BY 1;
+SQL
+```
+
+새 모델이 적으면 전환 직전에 저장한 글의 새 벡터가 빠진 것이다. 그 글은 검색되지 않는다. 채우는 동안의 값을 이 명령에만 주고 채운다. `.env`는 고치지 않는다. 옛 모델의 행에서 글을 읽어 빠진 새 벡터만 만들므로 OpenGateway만 부르고 AI Hub는 부르지 않는다.
+
+```sh
+# step: fill-after-switch
+DC exec -e EMBEDDING_PROVIDER=ai_hub \
+  -e EMBEDDING_MODEL=embeddinggemma-2 \
+  -e EMBEDDING_DIMENSIONS=768 \
+  -e EMBEDDING_NEXT_PROVIDER=opengateway \
+  -e EMBEDDING_NEXT_MODEL=sionic-ai/comsat-embed-ko-8b-preview \
+  -e EMBEDDING_NEXT_DIMENSIONS=2048 \
+  ai python -m scripts.backfill_family_embeddings
+```
+
 ## 되돌리기
 
 1. 아직 새 모델로 도는 동안 `DC exec ai python -m scripts.backfill_family_embeddings`를 돌려 빠진 옛 벡터를 채운다. OpenGateway 장애로 급하면 건너뛴다. 이 명령은 AI Hub를 부르므로 AI Hub 한도가 남아 있어야 한다.
-2. 위 표의 "되돌리기" 값을 넣고 컨테이너를 다시 만든다.
+2. `.env`를 백업하고 위 표의 "되돌리기" 값 8개를 함께 넣은 뒤 `DC up -d ai`를 실행한다.
 
 ### 이전 이미지로 되돌리기
 
@@ -173,7 +217,7 @@ server 레포의 `docker-compose.prod.yml`과 `.ai-hub.env`를 함께 고치고 
 
 순서는 **설정 → ai 멈춤 → 행 수 확인 → SQL → 이전 이미지 실행**이다.
 
-1. 설정을 되돌린다. `EMBEDDING_NEXT_MODEL`을 켠 적이 없으면 건너뛴다. 새 모델로 전환했으면 위의 "되돌리기"를 먼저 끝내 `EMBEDDING_MODEL`을 `embeddinggemma-2`로 돌린다. 그다음 `.ai-hub.env`에서 `EMBEDDING_NEXT_MODEL`을 비운다.
+1. 설정을 되돌린다. `AI_EMBEDDING_NEXT_MODEL`을 켠 적이 없으면 건너뛴다. 새 모델로 전환했으면 위의 "되돌리기"를 먼저 끝내 `AI_EMBEDDING_MODEL`을 `embeddinggemma-2`로 돌린다. 그다음 `.env`에서 `AI_EMBEDDING_NEXT_MODEL`을 비운다. 이 값은 5번에서 컨테이너를 다시 만들 때 적용된다.
 2. ai를 멈춘다. 멈추지 않으면 SQL을 돌린 뒤 새 이미지가 다시 뜨면서 키를 또 바꿀 수 있다.
 
    ```sh
