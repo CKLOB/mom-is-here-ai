@@ -1631,6 +1631,7 @@ class Call:
                     sentence = remove_fragments(sentence, self._user_text())
                 if not sentence:
                     return True
+                sentence = chat.as_ai(sentence, self.language)
                 # 문장 경계에 걸친 금지 표현도 잡도록 이번 답변에서 보낸 문장과 이어서 검사한다
                 said = " ".join([*(t for t, _ in self.said), sentence])
                 ok = not chat.blocked(said, self.quotes, self.language) and not _SEXUAL[
