@@ -284,6 +284,27 @@ def test_consented_voice_intro_says_synthetic_voice(client: TestClient) -> None:
     assert fakes.spoken[0][1] == "abc123"
 
 
+@pytest.mark.parametrize("language", ["ko", "en", "ja"])
+@pytest.mark.parametrize(
+    ("source", "synthetic"),
+    [({"voiceSource": "default"}, False), ({"voiceSource": "cloned"}, True), ({}, True)],
+)
+def test_synthetic_notice_is_only_for_registered_voice(
+    client: TestClient, language: Language, source: dict[str, str], synthetic: bool
+) -> None:
+    """고른 기본 음성에는 합성 음성 안내가 없고, 등록한 음색과 구분값 없는 옛 티켓에는 꼭 있다."""
+    fakes = use(Fakes())
+    with connect(client, ticket(voiceId="abc123", language=language, **source)) as ws:
+        ws.send_text(CTX)
+        ws.receive_bytes()
+        assert ws.receive_json() == {"type": "listening"}
+        end(ws)
+    greeting, voice_id = fakes.spoken[0]
+    word = {"ko": "합성", "en": "synthetic", "ja": "合成"}[language]
+    assert "AI" in greeting and voice_id == "abc123"
+    assert (word in greeting) is synthetic
+
+
 def test_relays_final_transcript_to_llm_and_speaks_batched_sentences(client: TestClient) -> None:
     fakes = use(Fakes(["수건은 ", "삶아요. 그다음 ", "말려요."]))
     with connect(client, ticket()) as ws:

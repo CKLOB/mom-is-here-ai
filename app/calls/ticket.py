@@ -30,7 +30,15 @@ class CallTicket(LanguageModel):
     voice_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9]{1,64}$",
-        description="복제 음색의 ElevenLabs 음성 ID. persona 기본 음성보다 우선한다",
+        description="통화에 쓸 ElevenLabs 음성 ID. persona 기본 음성보다 우선한다",
+    )
+    voice_source: Literal["cloned", "default"] | None = Field(
+        default=None,
+        description=(
+            "voiceId의 출처. cloned는 동의받고 등록한 복제 음색이고 default는 사용자가 고른 "
+            "기본 음성이다. default가 아니면(없어도) 복제 음색으로 보고 시작 안내에서 "
+            "합성 음성임을 밝힌다"
+        ),
     )
     persona: Literal["mom", "dad"] | None = Field(
         default=None,
@@ -47,6 +55,11 @@ class CallTicket(LanguageModel):
             "server가 가져갈 때까지 잠시 둔다"
         ),
     )
+
+    @property
+    def cloned_voice(self) -> bool:
+        """복제 음색 통화인지. 기본 음성이 확실할 때만 False다 (합성 음성 안내 누락 방지)."""
+        return self.voice_id is not None and self.voice_source != "default"
 
 
 def _unauthorized(detail: str) -> ProblemError:

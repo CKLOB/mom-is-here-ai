@@ -1734,8 +1734,25 @@
               }
             ],
             "default": null,
-            "description": "복제 음색의 ElevenLabs 음성 ID. persona 기본 음성보다 우선한다",
+            "description": "통화에 쓸 ElevenLabs 음성 ID. persona 기본 음성보다 우선한다",
             "title": "Voiceid"
+          },
+          "voiceSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cloned",
+                  "default"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "voiceId의 출처. cloned는 동의받고 등록한 복제 음색이고 default는 사용자가 고른 기본 음성이다. default가 아니면(없어도) 복제 음색으로 보고 시작 안내에서 합성 음성임을 밝힌다",
+            "title": "Voicesource"
           },
           "persona": {
             "anyOf": [
