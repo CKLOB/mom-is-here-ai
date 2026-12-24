@@ -90,6 +90,9 @@ class Settings(BaseSettings):
         Annotated[float, Field(ge=0.192, le=3.0)] | None,
         BeforeValidator(lambda value: None if value == "" else value),
     ] = None
+    # 물은 사실을 웹에서 찾아 답한다 (#251). 요청이나 티켓의 canSearch와 opengateway_api_key도
+    # 있어야 켜진다. 찾을 말이 OpenGateway로 나가므로 개인정보 안내가 먼저다 (ADR 0013)
+    web_search: bool = False
     # 말이 끝났는지 jev-omni로 판단해 끝났으면 침묵 1.5초를 기다리지 않고 답한다 (#129).
     # 전사가 OpenGateway로 나가므로 개인정보 안내가 먼저다. 키가 없으면 꺼진 것과 같다.
     # 켜면 call_stt_silence_secs 대신 0.4초를 쓴다. docs/bench/turn-end-detection.md

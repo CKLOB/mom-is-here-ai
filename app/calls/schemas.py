@@ -9,6 +9,7 @@ from app.errors import Problem
 from app.life import LifeContext
 from app.schemas import CamelModel
 from app.style import StyleId
+from app.web_search import WebPage
 
 
 class CallContext(CamelModel):
@@ -81,6 +82,14 @@ class DeviceMessage(_Outgoing):
     action_id: int
     text: str = Field(description="server가 준 글. 아직 하지 않았다는 말이다")
     device: dict[str, Any] = Field(description="server가 준 그대로다 (server의 ai-action.md)")
+
+
+class WebSourcesMessage(_Outgoing):
+    """AI → 앱. 웹에서 찾은 글의 출처. 찾기가 끝나고 답을 말하기 전에 보낸다. 티켓 canSearch가
+    true일 때만 온다. 앱은 누를 수 있는 링크로 보여 준다."""
+
+    type: Literal["sources"] = "sources"
+    sources: list[WebPage] = Field(description="최대 3개. 찾아봤지만 찾지 못했으면 비어 있다")
 
 
 class Latency(_Outgoing):

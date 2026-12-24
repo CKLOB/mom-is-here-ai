@@ -345,7 +345,10 @@ def test_done_lists_cited_profile_items_after_common_sources() -> None:
     done = run(req(parentProfile=PROFILE), f)[-1]
 
     assert isinstance(done, ChatDone)
-    assert [(s.origin, s.id) for s in done.sources] == [("common", HIT.id), ("parentProfile", "p1")]
+    assert [(s.origin, s.id) for s in done.sources if s.origin != "web"] == [
+        ("common", HIT.id),
+        ("parentProfile", "p1"),
+    ]
     profile_source = done.sources[1]
     assert isinstance(profile_source, ProfileSource)
     assert (profile_source.label, profile_source.text) == ("엄마", "수건은 삶아서 햇볕에 말린다")
@@ -456,7 +459,10 @@ def test_family_hits_are_grounded_labelled_and_listed_as_family_sources() -> Non
     assert "<가족지식>" in system and "[fam-tip-1]" in system and "찬물로 돌린다" in system
     assert "가족이 알려 준 방법인데" in system and "<참고자료>" in system
     assert isinstance(done, ChatDone)
-    assert [(s.origin, s.id) for s in done.sources] == [("common", HIT.id), ("family", "fam-tip-1")]
+    assert [(s.origin, s.id) for s in done.sources if s.origin != "web"] == [
+        ("common", HIT.id),
+        ("family", "fam-tip-1"),
+    ]
 
 
 def test_family_hits_below_threshold_are_dropped() -> None:
@@ -750,7 +756,7 @@ def test_common_hits_below_min_score_are_excluded_from_prompt_and_sources() -> N
     system, _ = f.stream_calls[0]
     assert "무관한 내용" not in system and "경계 내용" in system
     assert isinstance(done, ChatDone)
-    assert [s.id for s in done.sources] == ["edge#0"]
+    assert [s.id for s in done.sources if s.origin != "web"] == ["edge#0"]
 
 
 def test_all_common_hits_below_min_score_falls_back_to_no_hits_prompt() -> None:
