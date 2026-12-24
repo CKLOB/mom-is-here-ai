@@ -199,7 +199,7 @@ _LEFT = re.compile(
 )
 
 
-def _asks(message: str) -> bool:
+def asks(message: str) -> bool:
     """바꾸라거나 적어 두겠다는 말, 목록 이름이 있는지. 다 했다는 말만으로는 아니다."""
     text = _TELL_ME.sub(" ", _plain(message))
     cues = (*_ORDER, _SHORT, _REMIND, _AND, _POLITE, _LIST)
@@ -208,18 +208,18 @@ def _asks(message: str) -> bool:
 
 def only_canceled(message: str) -> bool:
     """약속이 취소됐다는 소식만 있고 지우라는 말은 없는지."""
-    return _CANCELED.search(_plain(message)) is not None and not _asks(message)
+    return _CANCELED.search(_plain(message)) is not None and not asks(message)
 
 
 def only_changed(message: str) -> bool:
     """일정이 바뀌었다는 소식만 있고 고치라는 말은 없는지."""
-    return _CHANGED.search(_plain(message)) is not None and not _asks(message)
+    return _CHANGED.search(_plain(message)) is not None and not asks(message)
 
 
 def only_duty(message: str) -> bool:
     """해야 한다거나 아직 하지 않았다는 말만 있고 적어 두라는 말은 없는지."""
     text = _plain(message)
-    return (_DUTY.search(text) or _LEFT.search(text)) is not None and not _asks(message)
+    return (_DUTY.search(text) or _LEFT.search(text)) is not None and not asks(message)
 
 
 def _sentences(message: str) -> list[str]:
@@ -232,7 +232,64 @@ def only_reported(message: str, *, done: bool = False) -> bool:
     own = [_own(s) for s in sentences]
     if own == sentences:
         return False
-    return not any(_asks(s) or done and _FINISHED.search(s) for s in own)
+    return not any(asks(s) or done and _FINISHED.search(s) for s in own)
+
+
+# 남에게 보이는 일을 시키는 영어. "I should post"나 "how do I share"는 아니다
+_SHARE_EN = re.compile(
+    r"(?:^|[,.!]\s*|\b(?:please|and|then|(?:can|could|will|would) you(?: please)?)\s)"
+    r"(?:post|share|publish|upload|save|unsave|send|make|pay)\b"
+)
+_PARENT_KO = r"(?:엄마|아빠|어머니|아버지|어머님|아버님|부모님|엄빠)"
+# "물어봐 줘"는 남을 거쳐 알아봐 달라는 말이라 _TELL_ME가 지운다. 부모님을 말했을 때만 되살린다
+_ASK_FOR_ME = r"\S{0,4}\s?(?:봐\s?)?(?:줘(?![야도서])|주[라세실]|줄\s?(?:래|수))"
+_TO_PARENT = (
+    re.compile(
+        rf"{_PARENT_KO}(?:님)?(?:한테|에게|께|보고)\s?.{{0,300}}?"
+        rf"(?:물어|여쭤|여쭈|전해|전달|말해|알려|보내|질문|답){_ASK_FOR_ME}"
+        rf"|{_PARENT_KO}(?:님)?(?:이|가|께서|의|\s(?:질문|편지|메시지|말))\s?.{{0,300}}?답{_ASK_FOR_ME}"
+    ),
+    re.compile(
+        r"(?:^|[,.!]\s*|\b(?:please|and|then|(?:can|could|will|would) you(?: please)?)\s)"
+        r"(?:ask|tell|text|message|send|reply to|answer|let)\b.{0,60}?"
+        r"\b(?:mom|mum|mother|dad|father|parents)\b"
+    ),
+    re.compile(
+        r"(?:母|ママ|父|パパ|両親|親)(?:さん)?(?:に|の質問に).{0,300}?"
+        r"(?:聞い|伝え|送っ|言っ|教え|返事し|返信し|答え)て(?:[。!！]|$|ください|くれ|ほし|もら|おい)"
+    ),
+)
+# AI에게 한 말: "엄마, 내 질문에 답해 줘"
+_TO_ME = re.compile(
+    r"(?:내|제)\s?(?:질문|말|물음)|나한테|저한테|\bmy question\b|\b(?:tell|send) me\b"
+)
+# "올려 줘서 고마워", "넣어 줬어?"는 시킨 말이 아니다
+_ALREADY = re.compile(r"[가-힣]{1,6}\s?(?:줘[서야도]|줬)\S*")
+
+
+def asks_now(message: str) -> bool:
+    """이미 해 줘서 고맙다거나 해 줬는지 묻는 말을 빼고도 시킨 말이 있는지."""
+    return asks(_ALREADY.sub(" ", _plain(message)))
+
+
+def to_parent(message: str) -> bool:
+    """부모님께 묻거나 답하거나 전해 달라고 시킨 말인지. 옮긴 말과 AI에게 한 말은 아니다."""
+    return any(
+        any(p.search(own) for p in _TO_PARENT) and not _TO_ME.search(own)
+        for own in map(_own, _sentences(message))
+    )
+
+
+def asks_to_share(message: str) -> bool:
+    """다른 사람에게 보일 것을 올리거나 고치거나 지우라고 분명히 시킨 말인지."""
+    for sentence in _sentences(message):
+        own = _own(_ALREADY.sub(" ", sentence))
+        asking = own.rstrip().endswith("?") or _EN_QUESTION.search(own)
+        if _is_order(own, clearly=True) or (
+            _SHARE_EN.search(own) and (not asking or _POLITE.search(own))
+        ):
+            return True
+    return False
 
 
 _MARK = re.compile(r"완료|체크|표시|처리|\b(?:mark|check|tick|cross)\b|完了|チェック|済み")
@@ -322,7 +379,7 @@ _SAME_WORK = tuple(
             r"(?:消|削除)して",
         ),
         (
-            r"바[꾸꿀]|update|変更",
+            r"바[꾸꿀]|고칠|update|変更",
             r"바꿔|옮겨|변경해|수정해|고쳐",
             r"change|move|update",
             r"変更して|変えて",
@@ -333,6 +390,13 @@ _SAME_WORK = tuple(
             r"표시해|체크해|완료해",
             r"mark|check",
             r"完了にして|チェックして",
+        ),
+        (r"올릴", r"올려|등록해|공유해", r"post|share|publish", r"載せて|投稿して|共有して"),
+        (
+            r"보낼|전할|물어볼",
+            r"보내|전해|전달해|물어봐",
+            r"send|ask",
+            r"送って|伝えて|聞いて",
         ),
     )
 )

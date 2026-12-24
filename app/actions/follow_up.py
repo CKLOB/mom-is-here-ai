@@ -19,12 +19,14 @@ from app.actions.orders import (
     hesitates,
     is_clear_order,
     is_small_talk,
+    list_order,
     may_be_order,
     only_duty,
     only_reported,
     tells_news,
 )
 from app.actions.results import ActionKind, asked_question, mentions, plain, without_question
+from app.actions.said import month_day, won
 from app.actions.when import clock, without_when
 from app.chat.schemas import ChatTurn
 
@@ -45,8 +47,38 @@ _KINDS: dict[str, tuple[ActionKind, ...]] = {
         "CHECK_SHOPPING",
         "DELETE_SHOPPING",
         "DELETE_PANTRY",
+        "UPDATE_TIP",
+        "DELETE_TIP",
+        "SAVE_TIP",
+        "UNSAVE_TIP",
+        "UPDATE_FAMILY_RECIPE",
+        "DELETE_FAMILY_RECIPE",
+        "DELETE_GUIDE",
+        "CHECK_GUIDE_ITEM",
+        "UPDATE_BILL",
+        "PAY_BILL",
+        "DELETE_BILL",
+        "UPDATE_POST",
+        "DELETE_POST",
+        "UPDATE_TASK",
+        "UPDATE_SHOPPING",
+        "UPDATE_PANTRY",
     ),
+    "body": ("ADD_TIP", "ADD_FAMILY_RECIPE", "ADD_POST"),
+    "recipe": ("ADD_FAMILY_RECIPE",),
+    "letter": ("ASK_PARENT", "ANSWER_PARENT"),
+    "rewrite": ("UPDATE_TIP", "UPDATE_FAMILY_RECIPE", "UPDATE_POST"),
+    "title": ("ADD_TIP", "ADD_FAMILY_RECIPE"),
+    "ADD_GUIDE": ("ADD_GUIDE",),
+    "ADD_BILL": ("ADD_BILL",),
+    "amount": ("ADD_BILL",),
+    "dayOfMonth": ("ADD_BILL",),
+    "edit": ("UPDATE_BILL", "UPDATE_TASK", "UPDATE_SHOPPING", "UPDATE_PANTRY"),
 }
+# 이름을 물은 것
+_NAMES = ("name", "title", *_ADD_KINDS, "ADD_GUIDE", "ADD_BILL")
+# 글을 물은 것. 답이 길고 무엇이든 될 수 있다
+TEXTS = ("body", "recipe", "letter", "rewrite")
 # 합친 말의 상한. PlanRequest.message와 같다
 _MAX_LENGTH = 2000
 
@@ -71,6 +103,8 @@ class FollowUp(NamedTuple):
     moves: bool
     # 모델에 주는 설명
     note: str
+    # AI가 물은 것(app.actions.results의 키). 묻지 않았으면 빈 글자다
+    asked: str = ""
 
 
 # 때를 답하는 말에 붙는 말. 이것 말고 다른 말이 남으면 딴 이야기일 수 있다
@@ -137,6 +171,24 @@ def _is_name(message: str) -> bool:
     return listed or len(text.split()) < 2 or not _SENTENCE_END.search(text)
 
 
+def _is_text(message: str) -> bool:
+    """올리거나 보낼 글일 수 있는 말인지. 무엇이든 되므로 대답이 아닌 게 분명한 것만 뺀다."""
+    text = plain(message).strip()
+    return not (is_small_talk(message) or _NO_NAME.match(text) or list_order(message))
+
+
+def _answers(message: str, order: str, asked: str) -> bool:
+    """AI가 물은 것의 답일 수 있는 말인지."""
+    if asked in TEXTS:
+        return _is_text(message)
+    if asked in ("amount", "dayOfMonth"):
+        value = won(message) if asked == "amount" else month_day(message)
+        return value is not None and len(message) <= 30 and not tells_news(message)
+    if asked in _NAMES or asked == "edit":
+        return _is_name(message)
+    return _is_when(message, order, asked)
+
+
 def _items(message: str) -> list[str]:
     """물건만 더 말했으면 그 물건들. 아니면 빈 목록이다."""
     text = plain(message).strip()
@@ -171,13 +223,13 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
     # 날짜를 묻고 다시 시각을 물었으면 처음 시킨 말까지 거슬러 간다
     first = follow_up(history[-2].content, history[:-2])
     order = first.message if first else history[-2].content
-    named = asked == "name" or asked in _ADD_KINDS
-    if asked == "name" and not may_be_order(order):
+    named = asked in _NAMES
+    if asked in ("name", "edit") and not may_be_order(order):
         # 답변 모델도 평소에 할 수 있는 물음이다
         return None
-    if not (_is_name(message) if named else _is_when(message, order, asked)):
+    if not _answers(message, order, asked):
         return None
-    if len(joined := f"{order}\n{message}") > _MAX_LENGTH:
+    if len(joined := f"{order}\n{message}") > _MAX_LENGTH * (2 if asked in TEXTS else 1):
         return None
     return FollowUp(
         joined,
@@ -192,6 +244,7 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         asked in ("postpone", "change"),
         "<이번말>의 마지막 줄은 앞줄에서 시킨 일에 빠진 것을 AI가 묻고 받은 답이다. 앞줄과 합쳐 "
         "그 일만 낸다. 마지막 줄이 답이 아니라 딴 이야기면 commands는 빈 목록이다.",
+        asked,
     )
 
 

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from anthropic.types import MessageParam
 from pydantic import create_model
 
+from app.actions.groups import NO_GROUPS, Groups, can_change_rule
 from app.actions.results import (
     CHECK_APP_LINE,
     ActionResult,
@@ -45,7 +46,7 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import CAN_CHANGE, MemoryFact, life_rule, life_tag
+from app.life import MemoryFact, life_rule, life_tag
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import clean_user_text, untagged
 from app.safety import (
@@ -1152,6 +1153,7 @@ def chat(
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
     family_min_score: float = FAMILY_MIN_SCORE,
     can_change: bool = False,
+    action_groups: Groups = NO_GROUPS,
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거, 작업 후보, 부모 질문 전달 제안을 담은 ChatDone으로 끝난다.
 
@@ -1174,7 +1176,7 @@ def chat(
     if results:
         told = results_prompt(results, truncated=req.actions_truncated)
     elif can_change:
-        told = (CAN_CHANGE,)
+        told = (can_change_rule(action_groups),)
     system = "\n\n".join([system, *_chat_rules(req), *told])
     chunks = stream(system, messages)
     if req.language == "ko":

@@ -19,7 +19,8 @@ from app.language import Language
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
 
-ActionKind = Literal[
+# 늘 시킬 수 있는 일
+BaseKind = Literal[
     "ADD_EVENT",
     "UPDATE_EVENT",
     "DELETE_EVENT",
@@ -36,6 +37,47 @@ ActionKind = Literal[
     "CANCEL",
     "UNDO",
 ]
+# app.actions.groups의 묶음을 켜야 시킬 수 있는 일 (#237)
+MoreKind = Literal[
+    "ADD_TIP",
+    "UPDATE_TIP",
+    "DELETE_TIP",
+    "SAVE_TIP",
+    "UNSAVE_TIP",
+    "ADD_FAMILY_RECIPE",
+    "UPDATE_FAMILY_RECIPE",
+    "DELETE_FAMILY_RECIPE",
+    "ADD_GUIDE",
+    "DELETE_GUIDE",
+    "CHECK_GUIDE_ITEM",
+    "ADD_BILL",
+    "UPDATE_BILL",
+    "PAY_BILL",
+    "DELETE_BILL",
+    "ASK_PARENT",
+    "ANSWER_PARENT",
+    "ADD_POST",
+    "UPDATE_POST",
+    "DELETE_POST",
+    "UPDATE_TASK",
+    "UPDATE_SHOPPING",
+    "UPDATE_PANTRY",
+]
+ActionKind = Literal[BaseKind, MoreKind]
+# 다른 사람에게 보이거나 전달되는 일
+SHARED = frozenset(
+    k
+    for k in get_args(MoreKind)
+    if k.endswith(("_TIP", "_RECIPE", "_PARENT", "_POST")) and k not in ("SAVE_TIP", "UNSAVE_TIP")
+)
+# 결과를 모델에 맡기지 않고 server의 글로 말하는 일. 누가 보는지, 되돌릴 수 있는지, 금액이 바뀌면
+# 안 된다. 할 일이나 물건 고치기는 전부터 있던 일처럼 모델이 말하고 agrees가 견준다
+_VERBATIM = frozenset(k for k in get_args(MoreKind) if not k.startswith("UPDATE_")) | {
+    "UPDATE_TIP",
+    "UPDATE_FAMILY_RECIPE",
+    "UPDATE_BILL",
+    "UPDATE_POST",
+}
 # 결과의 뜻. 여기 없는 status와 모르는 kind는 하지 않은 것으로 다룬다
 _LABELS = {
     "DONE": "했음",
@@ -105,6 +147,10 @@ _MISSING = (
     ("날짜를 알려 주세요.", "date"),
     ("시각을 알려 주세요.", "time"),
     ("무엇을 어떻게 바꿀지 알려 주세요.", "change"),
+    ("재료와 만드는 순서를, 팁이면 내용을 알려 주세요.", "recipe"),
+    ("내용을 알려 주세요.", "body"),
+    ("금액을 알려 주세요.", "amount"),
+    ("내는 날을 알려 주세요.", "dayOfMonth"),
 )
 # 빠진 것을 되묻는 말. 다음 말을 풀 때(app.actions.follow_up) 대화에서 이 글자 그대로 찾는다. 말을
 # 바꾸면 바꾸는 순간에 이어지던 대화만 합쳐지지 않는다
@@ -154,7 +200,60 @@ _QUESTIONS: dict[str, dict[Language, str]] = {
         "en": "What day or time should I change it to?",
         "ja": "いつに変更する？",
     },
+    # 여기부터는 app.actions.groups의 묶음을 켰을 때만 묻는다. 답변 모델이 평소에 할 말과
+    # 겹치지 않게 앞에 한마디를 둔다
+    "body": {
+        "ko": "말하는 대로 적을게. 어떤 내용으로 올릴까?",
+        "en": "I'll write it the way you say it. What should it say?",
+        "ja": "言ったとおりに書くね。どんな内容にする？",
+    },
+    "recipe": {
+        "ko": "말하는 대로 적을게. 재료랑 만드는 순서가 어떻게 돼?",
+        "en": "I'll write it the way you say it. What are the ingredients and steps?",
+        "ja": "言ったとおりに書くね。材料と作り方は？",
+    },
+    "letter": {
+        "ko": "말하는 대로 적을게. 뭐라고 보낼까?",
+        "en": "I'll write it the way you say it. What should I send?",
+        "ja": "言ったとおりに書くね。何て送る？",
+    },
+    "rewrite": {
+        "ko": "바뀐 글을 처음부터 끝까지 말해 줘. 뭐라고 적을까?",
+        "en": "Tell me the whole new version from start to finish. What should it say?",
+        "ja": "新しい文を最初から最後まで言ってね。何て書く？",
+    },
+    "title": {
+        "ko": "올릴 글의 제목은 뭐라고 할까?",
+        "en": "What title should I give the post?",
+        "ja": "載せる文のタイトルはどうする？",
+    },
+    "ADD_GUIDE": {
+        "ko": "어떤 생활 가이드 만들어 줄까?",
+        "en": "What should the life guide be about?",
+        "ja": "何の生活ガイドを作る？",
+    },
+    "ADD_BILL": {
+        "ko": "무슨 고정 지출 넣어 줄까?",
+        "en": "Which monthly bill should I add?",
+        "ja": "何の固定費を入れる？",
+    },
+    "amount": {
+        "ko": "한 달에 얼마로 넣을까?",
+        "en": "How much is it per month?",
+        "ja": "毎月いくらで入れる？",
+    },
+    "dayOfMonth": {
+        "ko": "매달 며칠에 내는 걸로 넣을까?",
+        "en": "What day of the month is it due?",
+        "ja": "毎月何日に払うことにする？",
+    },
+    "edit": {
+        "ko": "그거 어떻게 바꿔 줄까?",
+        "en": "What should I change about it?",
+        "ja": "それをどう変える？",
+    },
 }
+_WRITTEN = ("UPDATE_TIP", "UPDATE_FAMILY_RECIPE", "UPDATE_POST")
 # 빠진 것이 여럿이거나 다른 것도 물어야 할 때. 짧은 답이 어느 것의 답인지 알 수 없어 묻지 않는다
 _SAY_EACH: dict[Language, str] = {
     "ko": "이름이나 날짜, 시각이 빠진 건 아직 안 넣었어. 하나씩 다 말해 줘.",
@@ -168,7 +267,17 @@ def missing(result: ActionResult) -> str | None:
     if not _known(result) or result.status != "INVALID":
         return None
     key = next((k for end, k in _MISSING if result.text.strip().endswith(end)), None)
-    return result.kind if key == "name" and result.kind in _QUESTIONS else key
+    kind = result.kind
+    if key == "name":
+        named = "title" if kind in ("ADD_TIP", "ADD_FAMILY_RECIPE") else kind
+        return named if named in _QUESTIONS else key
+    if key in ("change", "body") and kind in _WRITTEN:
+        return "rewrite"
+    if key == "change" and kind not in ("UPDATE_EVENT", "POSTPONE_TASK"):
+        return "edit"
+    if key == "body" and kind in ("ASK_PARENT", "ANSWER_PARENT"):
+        return "letter"
+    return "dayOfMonth" if key == "date" and kind == "ADD_BILL" else key
 
 
 def asked_question(answer: str) -> str | None:
@@ -273,18 +382,40 @@ _VERBS = {
     "COMPLETE": ("Completed", "complete", "完了にし"),
     "POSTPONE": ("Postponed", "postpone", "延期し"),
     "CHECK": ("Checked off", "check off", "チェックし"),
+    "SAVE": ("Saved", "save", "保存し"),
+    "UNSAVE": ("Unsaved", "unsave", "保存を取り消し"),
+    "PAY": ("Marked as paid:", "mark as paid", "支払い済みにし"),
+    "ASK": ("Sent", "send", "送信し"),
+    "ANSWER": ("Sent", "send", "送信し"),
 }
 _NOUNS = {
     "EVENT": ("event", "予定"),
     "TASK": ("task", "やること"),
     "SHOPPING": ("shopping item", "買い物"),
     "PANTRY": ("pantry item", "家にあるもの"),
+    "TIP": ("tip", "コツ"),
+    "FAMILY_RECIPE": ("family recipe or tip", "家族のレシピやコツ"),
+    "GUIDE": ("life guide", "生活ガイド"),
+    "GUIDE_ITEM": ("guide item", "ガイドの項目"),
+    "BILL": ("monthly bill", "固定費"),
+    "PARENT": ("message to your parent", "親へのメッセージ"),
+    "POST": ("family post", "家族への近況"),
 }
+# 누가 보는지. server의 글은 한국어라 영어와 일본어에서는 이 말을 덧붙인다
+_READERS = {
+    "TIP": ("Everyone can see it after a review.", "確認のあと、みんなに公開されるよ。"),
+    "FAMILY_RECIPE": ("Your connected family can see it.", "つながっている家族にも見えるよ。"),
+    "PARENT": ("It goes to your parent.", "親に届くよ。"),
+    "POST": ("Your family can see it.", "家族に見えるよ。"),
+}
+_FINAL = ("This can't be undone.", "元に戻せないよ。")
 
 
 _WHICH = re.compile(r"\s?어느\s?[것거]인지\s?(?:알려|말해|골라)\s?(?:주세요|줘)[.!]")
 # 되돌린 일. server의 글은 "'우유' 장보기 항목 추가를 되돌렸어요."다
-_UNDONE = re.compile(r"(추가|삭제|변경|완료 표시|미루기|구매 표시)[를을] 되돌렸")
+_UNDONE = re.compile(
+    r"(추가|삭제|변경|완료 표시|미루기|구매 표시|저장 취소|저장|체크)[를을] 되돌렸"
+)
 _UNDONE_WORDS = {
     "추가": ("adding", "追加"),
     "삭제": ("deleting", "削除"),
@@ -292,6 +423,9 @@ _UNDONE_WORDS = {
     "완료 표시": ("completing", "完了"),
     "미루기": ("postponing", "延期"),
     "구매 표시": ("checking off", "チェック"),
+    "저장 취소": ("unsaving", "保存の取り消し"),
+    "저장": ("saving", "保存"),
+    "체크": ("checking off", "チェック"),
 }
 
 
@@ -308,13 +442,31 @@ def _fixed_ko(result: ActionResult) -> str:
     if is_done(result):
         return text or "말한 대로 해 뒀어."
     if _known(result) and result.status == "NEEDS_CONFIRM":
-        return text if text.endswith("?") else f"{text} 이대로 할까?"
+        # 끝의 물음표가 보낼 글의 것일 수 있다
+        asks = text.endswith("?") and not re.search(r"내용: |바꿀 값: ", text)
+        return text if asks else f"{text} 이대로 할까?"
     if _known(result) and result.status == "AMBIGUOUS":
         # server의 글도 어느 것인지 묻는다. 두 번 묻지 않는다
         text = _WHICH.sub("", text)
         asked = "" if text.endswith("?") else " 어느 거야?"
         return f"{text}{asked} {', '.join(_candidates(result))}"
     return f"{text} 이건 아직 못 했어."
+
+
+def _shared_question(result: ActionResult, language: Literal["en", "ja"]) -> str:
+    """남에게 보이는 일을 묻는 말. 내용과 대상이 바뀌지 않게 server의 한국어 글을 그대로 넣는다."""
+    n = 0 if language == "en" else 1
+    text = _text(result)
+    notes = (
+        [] if result.kind.startswith("DELETE_") else [_READERS[result.kind.partition("_")[2]][n]]
+    )
+    notes += [_FINAL[n]] if "되돌릴 수 없" in text else []
+    lead, ask = (
+        ("Not done yet.", "Should I go ahead?")
+        if n == 0
+        else ("まだしていないよ。", "このまま進めていい？")
+    )
+    return " ".join([lead, text, *notes, ask])
 
 
 def _fixed_en(result: ActionResult) -> str:
@@ -329,8 +481,12 @@ def _fixed_en(result: ActionResult) -> str:
         if result.kind == "UNDO":
             did = _undone(result)
             return f"Undone: {did[0]} {names}." if did and names else f"Undone{what}."
+        if result.kind == "ADD_GUIDE" and "시작" in _text(result):
+            return f"Started making the {what}. It will be ready in a little while."
         return f"{done} {what}." if noun else f"{done}{what}."
     if _known(result) and result.status == "NEEDS_CONFIRM":
+        if result.kind in SHARED:
+            return _shared_question(result, "en")
         return f"Not done yet. Should I {do} {what or 'it'}?"
     if _known(result) and result.status == "AMBIGUOUS":
         return f"Not done yet. Which one do you mean: {', '.join(_candidates(result))}?"
@@ -350,8 +506,12 @@ def _fixed_ja(result: ActionResult) -> str:
         if result.kind == "UNDO":
             did = _undone(result)
             return f"{names}の{did[1]}を取り消したよ。" if did else f"{names}を元に戻したよ。"
+        if result.kind == "ADD_GUIDE" and "시작" in _text(result):
+            return f"{what}を作り始めたよ。少し待ってね。"
         return f"{what}を{do}たよ。"
     if _known(result) and result.status == "NEEDS_CONFIRM":
+        if result.kind in SHARED:
+            return _shared_question(result, "ja")
         return f"まだしていないよ。{what}を{do}ていい？"
     if _known(result) and result.status == "AMBIGUOUS":
         return f"まだしていないよ。どれのこと？ {', '.join(_candidates(result))}"
@@ -390,9 +550,10 @@ def direct_answer(
 
     되돌린 일은 모델이 반대로 말하기 쉽다("삭제를 되돌렸다"를 "지웠다"로). 두 말 모두 결과에 있는
     낱말이라 agrees가 가리지 못한다. 빠진 것을 되묻는 말은 다음 말을 풀 때 그대로 찾아야 해서
-    모델이 바꾸지 못하게 한다. 답변 모델을 기다리는 시간도 없다.
+    모델이 바꾸지 못하게 한다. 남에게 보이거나 전달되는 일은 누가 무엇을 보게 되는지 듣고 확인해야
+    하므로 server의 글 그대로다(#237). 답변 모델을 기다리는 시간도 없다.
     """
-    if any(r.kind == "UNDO" or missing(r) for r in results):
+    if any(r.kind == "UNDO" or r.kind in _VERBATIM or missing(r) for r in results):
         return fixed_answer(results, language, truncated=truncated)
     return None
 
