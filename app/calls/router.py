@@ -21,6 +21,7 @@ from app.knowledge.embedding import get_embedder
 from app.knowledge.schemas import SearchHit
 from app.language import Language
 from app.voice import service as voice
+from app.voice.dialogue import DialogueSession, dialogue_model
 
 router = APIRouter(tags=["calls"])
 
@@ -134,6 +135,9 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
                 output=output,
             )
 
+        async def open_dialogue(voice_id: str | None) -> DialogueSession:
+            return await DialogueSession.open(settings, voice_id)
+
         yield service.CallDeps(
             transcribe=lambda audio, language: voice.transcribe_stream(
                 stt_settings, audio, language
@@ -167,6 +171,8 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             # 않는다
             early=settings.call_early_answer
             and (settings.llm_provider != "ai_hub" or bool(settings.reply_model)),
+            # CALL_TTS_MODEL이 Flash뿐이면 주지 않는다 - 그러면 Call은 시도조차 하지 않는다 (#273)
+            open_dialogue=open_dialogue if dialogue_model(settings) else None,
         )
 
 

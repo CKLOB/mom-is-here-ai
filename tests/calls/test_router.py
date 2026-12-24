@@ -36,6 +36,22 @@ HANG = "<hang>"
 # 가짜 TTS가 이 글자가 든 문장을 2초 분량 PCM으로 만든다 (16kHz 16비트 = 초당 32000바이트)
 LONG = "긴"
 LONG_PCM = b"\x00" * 64000
+
+
+def receive_pcm(ws: Any, total: int = len(LONG_PCM)) -> bytes:
+    """재생 버퍼링(#273)으로 한 문장이 여러 바이너리 조각으로 나뉘어 올 수 있고, 첫 조각
+    바로 뒤에는 지연 안내(JSON)가 끼어든다. total바이트가 될 때까지 모으고, 끼어든 JSON은
+    latency 안내인지 확인만 하고 건너뛴다."""
+    data = b""
+    while len(data) < total:
+        message = ws.receive()
+        if "bytes" in message:
+            data += message["bytes"]
+        else:
+            payload = json.loads(message["text"])
+            assert payload["type"] == "latency", payload
+    assert len(data) == total
+    return data
 # LLM 슬롯이 모자라거나 제공자가 잠깐 막힌 상태
 BUSY = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 CTX = json.dumps({"style": "gentle", "history": []}, ensure_ascii=False)
@@ -513,7 +529,7 @@ def test_explicit_interrupt_keeps_only_sentences_already_played(client: TestClie
         assert ws.receive_bytes() == "<짧아요.>".encode()
         ws.receive_json()  # latency
         fakes.release_hang()
-        assert ws.receive_bytes() == LONG_PCM
+        assert receive_pcm(ws) == LONG_PCM
         # 짧은 문장은 재생이 끝났고, 2초 분량인 긴 문장은 아직 재생 중이다
         time.sleep(0.05)
         ws.send_json({"type": "interrupt"})
@@ -616,7 +632,7 @@ def test_end_during_reply_summarizes_only_played_sentences(client: TestClient) -
         assert ws.receive_bytes() == "<짧아요.>".encode()
         ws.receive_json()  # latency
         fakes.release_hang()
-        assert ws.receive_bytes() == LONG_PCM
+        assert receive_pcm(ws) == LONG_PCM
         time.sleep(0.05)
         end(ws)
     assert fakes.cancelled == 1
@@ -866,9 +882,8 @@ def test_question_heard_during_playback_tail_is_dropped_and_next_is_answered_aft
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
-        assert ws.receive_bytes() == LONG_PCM
+        assert receive_pcm(ws) == LONG_PCM
         played_from = time.perf_counter()
-        ws.receive_json()  # latency
         time.sleep(0.05)
         ws.send_bytes(b"final:q2")  # 아직 재생 중(약 2초)이라 버려진다
         time.sleep(2.1)  # 재생이 끝날 때까지 기다린다
@@ -891,8 +906,7 @@ def test_interrupt_during_playback_tail_drops_question_and_unplayed_sentence(
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
-        assert ws.receive_bytes() == LONG_PCM
-        ws.receive_json()  # latency
+        assert receive_pcm(ws) == LONG_PCM
         ws.send_bytes(b"final:q2")
         time.sleep(0.05)
         ws.send_json({"type": "interrupt"})
@@ -910,8 +924,7 @@ def test_end_during_playback_tail_closes_without_waiting(client: TestClient) -> 
     with connect(client, ticket()) as ws:
         start(ws)
         ws.send_bytes(b"final:q1")
-        assert ws.receive_bytes() == LONG_PCM
-        ws.receive_json()  # latency
+        assert receive_pcm(ws) == LONG_PCM
         began = time.perf_counter()
         end(ws)
         assert time.perf_counter() - began < 1
@@ -926,8 +939,7 @@ def test_time_limit_during_playback_tail_still_closes_call(settings: Settings) -
         with connect(TestClient(app), ticket()) as ws:
             start(ws)
             ws.send_bytes(b"final:q1")
-            assert ws.receive_bytes() == LONG_PCM
-            ws.receive_json()  # latency
+            assert receive_pcm(ws) == LONG_PCM
             assert ws.receive_bytes() == f"<{service.CLOSING['ko']}>".encode()
     finally:
         app.dependency_overrides.clear()
@@ -1422,7 +1434,7 @@ def test_user_speech_before_check_in_is_kept_but_during_is_dropped(client: TestC
         ws.send_bytes(b"final:q1")  # 아직 안부 생성 중(소리 없음)이라 유지된다
         time.sleep(0.05)
         fakes.release_hang()
-        assert ws.receive_bytes() == LONG_PCM
+        assert receive_pcm(ws) == LONG_PCM
         ws.send_bytes(b"final:q2")  # 안부를 말하는 중이라 버려진다
         assert ws.receive_bytes() == "<그래.>".encode()
         assert ws.receive_json()["type"] == "latency"
