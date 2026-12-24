@@ -263,7 +263,7 @@ def test_repeat_is_filled_only_when_it_was_said() -> None:
     draft = {"kind": "ADD_TASK", "title": "분리수거", "repeatText": "매주"}
 
     weekly = only("매주 월요일 분리수거 할 일로 넣어줘", draft | {"dateText": "매주 월요일"})
-    assert (weekly.title, weekly.repeat_days, str(weekly.date)) == ("분리수거", 7, "2026-12-28")
+    assert (weekly.title, weekly.weekdays, weekly.repeat_days) == ("분리수거", ["MONDAY"], None)
     assert only("3일마다 분리수거 넣어줘", draft | {"repeatText": "3일마다"}).repeat_days == 3
     assert only("분리수거 할 일로 넣어줘", draft).repeat_days is None
     # "3일마다"의 3일은 날짜가 아니다

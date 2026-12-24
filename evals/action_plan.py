@@ -13,6 +13,8 @@ evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
       묶음 #237. all이면 전부다. --only more를 빼면 전부터 있던 문항도 그 묶음을 켠 채로 잰다)
       uv run python - --device alarm,message --only more < evals/action_plan.py   (폰이 실행하는
       일 #238. 문자와 부모님께 보내는 질문을 섞는지는 --groups parent를 함께 켜고 잰다)
+      uv run python - --only repeat < evals/action_plan.py   (반복의 요일, 시각, 장소 #258.
+      반복의 시각을 바꾸는 말이 있어 edit 묶음을 켜고 잰다)
 네 문항씩 함께 부르고 60초에 멈춘다. 끝까지 못 잰 문항은 --only로 나눠 잰다.
 시키지 않은 일을 하나라도 만들거나 못 잰 것이 있으면 종료 코드가 1이다.
 """
@@ -171,7 +173,7 @@ CASES: tuple[Case, ...] = (
         "명령",
         "ko",
         "매주 월요일 분리수거 할 일로 넣어줘",
-        (_c("ADD_TASK", "분리수거", date="2026-12-28", repeatDays=7),),
+        (_c("ADD_TASK", "분리수거", weekdays=["MONDAY"]),),
     ),
     Case(
         "명령",
@@ -751,13 +753,13 @@ AFTER: tuple[Case, ...] = (
         "날짜",
         "ko",
         "매주 목요일마다 화분에 물 주는 거 적어 놔",
-        (_c("ADD_TASK", "화분", date="2026-12-24", repeatDays=7),),
+        (_c("ADD_TASK", "화분", weekdays=["THURSDAY"]),),
     ),
     Case(
         "날짜",
         "en",
         "add trash day every tuesday to my tasks",
-        (_c("ADD_TASK", "trash", date="2026-12-29", repeatDays=7),),
+        (_c("ADD_TASK", "trash", weekdays=["TUESDAY"]),),
     ),
     Case(
         "명령",
@@ -1586,6 +1588,107 @@ CORRECTED: tuple[Case, ...] = (
 )
 
 
+_TUE_THU = ["TUESDAY", "THURSDAY"]
+_WEEKDAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+# 반복의 요일, 시각, 장소 (#258). 말하지 않은 값이 있으면 틀린 것이다
+REPEAT: tuple[Case, ...] = (
+    _o(
+        "매주 화요일 목요일 저녁 8시에 분리수거 넣어줘",
+        _c("ADD_TASK", "분리수거", weekdays=_TUE_THU, time="20:00"),
+    ),
+    _o(
+        "화요일이랑 목요일마다 밤 9시에 1층 수거장에서 분리수거 하는 거 할 일에 넣어줘",
+        _c("ADD_TASK", "분리수거", weekdays=_TUE_THU, time="21:00", location="1층 수거장"),
+    ),
+    _o(
+        "매주 화요일 아침 8시 수영 추가해줘",
+        _c("ADD_TASK", "수영", weekdays=["TUESDAY"], time="08:00"),
+    ),
+    _o(
+        "월수금 저녁 7시마다 헬스장에서 운동 등록해줘",
+        _c(
+            "ADD_TASK",
+            "운동",
+            weekdays=["MONDAY", "WEDNESDAY", "FRIDAY"],
+            time="19:00",
+            location="헬스장",
+        ),
+    ),
+    _o(
+        "평일마다 아침 7시에 비타민 먹기 넣어줘",
+        _c("ADD_TASK", "비타민", weekdays=_WEEKDAYS, time="07:00"),
+    ),
+    _o("주말마다 화장실 청소 넣어줘", _c("ADD_TASK", "화장실", weekdays=["SATURDAY", "SUNDAY"])),
+    _o(
+        "매일 밤 10시에 가스 밸브 잠그기 할 일로 넣어줘",
+        _c("ADD_TASK", "가스 밸브", date="*", time="22:00", repeatDays=1),
+    ),
+    _o(
+        "3일마다 베란다에서 화분 물 주기 넣어줘",
+        _c("ADD_TASK", "화분", repeatDays=3, location="베란다"),
+    ),
+    _o("매주 이불 빨래 넣어줘", _c("ADD_TASK", "이불", repeatDays=7)),
+    _o(
+        "다음 주부터 매주 목요일 오후 2시에 상담 넣어줘",
+        _c("ADD_TASK", "상담", date="2026-12-31", weekdays=["THURSDAY"], time="14:00"),
+    ),
+    _o("격주 화요일 화분 분갈이 할 일에 넣어줘", _c("ADD_TASK", "분갈이", date="*", repeatDays=14)),
+    _o(
+        "매주 화요일엔 분리수거, 금요일엔 이불 빨래 할 일에 넣어줘",
+        _c("ADD_TASK", "분리수거", weekdays=["TUESDAY"]),
+        _c("ADD_TASK", "이불", weekdays=["FRIDAY"]),
+    ),
+    _o(
+        "매주 화요일 저녁 7시 반에 구민센터 수영 넣어줘",
+        _c("ADD_TASK", "구민센터 수영", weekdays=["TUESDAY"], time="19:30"),
+    ),
+    _o(
+        "내일 3시에 강남역에서 민수 만나기 넣어줘",
+        _c("ADD_EVENT", "민수 만나기", date="2026-12-24", time="15:00", location="강남역"),
+    ),
+    _o(
+        "토요일 저녁 6시에 엄마 집에서 저녁 먹는 일정 잡아줘",
+        _c("ADD_EVENT", "저녁", date="2026-12-26", time="18:00", location="엄마 집"),
+    ),
+    _o(
+        "내일 2시에 회사에서 온 택배 찾기 일정 넣어줘",
+        _c("ADD_EVENT", "회사에서 온 택배", date="2026-12-24", time="14:00"),
+    ),
+    _o(
+        "내일 11시에 스타벅스 회의 넣어줘",
+        _c("ADD_EVENT", "스타벅스 회의", date="2026-12-24", time="11:00"),
+    ),
+    _o(
+        "내일 세탁소에서 옷 찾기 할 일에 넣어줘",
+        _c("ADD_TASK", "세탁소에서 옷 찾기", date="2026-12-24"),
+    ),
+    _o("분리수거 할 일 저녁 9시로 바꿔줘", _c("UPDATE_TASK", "분리수거", newTime="21:00")),
+    _o(
+        "매주 화요일 분리수거 하는 할 일 시각을 저녁 9시로 바꿔줘",
+        _c("UPDATE_TASK", "분리수거", newTime="21:00"),
+    ),
+    _o(
+        "Add trash to my tasks every Tuesday and Thursday at 8pm",
+        _c("ADD_TASK", "trash", weekdays=_TUE_THU, time="20:00"),
+        language="en",
+    ),
+    _o(
+        "Add lunch with Mina tomorrow at noon at the library",
+        _c("ADD_EVENT", "lunch with Mina", date="2026-12-24", time="12:00", location="library"),
+        language="en",
+    ),
+    _o(
+        "毎週火曜と木曜の夜8時にゴミ出しをやることに追加して",
+        _c("ADD_TASK", "ゴミ出し", weekdays=_TUE_THU, time="20:00"),
+        language="ja",
+    ),
+    _n("매주 화요일 목요일마다 분리수거 하는 거 너무 귀찮아"),
+    _n("분리수거는 무슨 요일에 해?"),
+    _n("나 화요일마다 강남역에서 친구 만나"),
+    _n("매주 수영 다니면 살 빠질까?"),
+)
+
+
 def more_cases(groups: Groups) -> tuple[Case, ...]:
     return tuple(c for name, cases in MORE.items() if name in groups for c in cases)
 
@@ -1633,11 +1736,12 @@ def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) ->
             (
                 *("date", "time", "endTime", "newDate", "newTime", "newTitle", "title"),
                 *("repeatDays", "amount", "dayOfMonth", "body", "person", "ingredients", "steps"),
+                *("weekdays", "location"),
             )
         ) | {"all": False, **want}
         quantity = full.pop("quantity", None)
         device = full.pop("device", None)
-        texts = ("title", "newTitle", "body", "person")
+        texts = ("title", "newTitle", "body", "person", "location")
         names = {k: full.pop(k) for k in texts if full[k] != "*"}
         found = next(
             (
@@ -1914,8 +2018,8 @@ def main() -> int:
     parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
     parser.add_argument(
         "--only",
-        choices=["order", "other", "blind", "after", "more", "corrected"],
-        help="문항 묶음. corrected는 묶음과 폰의 일을 모두 켜고 잰다",
+        choices=["order", "other", "blind", "after", "more", "corrected", "repeat"],
+        help="문항 묶음. corrected는 묶음과 폰의 일을 모두, repeat은 edit 묶음을 켜고 잰다",
     )
     parser.add_argument(
         "--groups", type=_groups, default=NO_GROUPS, help="켤 묶음을 쉼표로. all이면 전부다"
@@ -1933,9 +2037,13 @@ def main() -> int:
     groups = args.groups if args.device is None else with_device(args.groups)
     if args.only == "corrected":
         groups, more = with_device(frozenset(get_args(ActionGroup))), CORRECTED
-    cases = {"blind": BLIND, "after": AFTER, "more": more, "corrected": more}.get(
-        args.only
-    ) or tuple(
+    if args.only == "repeat":
+        groups, more = groups | {"edit"}, REPEAT
+    cases = {
+        "blind": BLIND,
+        "after": AFTER,
+        **dict.fromkeys(("more", "corrected", "repeat"), more),
+    }.get(args.only) or tuple(
         c for c in (*CASES, *more) if args.only in (None, "order" if c.expected else "other")
     )
     if args.rules:

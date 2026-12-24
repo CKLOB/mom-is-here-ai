@@ -12,6 +12,7 @@ import re
 import unicodedata
 from typing import NamedTuple
 
+from app.actions.when import clocks, half_day
 from app.prompt import clean_user_text
 
 # server가 받는 글보다 길다. 길이 제한은 server가 화면과 똑같이 본다
@@ -361,3 +362,46 @@ def month_day(text: str) -> int | None:
     found += re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)\b", text)
     on = _count(found[0]) if len(found) == 1 else None
     return int(on) if on and 1 <= on <= 31 else None
+
+
+# 온 곳, 떠나는 곳, 기준인 곳: "회사에서 온 택배", "서울에서 부산까지", "집에서 가까운 식당"
+_CAME = r"(?:온|오는|받은|받아\s?온|준|주는|보낸|산|사\s?온|빌린|가져온|나온|가까운|먼)(?![가-힣])"
+_NOT_PLACE = rf"(?!\s*(?:{_CAME}|출발|나가|나와|\S+까지|\S+로\s))"
+
+
+class Place(NamedTuple):
+    name: str
+    # 이름과 붙임말을 말한 그대로("강남역에서", "회사에서 온"). 이름으로 되돌릴 때 쓴다
+    said: str
+    # 거기서 한다고 분명히 말했는지
+    sure: bool
+
+    def without(self, title: str) -> str:
+        """장소를 뺀 이름. 앞뒤에 있을 때만 뺀다. 장소뿐이면 빈 글자다."""
+        name = r"\s*".join(re.escape(c) for c in self.name if not c.isspace())
+        front = rf"^\s*{name}(?:에서|서|にて|で|の|에)?(?:\s+|$|(?<=[でての]))"
+        back = rf"\s*(?:\b(?:at|in)\s+)?(?:\bthe\s+)?(?<![가-힣a-z]){name}\s*$"
+        return " ".join(re.sub(rf"{front}|{back}", "", title, flags=re.IGNORECASE).split())
+
+
+def place_said(text: str, spoken: str) -> Place | None:
+    """사용자가 말한 장소 (#258). 말하지 않은 낱말이 있거나 시각이면 None이다."""
+    name = re.sub(r"^(?:at|in)\s+|^the\s+", "", text.strip(), flags=re.IGNORECASE)
+    name = re.sub(r"^the\s+|(?<=\S\S)(?:에서|にて|で)$", "", name, flags=re.IGNORECASE)
+    name = clean_user_text(name, max_length=100)
+    if not name or clocks(name) or half_day(name) or own_name(name, spoken) is None:
+        return None
+    # own_name은 50자까지만 견준다
+    letters = r"\s*".join(re.escape(c) for c in _plain(name) if not c.isspace())
+    source = _plain(spoken)
+    if not (
+        m := re.search(rf"{letters}(?:(?:에서|서(?=\s))(?:\s?{_CAME})?|에(?=\s)|にて|で)?", source)
+    ):
+        return None
+    sure = re.search(
+        rf"{letters}(?:(?:에서|서)(?:는|의)?(?=[\s,.]|$){_NOT_PLACE}|にて|で(?!す))"
+        rf"|(?:장소|위치)(?:는|은|:)?\s*{letters}|\b(?:at|in)\s+(?:the\s+)?{letters}(?![a-z])"
+        rf"|場所は\s*{letters}",
+        source,
+    )
+    return Place(name, m[0], sure is not None)

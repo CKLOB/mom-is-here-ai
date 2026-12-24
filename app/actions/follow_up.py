@@ -257,7 +257,7 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         first.items if first else [],
         message,
         named,
-        asked in ("postpone", "change"),
+        asked in ("postpone", "change", "edit"),
         "<이번말>의 마지막 줄은 앞줄에서 시킨 일에 빠진 것을 AI가 묻고 받은 답이다. 앞줄과 합쳐 "
         "그 일만 낸다. 마지막 줄이 답이 아니라 딴 이야기면 commands는 빈 목록이다.",
         asked,
