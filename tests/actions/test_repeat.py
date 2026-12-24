@@ -8,7 +8,7 @@ import pytest
 from app.actions.said import place_said
 from app.actions.schemas import ActionCommand, PlanRequest
 from app.actions.service import CommandDraft, PlanDraft, Said, plan
-from app.actions.when import weekdays
+from app.actions.when import new_weekdays, weekdays
 from app.privacy import Mask
 from evals.action_plan import NOW
 
@@ -39,6 +39,9 @@ def made(
 
 
 TUE_THU = ["TUESDAY", "THURSDAY"]
+WED_SAT = ["WEDNESDAY", "SATURDAY"]
+MON_FRI = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+MON_SAT = [*MON_FRI, "SATURDAY"]
 
 
 @pytest.mark.parametrize(
@@ -70,6 +73,28 @@ TUE_THU = ["TUESDAY", "THURSDAY"]
         ("毎週火曜と木曜", "화목"),
         ("毎週火・木曜日", "화목"),
         ("毎週土日", "토일"),
+        # 빼고 말한 요일 (#267)
+        ("일요일 빼고 매일", "월화수목금토"),
+        ("일요일은 빼고 매일 저녁 8시", "월화수목금토"),
+        ("일요일만 빼고 저녁 8시에 매일", "월화수목금토"),
+        ("매일 저녁 8시에 일요일 빼고", "월화수목금토"),
+        ("일요일을 제외한 매일", "월화수목금토"),
+        ("수요일이랑 일요일 빼고 날마다", "월화목금토"),
+        ("주말 빼고 매일", "월화수목금"),
+        ("평일 빼고 매일", "토일"),
+        ("평일만", "월화수목금"),
+        ("평일에만 아침 7시", "월화수목금"),
+        ("every day except Sunday", "월화수목금토"),
+        ("daily except weekends", "월화수목금"),
+        ("日曜以外毎日", "월화수목금토"),
+        ("日曜日を除いて毎日", "월화수목금토"),
+        # 뜻이 분명하지 않다
+        ("이번 주 일요일 빼고 매일", ""),
+        ("일요일 말고 매일", ""),
+        ("매주 일요일 빼고", ""),
+        ("공휴일 빼고 매일", ""),
+        ("일요일이랑 공휴일 빼고 매일", ""),
+        ("다음 주 평일만", ""),
         # 요일을 말하지 않았거나 매주가 아니다
         ("매주", ""),
         ("매일", ""),
@@ -129,6 +154,138 @@ def test_each_task_keeps_its_own_weekdays() -> None:
     assert (second.weekdays, second.time) == (["THURSDAY"], "09:00")
 
 
+_TWO = "매주 화요일엔 분리수거, 금요일엔 이불 빨래 할 일에 넣어줘"
+
+
+@pytest.mark.parametrize("message", [_TWO, "분리수거는 매주 화요일, 이불 빨래는 금요일에 넣어줘"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("매주 화요일", "매주 금요일"),
+        ("화요일", "금요일"),
+        ("매주 화요일 금요일", "매주 화요일 금요일"),
+        ("매주 화요일, 금요일", "매주 화요일, 금요일"),
+        ("화요일 금요일", "화요일 금요일"),
+        ("매주 화요일", "매주"),
+        ("매주", "매주"),
+    ],
+)
+def test_weekdays_of_two_tasks_are_not_mixed(message: str, first: str, second: str) -> None:
+    trash, laundry = made(
+        message,
+        ("ADD_TASK", "분리수거", {"repeat": first}),
+        ("ADD_TASK", "이불 빨래", {"repeat": second}),
+    )
+
+    assert (trash.weekdays, laundry.weekdays) == (["TUESDAY"], ["FRIDAY"])
+    assert (trash.repeat_days, laundry.repeat_days) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("message", "tasks"),
+    [
+        (_TWO, [("분리수거", "매주 화요일엔", ["TUESDAY"]), ("이불 빨래", "금요일엔", ["FRIDAY"])]),
+        (
+            "매주 화요일엔 분리수거랑 설거지, 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 금요일", ["TUESDAY"]),
+                ("설거지", "매주 화요일 금요일", ["TUESDAY"]),
+                ("이불 빨래", "매주 화요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "분리수거랑 설거지는 매주 화요일, 이불 빨래는 금요일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 금요일", ["TUESDAY"]),
+                ("설거지", "매주 화요일 금요일", ["TUESDAY"]),
+                ("이불 빨래", "매주 화요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "매주 화요일 목요일엔 분리수거, 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 목요일 금요일", TUE_THU),
+                ("이불 빨래", "매주 화요일 목요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "일요일 빼고 매일 운동, 매주 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                (
+                    "운동",
+                    "일요일 빼고 매일",
+                    ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
+                ),
+                ("이불 빨래", "매주 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "매주 청소, 금요일에 이불 빨래 할 일에 넣어줘",
+            [("청소", "매주", None), ("이불 빨래", None, None)],
+        ),
+        (
+            "Add trash every Tuesday and laundry every Friday to my tasks",
+            [
+                ("trash", "every Tuesday and Friday", ["TUESDAY"]),
+                ("laundry", "every Friday", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "毎週火曜はゴミ出し、金曜は洗濯をやることに追加して",
+            [("ゴミ出し", "毎週火曜", ["TUESDAY"]), ("洗濯", "金曜", ["FRIDAY"])],
+        ),
+    ],
+)
+def test_each_task_keeps_the_weekdays_beside_its_name(
+    message: str, tasks: list[tuple[str, str | None, list[str] | None]]
+) -> None:
+    drafts = [
+        ("ADD_TASK", title, {"repeat": repeat} if repeat else {}) for title, repeat, _ in tasks
+    ]
+
+    assert [c.weekdays for c in made(message, *drafts)] == [days for _, _, days in tasks]
+
+
+def test_tasks_on_the_same_weekdays_keep_them() -> None:
+    draft = {"repeat": "매주 화요일 목요일"}
+    commands = made(
+        "매주 화요일 목요일에 분리수거랑 이불 빨래 넣어줘",
+        ("ADD_TASK", "분리수거", draft),
+        ("ADD_TASK", "이불 빨래", draft),
+    )
+
+    assert [c.weekdays for c in commands] == [TUE_THU, TUE_THU]
+
+
+def test_habit_told_before_an_order_is_not_added() -> None:
+    habit = ("ADD_TASK", "친구 만나", {"repeat": "화요일마다", "location": "강남역에서"})
+    order = ("ADD_EVENT", "치과", {"date": "내일", "time": "3시"})
+
+    [c] = made("나 화요일마다 강남역에서 친구 만나. 내일 3시에 치과 넣어줘", habit, order)
+    assert c.title == "치과"
+
+    [c] = made("나 화요일마다 강남역에서 친구 만나. 할 일에 넣어줘", habit)
+    assert c.weekdays == ["TUESDAY"]
+
+
+def test_plan_told_as_an_answer_is_added() -> None:
+    draft = CommandDraft(kind="ADD_EVENT", title="미용실")
+    asked = [
+        {"role": "user", "content": "내일 미용실 일정 넣어줘"},
+        {"role": "assistant", "content": "몇 시로 넣을까?"},
+    ]
+
+    def kinds(history: list[dict[str, str]]) -> list[str]:
+        req = PlanRequest.model_validate(
+            {"message": "미용실 내일 3시에 가", "now": NOW, "history": history}
+        )
+        out = plan(req, lambda *_: PlanDraft(commands=[draft]), lambda _: True)
+        return [c.kind for c in out.commands]
+
+    assert kinds(asked) == ["ADD_EVENT"]
+    assert kinds([]) == []
+
+
 @pytest.mark.parametrize(
     ("message", "repeat", "days", "every"),
     [
@@ -140,6 +297,11 @@ def test_each_task_keeps_its_own_weekdays() -> None:
         # 모델이 지어낸 요일
         ("매주 분리수거 넣어줘", "매주 화요일", None, 7),
         ("분리수거 넣어줘", "매주 화요일", None, None),
+        # 모델이 뺀 요일을 빠뜨렸다
+        ("일요일 빼고 매일 분리수거 넣어줘", "매일", MON_SAT, None),
+        ("일요일 빼고 매일 분리수거 넣어줘", "일요일 빼고", MON_SAT, None),
+        # 다른 일의 매일이다
+        ("매일 약 먹기랑 일요일 빼고 매일 분리수거 넣어줘", "매일", None, 1),
     ],
 )
 def test_repeat_is_weekdays_or_a_number_of_days(
@@ -221,6 +383,8 @@ def test_event_that_cannot_repeat_stays_an_event(message: str, title: str) -> No
         ("내일 3시에 민수 만나기 넣어줘 장소는 강남역", "민수 만나기", "강남역", "강남역"),
         ("Add meet Minsu at the library tomorrow at 3", "meet Minsu", "the library", "library"),
         ("明日3時に江南駅でミンスと会うのを予定に入れて", "ミンスと会う", "江南駅", "江南駅"),
+        ("내일 3시에 엄마 집에서 저녁 먹는 일정 잡아줘", "저녁 먹기", "엄마 집에서", "엄마 집"),
+        ("내일 3시에 집에서 회의 넣어줘", "회의", "집에서", "집"),
     ],
 )
 def test_place_of_an_event(message: str, title: str, place: str, expected: str) -> None:
@@ -253,6 +417,32 @@ def test_unclear_place_stays_in_the_title(
 
     assert "location" not in c
     assert c["title"] == kept or kept is None and "서울에서" in c["title"]
+
+
+@pytest.mark.parametrize(
+    ("message", "title", "expected"),
+    [
+        # 모델이 장소를 이름에만 두었다 (#267)
+        ("엄마 집에서 저녁 먹는 일정", "엄마 집에서 저녁 먹는 일정", ("저녁 먹는 일정", "엄마 집")),
+        ("강남역 2번 출구에서 회의", "강남역 2번 출구에서 회의", ("회의", "강남역 2번 출구")),
+        # 장소인지, 어디까지가 장소인지 분명하지 않으면 이름에 둔다
+        ("회사에서 온 택배 찾기", "회사에서 온 택배 찾기", None),
+        ("쿠팡에서 주문한 책 받기", "쿠팡에서 주문한 책 받기", None),
+        ("마트에서 파는 김치 사기", "마트에서 파는 김치 사기", None),
+        ("회사에서 할 발표 준비", "회사에서 할 발표 준비", None),
+        ("집에서 가까운 식당 예약", "집에서 가까운 식당 예약", None),
+        ("서울에서 부산까지 운전", "서울에서 부산까지 운전", None),
+        ("민수랑 강남역에서 밥 먹기", "민수랑 강남역에서 밥 먹기", None),
+        ("민수 강남역에서 만나기", "민수 강남역에서 만나기", None),
+        ("스타벅스 회의", "스타벅스 회의", None),
+    ],
+)
+def test_place_that_was_left_in_the_title(
+    message: str, title: str, expected: tuple[str, str] | None
+) -> None:
+    c = only(f"내일 3시에 {message} 넣어줘", "ADD_EVENT", title, date="내일", time="3시")
+
+    assert (c["title"], c.get("location")) == (expected or (title, None))
 
 
 def test_place_of_a_task_is_sent_only_when_it_repeats() -> None:
@@ -312,12 +502,176 @@ def test_new_time_of_a_repeating_task(
     assert (c.kind, c.new_time, c.repeat_days) == ("UPDATE_TASK", *expected)
 
 
-@pytest.mark.parametrize("piece", ["화요일 ", " ", "매주 ", "화", "every tuesday, ", "火", "주말 "])
+@pytest.mark.parametrize(
+    ("message", "slots", "expected"),
+    [
+        ("분리수거 수요일 토요일로 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("분리수거 매주 수요일 토요일로 바꿔줘", {"repeat": "매주 수요일 토요일"}, WED_SAT),
+        # 모델이 요일을 빠뜨리거나 다른 칸에 넣었다
+        ("분리수거 매주 수요일 토요일로 바꿔줘", {"repeat": "매주"}, WED_SAT),
+        ("분리수거 수요일 토요일로 바꿔줘", {"repeat": "수요일"}, WED_SAT),
+        ("분리수거 수요일 토요일로 바꿔줘", {"newDate": "수요일 토요일"}, WED_SAT),
+        ("분리수거 요일을 수요일이랑 토요일로 바꿔줘", {"repeat": "수요일이랑 토요일"}, WED_SAT),
+        ("분리수거 수요일 토요일에 하는 걸로 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("분리수거 수요일 토요일만 하게 바꿔줘", {"repeat": "수요일 토요일만"}, WED_SAT),
+        # 앞의 요일은 어느 할 일인지 말한 것이다
+        ("매주 화요일 분리수거 수요일 토요일로 바꿔줘", {"repeat": "매주 화요일"}, WED_SAT),
+        ("화목 말고 수요일 토요일로 분리수거 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("분리수거 수요일로 바꿔줘", {"repeat": "수요일"}, ["WEDNESDAY"]),
+        ("우유 추가하고 분리수거 수요일 토요일로 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("빨래하고 분리수거도 수요일 토요일로 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("분리수거 매일 말고 수요일 토요일로 바꿔줘", {"repeat": "수요일 토요일"}, WED_SAT),
+        ("분리수거 화요일 말고 매주 수요일로 바꿔줘", {"repeat": "매주 수요일"}, ["WEDNESDAY"]),
+        ("분리수거 평일로 바꿔줘", {"repeat": "평일"}, MON_FRI),
+        ("분리수거 평일만 하는 걸로 바꿔줘", {"repeat": "평일만"}, MON_FRI),
+        ("분리수거 일요일 빼고 매일로 바꿔줘", {"repeat": "일요일 빼고 매일"}, MON_SAT),
+        ("분리수거 일요일 빼고 매일 하게 바꿔줘", {"repeat": "매일"}, MON_SAT),
+        ("Change trash to Wednesday and Saturday", {"repeat": "Wednesday and Saturday"}, WED_SAT),
+        ("Change trash to every Wednesday and Saturday", {"repeat": "every Wednesday"}, WED_SAT),
+        ("分別を水曜と土曜に変えて", {"repeat": "水曜と土曜"}, WED_SAT),
+    ],
+)
+def test_new_weekdays_of_a_repeating_task(
+    message: str, slots: dict[str, str], expected: list[str]
+) -> None:
+    title = next(t for t in ("분리수거", "trash", "分別") if t in message)
+    [c] = made(message, ("UPDATE_TASK", title, slots))
+
+    assert (c.kind, c.title, c.weekdays, c.repeat_days) == ("UPDATE_TASK", title, expected, None)
+    assert c.new_time is None
+
+
+@pytest.mark.parametrize(
+    ("message", "repeat"),
+    [
+        # 지금 요일을 몰라 바꾼 뒤의 요일 전체를 알 수 없다
+        ("분리수거 토요일도 추가해줘", "토요일"),
+        ("분리수거 매주 토요일도 하게 바꿔줘", "매주 토요일"),
+        ("분리수거 매주 토요일도 하게 바꿔줘", "매주"),
+        ("분리수거 토요일은 빼줘", "토요일"),
+        ("분리수거 수요일은 빼는 걸로 바꿔줘", "수요일"),
+        ("분리수거 수요일 토요일은 빼는 걸로 바꿔줘", "수요일 토요일"),
+        ("분리수거 토요일에도 하게 바꿔줘", "토요일"),
+        ("분리수거 토요일로 하루 더 추가해서 바꿔줘", "토요일"),
+        ("분리수거 매주 수요일 토요일로 추가하게 바꿔줘", "매주 수요일 토요일"),
+        ("Change trash to Saturday too", "Saturday"),
+        ("분리수거 요일 하나 더 늘려서 토요일로 바꿔줘", "토요일"),
+        ("분리수거 수요일 빼고 토요일 일요일로 바꿔줘", "토요일 일요일"),
+        ("분리수거 월요일 말고 화요일 목요일로 바꿔줘", "화요일 목요일"),
+        ("분리수거 월요일 대신 화요일 목요일로 바꿔줘", "화요일 목요일"),
+        ("分別を土曜にも変えて", "土曜"),
+        ("분리수거 토요일로 추가해줘", "토요일"),
+        ("분리수거 화요일 말고 목요일로 바꿔줘", "목요일"),
+        ("분리수거 화요일을 목요일로 바꿔줘", "목요일"),
+        ("Move trash from Tuesday to Thursday", "Thursday"),
+        ("Add Saturday to trash", "Saturday"),
+        # 날짜이거나 둘 가운데 하나다
+        ("분리수거 다음 주 수요일로 바꿔줘", "수요일"),
+        ("분리수거 수요일이나 토요일로 바꿔줘", "수요일이나 토요일"),
+        # 바꿀 요일이 아니다
+        ("수요일 토요일 분리수거 이름 바꿔줘", "수요일 토요일"),
+    ],
+)
+def test_unclear_new_weekdays_are_left_out(message: str, repeat: str) -> None:
+    commands = made(message, ("UPDATE_TASK", "분리수거", {"repeat": repeat}))
+
+    assert [c for c in commands if c.weekdays or c.repeat_days] == []
+
+
+@pytest.mark.parametrize("answer", ["토요일", "매주 토요일", "토요일로", "토요일도"])
+def test_one_day_after_asking_to_add_it_is_not_every_day(answer: str) -> None:
+    """추가하려던 요일만 다시 말한 것일 수 있다. 그것만 보내면 나머지 요일이 사라진다."""
+    history = [
+        {"role": "user", "content": "분리수거 토요일도 추가하게 바꿔줘"},
+        {"role": "assistant", "content": "그거 어떻게 바꿔 줄까?"},
+    ]
+
+    [c] = made(answer, ("UPDATE_TASK", "분리수거", {"repeat": "토요일"}), history=history)
+
+    assert (c.weekdays, c.repeat_days) == (None, None)
+
+
+def test_one_day_that_the_model_read_as_a_date_is_not_weekly() -> None:
+    [c] = made("분리수거 수요일로 바꿔줘", ("UPDATE_TASK", "분리수거", {"newDate": "수요일"}))
+
+    assert c.weekdays is None
+
+
+@pytest.mark.parametrize(
+    ("message", "slots", "expected"),
+    [
+        (
+            "분리수거 수요일 토요일 저녁 9시로 바꿔줘",
+            {"repeat": "수요일 토요일", "newTime": "저녁 9시"},
+            (WED_SAT, "21:00", None),
+        ),
+        # 수요일에 하는 것의 시각만 바꾸라는 말일 수 있다
+        (
+            "분리수거 매주 수요일 9시로 바꿔줘",
+            {"repeat": "매주 수요일", "newTime": "9시"},
+            (None, "09:00", None),
+        ),
+        (
+            "분리수거 수요일 9시로 바꿔줘",
+            {"repeat": "수요일", "newTime": "9시"},
+            (None, "09:00", None),
+        ),
+        (
+            "매주 화요일 목요일 분리수거 9시로 바꿔줘",
+            {"repeat": "매주 화요일 목요일", "newTime": "9시"},
+            (None, "09:00", None),
+        ),
+        (
+            "분리수거를 재활용으로 바꾸고 수요일 토요일로 바꿔줘",
+            {"repeat": "수요일 토요일", "newTitle": "재활용"},
+            (WED_SAT, None, "재활용"),
+        ),
+    ],
+)
+def test_new_weekdays_with_other_changes(
+    message: str, slots: dict[str, str], expected: tuple[list[str] | None, str | None, str | None]
+) -> None:
+    [c] = made(message, ("UPDATE_TASK", "분리수거", slots))
+
+    assert (c.weekdays, c.new_time, c.new_title) == expected
+
+
+def test_each_changed_task_keeps_its_own_weekdays() -> None:
+    trash, laundry = made(
+        "분리수거는 수요일 토요일로 바꾸고 빨래는 화요일 금요일로 바꿔줘",
+        ("UPDATE_TASK", "분리수거", {"repeat": "수요일 토요일"}),
+        ("UPDATE_TASK", "빨래", {"repeat": "화요일 금요일"}),
+    )
+
+    assert (trash.weekdays, laundry.weekdays) == (WED_SAT, ["TUESDAY", "FRIDAY"])
+
+
+@pytest.mark.parametrize("answer", ["수요일 토요일", "수요일 토요일로", "매주 수요일 토요일"])
+def test_new_weekdays_can_be_the_answer_to_a_question(answer: str) -> None:
+    history = [
+        {"role": "user", "content": "분리수거 토요일도 추가하게 바꿔줘"},
+        {"role": "assistant", "content": "그거 어떻게 바꿔 줄까?"},
+    ]
+
+    [c] = made(answer, ("UPDATE_TASK", "분리수거", {"repeat": "수요일 토요일"}), history=history)
+
+    assert c.weekdays == WED_SAT
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        *("화요일 ", " ", "매주 ", "화", "every tuesday, ", "火", "주말 "),
+        *("일요일 빼고 ", "매일 저녁 ", "수요일로 ", "to tuesday "),
+    ],
+)
 def test_long_messages_are_read_quickly(piece: str) -> None:
     message = (piece * 2000)[:2000]
     started = time.perf_counter()
 
     weekdays(message, message)
+
+    new_weekdays(message, message)
     place_said("강남역", message)
 
     assert time.perf_counter() - started < 1

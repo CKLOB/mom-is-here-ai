@@ -120,7 +120,7 @@ class FollowUp(NamedTuple):
 
 
 # 때를 답하는 말에 붙는 말. 이것 말고 다른 말이 남으면 딴 이야기일 수 있다
-_FILLER = re.compile(
+FILLER = re.compile(
     r"(?>(?:음+|흠+|어+|아+|응+|네+|예|그래|그럼|그러면|그냥|아마|한|좀|쯤|정도|경|부터|까지"
     r"|(?:으로|로|에)(?:요)?|이?요|이?야|이에요|예요|입니다"
     r"|(?:넣어|추가해|등록해|잡아|적어|바꿔|옮겨|미뤄|부탁해|해)(?:줘|주세요|줄래|요)?"
@@ -164,10 +164,10 @@ def is_when(message: str, order: str, asked: str) -> bool:
     heard = rest != text
     if not heard and asked in ("time", "alarm"):
         # "three", "3"
-        bare = _FILLER.sub("", text, count=1).strip(" .!。")
+        bare = FILLER.sub("", text, count=1).strip(" .!。")
         return clock(bare) is not None and len(bare) <= 10
     words = [w for w in rest.split() if len(w) < 2 or not mentions(w, order)]
-    return heard and _FILLER.fullmatch(" ".join(words)) is not None
+    return heard and FILLER.fullmatch(" ".join(words)) is not None
 
 
 def _is_name(message: str) -> bool:

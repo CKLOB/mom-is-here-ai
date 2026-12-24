@@ -9,7 +9,7 @@ ponytail: 흔한 말만 안다. 명절이나 "월말"은 None이라 모델이 �
 import datetime as dt
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 # 무엇에 쓸 날짜인지. 추가할 날과 옮길 날은 앞으로 올 날이고, 찾을 날은 오늘이나 지난 날일 수 있다
@@ -527,9 +527,9 @@ _KO_AND = rf"(?:\s?(?:{_KO_SEP}))?\s?(?:그리고\s?)?(?:매\s?주\s?)?"
 _KO_DAYS_SAID = (
     rf"(?:(?<![가-힣])[월화수목금토일]\s?요일(?:{_KO_AND}[월화수목금토일]\s?요일){{0,6}}"
     # "월수금", "화, 목요일", "월~금". 한 글자만으로는 요일인지 모른다. "금일"은 오늘이다
-    r"|(?<![가-힣])(?!금일|수일|월일)[월화수목금토일]"
+    r"|(?<![가-힣])(?!금일|수일|월일|일일)[월화수목금토일]"
     r"(?:(?:\s?(?:[,·/~-]|부터))?\s?[월화수목금토일]){1,6}"
-    r"(?:\s?요일)?(?=마다|매|에|은|까지|[^가-힣]|$)"
+    r"(?:\s?요일)?(?=마다|매|에|은|까지|만|으?로(?![가-힣])|[^가-힣]|$)"
     r"|평일|주말)"
 )
 _EN_DAY_SAID = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:days?)?\b"
@@ -541,15 +541,37 @@ _JA_DAYS_SAID = (
     r"(?:[月火水木金土日]曜日?(?:(?:と|、|・|,|から|~)?[月火水木金土日]曜日?){0,6}"
     r"|[月火水木金土日](?:(?:と|、|・|,|から|~)?[月火水木金土日]){1,6}(?:曜日?)?|平日|週末)"
 )
+# 요일과 "마다", "매일" 사이의 시각
+_KO_AT = (
+    r"(?:(?:오전|오후|아침|저녁|밤|새벽)\s?)?"
+    rf"(?:(?:\d{{1,2}}|{_KO_NATIVE})\s?시(?:\s?반|\s?\d{{1,2}}\s?분)?\s?)?(?:에\s?)?"
+)
+_KO_BUT = rf"(?P<d>{_KO_DAYS_SAID})에?(?:만|은|을)?\s?(?:빼고|빼놓고|뺀|제외하고|제외한|제외)"
+# "이번 주 일요일 빼고"는 한 번만 빼는 말이다
+_THIS_WEEK = r"(?<!주)(?<!주\s)(?<!주[는에]\s)(?<!오는\s)"
+# 빼고 말한 매일 (#267): "일요일 빼고 매일". "일요일 말고 매일"은 고쳐 말한 것일 수 있어 넣지 않는다
+_DAILY_BUT = tuple(
+    re.compile(p)
+    for p in (
+        rf"{_THIS_WEEK}{_KO_BUT}\s?{_KO_AT}(?:매일|날마다)",
+        rf"(?:매일|날마다)\s?{_KO_AT}{_KO_BUT}",
+        r"\b(?:every ?day|daily)(?: at [\w:.]+(?: [ap]\.?m\.?)?)? (?:except|but|excluding) "
+        rf"(?:for |on )?(?P<d>{_EN_DAYS_SAID}|(?:weekday|weekend)s?\b)",
+        rf"(?P<d>{_JA_DAYS_SAID})[はを]?(?:以外|除いて|除く|除き)[のは]?毎日",
+    )
+)
+_DAILY = re.compile(r"매일|날마다|\bevery ?day\b|\bdaily\b|毎日")
+_BUT = re.compile(r"빼|뺀|제외|\b(?:except|but|excluding)\b|以外|除")
 _WEEKLY_RUNS = tuple(
     re.compile(p)
     for p in (
         rf"매\s*주\s*(?P<d>{_KO_DAYS_SAID})",
         # "월수금 저녁 7시마다", "평일 아침마다"
-        rf"(?P<d>{_KO_DAYS_SAID})\s?(?:에\s?)?(?:까지\s?)?(?:(?:오전|오후|아침|저녁|밤|새벽)\s?)?"
-        rf"(?:(?:\d{{1,2}}|{_KO_NATIVE})\s?시(?:\s?반|\s?\d{{1,2}}\s?분)?\s?)?(?:에\s?)?"
-        r"(?:마다|매\s?주|반복)",
-        r"(?:매\s*(?P<d>평일)|(?P<e>평일)\s*(?:에\s*)?매일)",
+        rf"(?P<d>{_KO_DAYS_SAID})\s?(?:에\s?)?(?:까지\s?)?{_KO_AT}(?:마다|매\s?주|반복)",
+        r"(?:매\s*(?P<d>평일)|(?P<e>평일)\s*(?:에\s*)?매일)"
+        # "평일만 빼고"는 반대다
+        rf"|{_THIS_WEEK}(?P<f>평일)에?만(?=으로|[^가-힣]|$)(?!\s?(?:빼|뺀|제외|말고|아니))"
+        r"|(?P<g>平日)(?:だけ|のみ)",
         rf"\b(?:every|(?:weekly|every week)\s+on)\s+(?P<d>{_EN_DAYS_SAID}|weekday|weekend)s?\b",
         rf"\b(?P<d>(?:mon|tues|wednes|thurs|fri|satur|sun)days\b(?:(?:\s?,)?\s(?:and\s)?{_EN_DAY_SAID}){{0,6}}"
         r"|weekdays|weekends)\b",
@@ -593,10 +615,19 @@ def _days_in(run: str) -> frozenset[int]:
     return frozenset(days)
 
 
+def _daily_but(line: str) -> tuple[str, list[frozenset[int]]]:
+    """ "일요일 빼고 매일"을 뺀 나머지 글과, 그 말이 뜻하는 요일들."""
+    found = []
+    for pattern in _DAILY_BUT:
+        found += [frozenset(range(7)) - _days_in(m["d"]) for m in pattern.finditer(line)]
+        line = pattern.sub(" ", line)
+    return line, found
+
+
 def weekly_runs(text: str) -> list[frozenset[int]]:
     """글에서 "매주 화요일 목요일"처럼 매주라고 말한 요일들. 월요일이 0이다."""
-    rest = _NOT_THESE.sub(" ", _one_line(text))
-    found = []
+    rest, found = _daily_but(_one_line(text))
+    rest = _NOT_THESE.sub(" ", rest)
     for pattern in _WEEKLY_RUNS:
         for m in pattern.finditer(rest):
             found.append(_days_in(next(g for g in m.groups() if g)))
@@ -606,16 +637,27 @@ def weekly_runs(text: str) -> list[frozenset[int]]:
 
 def named_days(text: str) -> frozenset[int]:
     """매주라고 하지 않았어도 글에 있는 요일들."""
-    rest = _NOT_THESE.sub(" ", _one_line(text))
-    return frozenset().union(*(_days_in(m[0]) for m in _DAYS_SAID.finditer(rest)))
+    rest, found = _daily_but(_one_line(text))
+    rest = _NOT_THESE.sub(" ", rest)
+    return frozenset().union(*found, *(_days_in(m[0]) for m in _DAYS_SAID.finditer(rest)))
 
 
 def without_weekly(text: str) -> str:
     """ "매주 화요일 목요일"과 "3일마다"를 뺀 나머지 글. 3일마다의 3일은 날짜가 아니다."""
     rest = _one_line(text)
-    for pattern in (*_WEEKLY_RUNS, *_COUNTED):
+    for pattern in (*_DAILY_BUT, *_WEEKLY_RUNS, *_COUNTED):
         rest = pattern.sub(" ", rest)
     return rest
+
+
+def _but_of(repeat: str, message: str) -> frozenset[int]:
+    """모델이 "일요일 빼고 매일"을 "매일"이나 "일요일"로 줄였을 때 이번 말에서 찾은 요일들. 다른
+    일의 매일일 수 있으면 비운다."""
+    rest, found = _daily_but(_one_line(message))
+    if len(found) != 1 or _DAILY.search(rest):
+        return frozenset()
+    left_out = named_days(repeat) and not named_days(repeat) & found[0]
+    return found[0] if left_out or _BUT.search(repeat) or every(repeat) == 1 else frozenset()
 
 
 def weekdays(repeat: str, message: str) -> list[int]:
@@ -627,7 +669,7 @@ def weekdays(repeat: str, message: str) -> list[int]:
     if _NOT_WEEKLY.search(_one_line(f"{repeat}\n{message}")) or every(repeat) not in (None, 1, 7):
         return []
     runs = weekly_runs(message)
-    days = frozenset().union(*weekly_runs(repeat))
+    days = frozenset().union(*weekly_runs(repeat)) or _but_of(repeat, message)
     if not days and (runs or every(message) == 7 or "반복" in message):
         # "금요일부터 매주"의 금요일은 첫날이다
         start = rf"{_KO_DAYS_SAID}\s*부터(?!\s*[월화수목금토일])"
@@ -638,6 +680,123 @@ def weekdays(repeat: str, message: str) -> list[int]:
         near = [run for run in runs if run & days]
         days = days | near[0] if len(near) == 1 else days
     return sorted(days)
+
+
+def weekdays_beside(title: str, titles: Sequence[str], message: str) -> frozenset[int]:
+    """여러 일을 시킨 말에서 이 일의 이름 옆에 말한 요일 (#267). 모르면 비어 있다.
+
+    "화요일엔 분리수거, 금요일엔 빨래"처럼 요일을 먼저 말했으면 이름 앞에서, "분리수거는 화요일,
+    빨래는 금요일"처럼 이름을 먼저 말했으면 이름 뒤에서 가장 가까운 요일을 본다.
+    """
+    line = _one_line(message)
+    spans = []
+    for name in (title, *titles):
+        letters = r"\s?".join(re.escape(c) for c in _one_line(name) if not c.isspace())
+        m = re.search(letters, line) if letters else None
+        spans.append(m.span() if m else None)
+    day_said = _DAYS_SAID.search(line)
+    if (own := spans[0]) is None or day_said is None:
+        return frozenset()
+    names = sorted({s for s in spans if s})
+    before = line[: names[0][0]]
+    if day_said.start() < names[0][0]:
+        ends = [0, *(e for _, e in names if e <= own[0])]
+        parts = [line[i:j] for i, j in zip(ends, [*ends[1:], own[0]], strict=True)][::-1]
+    elif every(before) is not None:
+        return frozenset()  # "매주 청소, 금요일에 빨래"의 금요일은 청소의 요일이 아니다
+    else:
+        starts = [*(i for i, _ in names if i >= own[1]), len(line)]
+        parts = [line[i:j] for i, j in zip([own[1], *starts], starts, strict=False)]
+    return next((days for part in parts if (days := named_days(part))), frozenset())
+
+
+# 바꿀 요일에 붙는 말: "수요일 토요일로", "평일만 하게", "수요일 토요일 저녁 9시로"
+_NEW_KO = re.compile(
+    rf"(?P<every>마다)?에?만?\s?(?P<at>{_KO_AT})(?:(?:하는\s?)?(?:걸|거|것)?\s?으?로만?|하게|하도록)"
+    r"(?![가-힣])"
+)
+_NEW_EN = re.compile(r"\bto (?:be )?(?:only |just )?(?:on )?(?P<every>every )?$")
+_NEW_JA = re.compile(
+    r"(?:だけ|のみ)?の?(?P<at>(?:朝|夜|夕方|午前|午後)?(?:\d{1,2}時半?)?)[にへ](?!\s?追加)"
+)
+_WEEKLY_BEFORE = re.compile(r"(?:매\s?주|毎週の?)\s?$")
+_ONE_WEEK_BEFORE = re.compile(
+    rf"(?:(?:{_KO_WEEK})\s?주|오는|(?:{_JA_WEEK})の?|\b(?:next|this))\s?$"
+)
+# 물은 말에 요일만 답한 것: "수요일 토요일이요"
+_ONLY_DAYS = re.compile(r"(?:매\s?주 )?(?:마다|에)?만?(?:이?요|이야)?[\s.!~]*")
+# 요일 일부만 더하거나 빼는 말. 말한 요일만 보내면 server가 나머지 요일을 지운다
+_SOME_DAYS = re.compile(
+    r"도(?![가-힣])|추가|더\s|더해|덧붙|빼|뺀|제외"
+    r"|\b(?:add|also|too|as well|remove|except)\b|も|追加|外"
+)
+# 앞에서 더하거나 빼거나 하루만 바꾼다고 한 말: "수요일 빼고", "월요일 말고"
+_SOME_BEFORE = re.compile(
+    r"추가|더\s|늘려|빼|뺀|제외|(?<![가-힣])[월화수목금토일]\s?요일\s?(?:은\s)?(?:말고|아니고|대신)"
+)
+_CLAUSE_END = re.compile(r"(?<![빼말니])(?<!제외하)고\s|[,.!?。、]")
+
+
+def _new_runs(line: str, *, answer: bool) -> list[tuple[frozenset[int], bool]]:
+    """한 줄에서 바꿀 요일들과, 그것이 바꾼 뒤의 요일 전체라고 볼 수 있는지."""
+    rest, _ = _daily_but(line)
+    named = frozenset().union(*(_days_in(m[0]) for m in _DAYS_SAID.finditer(rest)))
+    spans = [
+        (m, frozenset(range(7)) - _days_in(m["d"])) for p in _DAILY_BUT for m in p.finditer(line)
+    ]
+    covered = [m.span() for m, _ in spans]
+    spans += [
+        (m, _days_in(m[0]))
+        for m in _DAYS_SAID.finditer(line)
+        if not any(a <= m.start() < b for a, b in covered)
+    ]
+    out = []
+    for m, days in spans:
+        before, after = line[: m.start()], line[m.end() :]
+        if _SOME_DAYS.search(_CLAUSE_END.split(after, maxsplit=1)[0]):
+            continue
+        new = _NEW_KO.match(after) or _NEW_JA.match(after)
+        to = _NEW_EN.search(before)
+        alone = answer and _ONLY_DAYS.fullmatch(before + after)
+        # "수요일이나 토요일로"는 둘 가운데 하나다
+        if not (new or to or alone) or _ONE_WEEK_BEFORE.search(before) or "이나" in m[0]:
+            continue
+        if _SOME_BEFORE.search(_CLAUSE_END.split(before)[-1]) and not _WEEKLY_BEFORE.search(before):
+            continue
+        weekly = _WEEKLY_BEFORE.search(before) or any(
+            x and x.groupdict().get("every") for x in (new, to)
+        )
+        timed = new and new["at"] or to and clocks(after)
+        # "수요일 9시로"는 수요일에 하는 것의 시각만 바꾸라는 말일 수 있다
+        clear = len(days) > 1 or not timed and (weekly or not named - days)
+        out.append((days, bool(clear)))
+    return out
+
+
+def new_weekdays(message: str, repeat: str, *, alone: bool = True) -> list[int]:
+    """매주 하는 일을 바꾸라는 말에서 바꾼 뒤의 요일 전체 (#267). 월요일이 0이다. repeat은 모델이
+    반복으로 본 글자이고, alone은 이번 말에 다른 명령이 없는지다.
+
+    지금 요일을 모르므로 "토요일도 추가해줘"나 "화요일 말고 목요일로"처럼 일부만 바꾸는 말일 수
+    있으면 빈 목록이다. 요일 하나는 날짜일 수도 있어 모델도 반복으로 보았을 때만 쓴다.
+    """
+    if _NOT_WEEKLY.search(_one_line(message)) or every(repeat) not in (None, 1, 7):
+        return []
+    lines = [line for line in map(_one_line, message.splitlines()) if line]
+    found: list[tuple[frozenset[int], bool]] = []
+    if len(lines) > 1:
+        # 무엇을 바꿀지 물은 답이면 마지막 줄이 바꿀 요일이다
+        found = _new_runs(lines[-1], answer=True)
+        if any(len(days) == 1 for days, _ in found) and _SOME_DAYS.search(" ".join(lines[:-1])):
+            return []  # 더하거나 빼려던 요일만 다시 말한 것일 수 있다
+    found = found or [run for line in lines for run in _new_runs(line, answer=False)]
+    said = named_days(repeat)
+    if not alone or len(found) > 1:
+        found = [run for run in found if run[0] & said]
+    if len(found) != 1:
+        return []
+    [(days, clear)] = found
+    return sorted(days) if clear and (len(days) > 1 or days <= said) else []
 
 
 def first_of(text: str, days: list[int], today: dt.date) -> dt.date | None:
@@ -658,7 +817,7 @@ def first_of(text: str, days: list[int], today: dt.date) -> dt.date | None:
     return next(d for n in range(7) if (d := start + dt.timedelta(n)).weekday() in days)
 
 
-_REPEAT_WORDS = (*_WEEKLY_RUNS, *_COUNTED, *(p for _, p in _EVERY_NAMED))
+_REPEAT_WORDS = (*_DAILY_BUT, *_WEEKLY_RUNS, *_COUNTED, *(p for _, p in _EVERY_NAMED))
 
 
 def without_repeat(title: str) -> str:

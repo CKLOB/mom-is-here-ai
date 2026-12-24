@@ -3,12 +3,13 @@ import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
 from anthropic.types import MessageParam
 
-from app.calls import service
+from app.calls import relation_persona, service
 from app.calls.schemas import CallContext
 from app.calls.service import (
     CHECK_IN,
@@ -72,9 +73,10 @@ def test_split_japanese_sentences_without_spaces(text: str, done: list[str], res
 @pytest.mark.parametrize(
     ("language", "persona", "custom_relation", "expected"),
     [
-        # ko의 mom·dad는 시간대 표를 쓰므로(test_intro_picks_time_of_day_line_for_mom_and_dad
-        # 참고), 여기서는 그 표 대상이 아닌 커스텀 호칭으로 고정 형식을 확인한다
-        ("ko", None, "할머니", "AI 통화라는 것만 짧게 알려줄게. 여보세요? 할머니야!"),
+        # ko의 mom·dad·형오빠·누나언니·할머니·할아버지는 시간대 표를 쓰므로(아래
+        # test_intro_picks_time_of_day_line_for_new_relations 참고), 여기서는 그 표 대상이
+        # 아닌 커스텀 호칭으로 고정 형식을 확인한다
+        ("ko", None, "이모", "AI 통화라는 것만 짧게 알려줄게. 여보세요? 이모야!"),
         ("en", "mom", None, "Quick heads-up, this is an AI call. Hello? It's Mom!"),
         (
             "ja",
@@ -110,10 +112,83 @@ def test_intro_translates_contract_label_but_keeps_custom_relation() -> None:
     assert "It's Grandma!" in said("Grandma")
 
 
+@pytest.mark.parametrize(
+    ("hour", "slot"), [(7, "morning"), (13, "day"), (19, "evening"), (23, "night")]
+)
+@pytest.mark.parametrize(
+    ("relation", "line_by_slot"),
+    [
+        (
+            "형",
+            {
+                "morning": "어, 일어났냐?",
+                "day": "어, 뭐 하냐?",
+                "evening": "어, 밥 먹었냐?",
+                "night": "야, 아직 안 자냐?",
+            },
+        ),
+        (
+            "큰언니",
+            {
+                "morning": "여보세요? 일어났어?",
+                "day": "어, 뭐 해?",
+                "evening": "어, 저녁 먹었어?",
+                "night": "뭐야, 아직 안 자?",
+            },
+        ),
+        (
+            "외할머니",
+            {
+                "morning": "아이고, 잘 잤어?",
+                "day": "여보세요? 뭐 하고 있었어?",
+                "evening": "여보세요? 저녁은 먹었고?",
+                "night": "아이고, 여태 안 잤어?",
+            },
+        ),
+        (
+            "친할아버지",
+            {
+                "morning": "어, 그래. 잘 잤냐?",
+                "day": "어, 그래. 별일 없지?",
+                "evening": "어, 그래. 저녁은 먹었냐?",
+                "night": "어, 그래. 아직 안 잤냐?",
+            },
+        ),
+    ],
+)
+def test_intro_picks_time_of_day_line_for_new_relations(
+    monkeypatch: pytest.MonkeyPatch,
+    relation: str,
+    line_by_slot: dict[str, str],
+    hour: int,
+    slot: str,
+) -> None:
+    monkeypatch.setattr(
+        service, "_now", lambda: datetime(2026, 12, 24, hour, 0, tzinfo=service._KST)
+    )
+    said = intro(persona=None, custom_relation=relation, custom_voice=False, language="ko")
+    assert said == f"AI 통화라는 것만 짧게 알려줄게. {line_by_slot[slot]}"
+
+
+def test_intro_for_new_relations_does_not_use_vocative_fallback() -> None:
+    """형오빠·누나언니·할머니·할아버지는 "여보세요? OO야!" 일반 인사 대신 시간대 인사를 쓴다."""
+    for relation in ("오빠", "언니", "할머니", "할아버지"):
+        said = intro(persona=None, custom_relation=relation, custom_voice=False, language="ko")
+        assert f"{relation}야" not in said and f"{relation}아" not in said
+
+
 @pytest.mark.parametrize("language", ["ko", "en", "ja"])
 def test_fixed_sentences_pass_answer_guard(language: Language) -> None:
     for sentence in (RETRY[language], CHECK_IN[language]):
         assert not blocked(sentence, language=language)
+
+
+def test_new_relation_first_lines_pass_impersonation_and_forbidden_expression_guard() -> None:
+    """형오빠·누나언니·할머니·할아버지의 시간대별 첫인사는 사칭·금지 표현 검사에 걸리지
+    않는다. LLM이 만드는 문장이 아니라 지금은 통과해도 상관없지만, 혹시 몰라 확인해 둔다."""
+    for lines in relation_persona.FIRST_LINE_KO.values():
+        for line in lines.values():
+            assert not blocked(line, language="ko"), line
 
 
 SPOKEN: dict[Language, str] = {
@@ -563,6 +638,29 @@ def test_voice_fallback_keeps_call_alive() -> None:
     assert call.voice_id == FALLBACK_ID
 
 
+def test_new_relation_voice_falls_back_to_persona_voice_without_dropping_the_call() -> None:
+    """할아버지로 서버가 고른 기본 목소리(GrandpaSteady1)를 못 쓰게 되면, 복제 음색이 아니라
+    사용자가 고른 기본 음성이라 통화가 끊기지 않고 아빠 기본 음성으로 이어진다 (mom-is-here-
+    server#303)."""
+    call, spoken = make_persona_call(
+        persona="dad",
+        voice_id="GrandpaSteady1",
+        voice_source="default",
+        persona_voices={"dad": AUSTIN_ID},
+        custom_persona=CustomPersona(name="할아버지", relation_label="할아버지"),
+        fail_voice_ids=frozenset({"GrandpaSteady1"}),
+    )
+    assert not call.ticket.cloned_voice
+
+    async def run() -> list[bytes]:
+        return [chunk async for chunk in call._speak_safely("어, 그래. 잘 잤냐?")]
+
+    pcm = asyncio.run(run())
+    assert pcm == [b"\x00\x00"]
+    assert spoken == [("어, 그래. 잘 잤냐?", AUSTIN_ID)]
+    assert call.voice_id == AUSTIN_ID
+
+
 @pytest.mark.parametrize(
     ("persona_voices", "fallbacks", "failing", "expected"),
     [
@@ -854,6 +952,82 @@ DAD_RULES_TEXT = (
     f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['dad']}\n"
     f"{service.CALL_SCOPE_RULE}\n{service.ANSWER_RULE}"
 )
+
+
+@pytest.mark.parametrize(
+    ("relation_label", "group"),
+    [
+        ("형", "older_brother"),
+        ("언니", "older_sister"),
+        ("할머니", "grandma"),
+        ("할아버지", "grandpa"),
+    ],
+)
+def test_custom_persona_with_new_relation_gets_matching_tone_rule(
+    relation_label: str, group: str
+) -> None:
+    """형오빠·누나언니·할머니·할아버지로 설정한 커스텀 페르소나는 그 말투 규칙이 더해진다."""
+    captured: dict[str, str] = {}
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        captured["system"] = system
+        yield "그래."
+
+    async def speak(*args: Any) -> AsyncIterator[bytes]:
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+    )
+    ctx = CallContext(
+        style="gentle",
+        custom_persona=CustomPersona(name="별명", relation_label=relation_label),
+    )
+    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko")
+    call = Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60)
+
+    asyncio.run(call._turn("뭐 해", 0.0))
+
+    assert relation_persona.TONE_KO[group] in captured["system"]  # type: ignore[index]
+    assert service.CALL_SCOPE_RULE in captured["system"]
+    assert service.ANSWER_RULE in captured["system"]
+
+
+def test_custom_persona_with_unrelated_relation_gets_no_tone_rule() -> None:
+    """형오빠·누나언니·할머니·할아버지가 아닌 커스텀 호칭은 지금처럼 특징에만 기댄다."""
+    captured: dict[str, str] = {}
+
+    async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
+        captured["system"] = system
+        yield "그래."
+
+    async def speak(*args: Any) -> AsyncIterator[bytes]:
+        yield b"\x00\x00"
+
+    deps = CallDeps(
+        transcribe=cast(Any, None),
+        speak=speak,
+        reply=reply,
+        retrieve=lambda query, family_id: [],
+        summarize=lambda system, prompt: None,
+    )
+    ctx = CallContext(
+        style="gentle",
+        custom_persona=CustomPersona(name="삼촌", relation_label="삼촌"),
+    )
+    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language="ko")
+    call = Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60)
+
+    asyncio.run(call._turn("뭐 해", 0.0))
+
+    system = captured["system"]
+    assert f"{service.CALL_RULE}\n" in system or system.startswith(service.CALL_RULE)
+    for group_text in relation_persona.TONE_KO.values():
+        assert group_text not in system
 
 
 @pytest.mark.parametrize(
