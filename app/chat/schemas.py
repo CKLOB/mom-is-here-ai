@@ -182,7 +182,8 @@ class ChatDone(CamelModel):
     ] = Field(
         description=(
             "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 "
-            "것으로 추출된 항목만, 웹에서 찾은 글은 최대 3개"
+            "것으로 추출된 항목만, 웹에서 찾은 글은 최대 3개. 날씨와 환율은 찾았어도 웹 출처가 "
+            "없을 수 있다"
         )
     )
     task_candidates: list[TaskCandidate] = Field(description="사용자가 작업으로 등록할 만한 일")

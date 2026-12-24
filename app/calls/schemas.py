@@ -89,7 +89,11 @@ class WebSourcesMessage(_Outgoing):
     true일 때만 온다. 앱은 누를 수 있는 링크로 보여 준다."""
 
     type: Literal["sources"] = "sources"
-    sources: list[WebPage] = Field(description="최대 3개. 찾아봤지만 찾지 못했으면 비어 있다")
+    sources: list[WebPage] = Field(
+        description=(
+            "최대 3개. 찾지 못했거나, 날씨와 환율처럼 출처가 없는 전용 자료로 찾았으면 비어 있다"
+        )
+    )
 
 
 class Latency(_Outgoing):
