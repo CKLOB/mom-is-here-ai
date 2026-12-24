@@ -215,6 +215,56 @@ def own_title(title: str, spoken: str) -> str | None:
     return clean_user_text(title, max_length=100) or None
 
 
+def own_name(name: str, spoken: str) -> str | None:
+    """사용자가 말한 이름 그대로면 그 이름. 받는 사람이라 비슷한 이름도 받지 않는다 (#238)."""
+    name = clean_user_text(name, max_length=50)
+    letters = [re.escape(c) for c in _plain(name) if not c.isspace()]
+    if not letters:
+        return None
+    # "김민수"라고 말했는데 "민수"로 줄이거나 "moment"에서 "mom"을 찾지 않는다. 일본어는 띄어
+    # 쓰지 않아 앞을 보지 않는다
+    front = r"(?<![가-힣a-z])" if re.match(r"[가-힣a-z]", letters[0]) else ""
+    back = r"(?![a-z])" if letters[-1].isascii() else ""
+    return name if re.search(front + r"\s*".join(letters) + back, _plain(spoken)) else None
+
+
+def own_words(text: str, spoken: str) -> str | None:
+    """낱말이 모두 사용자가 말한 것이면 그 글. 가게, 메뉴, 목적지, 찾을 말에 쓴다."""
+    text = clean_user_text(text, max_length=100)
+    return text if text and all(own_name(w, spoken) for w in text.split()) else None
+
+
+_SMS_JA = r"(?:sms|ショートメール|メッセージ|メール)"
+
+
+def ja_quote(name: str, spoken: str) -> str | None:
+    """ "ミカに遅れるってSMS送って"에서 옮겨 달라고 한 말("遅れる"). 그런 말이 아니면 None이다.
+
+    일본어는 띄어 쓰지 않아 own_text가 받는 사람과 보낼 글을 나누지 못한다.
+    """
+    to = rf"{re.escape(_plain(name))}(?:さん|ちゃん|くん|君|様)?(?:に|へ)[、,\s]*"
+    said = rf"(?:って|と)[、,\s]*(?:{_SMS_JA}|送)"
+    found = re.findall(
+        rf"{to}(?:{_SMS_JA}[でに]?[、,\s]*)?(.+?){said}|^(.+?)(?:って|と)[、,\s]*{to}(?:{_SMS_JA}|送)",
+        _plain(spoken),
+        re.MULTILINE,
+    )
+    return next(filter(None, found[-1])) if found else None
+
+
+def own_quote(text: str, quote: str) -> str | None:
+    """옮겨 달라고 한 말과 똑같은 글. 끝에 남은 "って"만 뗀다. 말끝도 고치지 않는다."""
+    if _flat(text) == _flat(quote) + "って":
+        text = re.sub(r"って\W*$", "", text.strip())
+    asks = text.rstrip().endswith(("?", "？")) and not quote.rstrip().endswith("?")
+    same = _flat(text) == _flat(quote) and not asks
+    return clean_user_text(text, max_length=_MAX_BODY, multiline=True) or None if same else None
+
+
+def same_name(a: str, b: str) -> bool:
+    return _flat(a) == _flat(b)
+
+
 def _flat(text: str) -> str:
     return "".join(w.text for w in _words(text))
 

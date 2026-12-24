@@ -71,6 +71,38 @@ def test_persona_is_optional_and_read_from_ticket() -> None:
     assert ticket.verify(make_token({"persona": "dad"}), SECRET, NOW).persona == "dad"
 
 
+WAKE_UP = {
+    "title": "면접",
+    "eventAt": "2026-12-25T09:00:00+09:00",
+    "wakeAt": "2026-12-25T07:00:00+09:00",
+}
+
+
+def test_wake_up_proposal_is_optional_and_read_from_ticket() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).wake_up_proposal is None
+    got = ticket.verify(make_token({"wakeUpProposal": WAKE_UP}), SECRET, NOW).wake_up_proposal
+    assert got and got.model_dump(mode="json", by_alias=True) == WAKE_UP
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "면접",
+        {"title": "면접"},
+        WAKE_UP | {"wakeAt": "곧"},
+        WAKE_UP | {"wakeAt": "2026-12-25T07:00:00"},
+    ],
+    ids=["not-object", "missing", "not-time", "no-time-zone"],
+)
+def test_broken_wake_up_proposal_does_not_stop_the_call(
+    broken: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """제안은 덤이다. 못 읽으면 제안 없이 통화하고, 로그에 일정 제목을 남기지 않는다."""
+    claims = ticket.verify(make_token({"wakeUpProposal": broken}), SECRET, NOW)
+    assert claims.wake_up_proposal is None and claims.sid == "call-1"
+    assert "wakeUpProposal" in caplog.text and "면접" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "token",
     [
@@ -142,6 +174,14 @@ def test_check_in_claim_defaults_to_false() -> None:
 def test_can_act_claim_defaults_to_false() -> None:
     assert ticket.verify(make_token(), SECRET, NOW).can_act is False
     assert ticket.verify(make_token({"canAct": True}), SECRET, NOW).can_act is True
+
+
+def test_device_claim_tells_a_missing_list_from_an_empty_one() -> None:
+    """옛 앱은 없고, 모두 꺼 둔 앱은 비어 있다. 모르는 값이 있어도 통화는 된다 (#238)."""
+    assert ticket.verify(make_token(), SECRET, NOW).device_capabilities is None
+    for said in ([], ["ALARM", "NEW"]):
+        claims = ticket.verify(make_token({"deviceCapabilities": said}), SECRET, NOW)
+        assert claims.device_capabilities == said
 
 
 def test_can_lookup_claim_defaults_to_false() -> None:

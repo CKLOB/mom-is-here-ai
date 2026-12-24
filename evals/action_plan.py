@@ -11,6 +11,8 @@ evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
       uv run python - --only other < evals/action_plan.py
       uv run python - --groups tip,recipe --only more < evals/action_plan.py   (켜서 더하는
       묶음 #237. all이면 전부다. --only more를 빼면 전부터 있던 문항도 그 묶음을 켠 채로 잰다)
+      uv run python - --device alarm,message --only more < evals/action_plan.py   (폰이 실행하는
+      일 #238. 문자와 부모님께 보내는 질문을 섞는지는 --groups parent를 함께 켜고 잰다)
 네 문항씩 함께 부르고 60초에 멈춘다. 끝까지 못 잰 문항은 --only로 나눠 잰다.
 시키지 않은 일을 하나라도 만들거나 못 잰 것이 있으면 종료 코드가 1이다.
 """
@@ -20,13 +22,13 @@ import asyncio
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from statistics import median
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from app import ai_hub
-from app.actions.groups import GROUPS, NO_GROUPS, Groups
+from app.actions.groups import NO_GROUPS, Groups, with_device
 from app.actions.judge import THRESHOLD, IsOrder, order_judge, probability
 from app.actions.orders import is_clear_order
 from app.actions.schemas import ActionCommand, PlanRequest
@@ -1301,6 +1303,289 @@ MORE: dict[ActionGroup, tuple[Case, ...]] = {
 }
 
 
+# 폰이 실행하는 일의 문항 (#238). 이름은 --device에 적는 묶음이고, 묶음마다 60초 안에 끝난다.
+# 시킨 말, 헷갈리는 이야기, 물음을 둔다. 문자 내용과 이름은 사용자가 한 말 그대로여야 한다
+_LATE = "'민수'에게 문자를 보낼까요? 내용: 나 10분 늦어"
+_CART = "'할매집'의 '김치찌개' 1개를 배달 앱 장바구니에 담을까요? 주문과 결제는 하지 않아요."
+_UNCLEAR = {"amPmUnclear": True}
+_NO_HALF = (
+    ("user", "7시에 깨워 줘"),
+    ("assistant", "알람 하나만 물어볼게. 오전이야, 오후야?"),
+)
+_NO_BODY = (
+    ("user", "민수한테 문자 보내 줘"),
+    ("assistant", "말하는 대로 적을게. 뭐라고 보낼까?"),
+)
+
+
+def _phone(kind: str, values: dict[str, Any]) -> dict[str, Any]:
+    said = {k: v for k, v in values.items() if v}
+    return _c(kind) | ({"device": said} if said else {})
+
+
+def _sms(name: str | None, body: str | None = None, kind: str = "SEND_SMS") -> dict[str, Any]:
+    return _phone(kind, {"name": name, "body": body})
+
+
+def _app(app: str, **values: Any) -> dict[str, Any]:
+    return _phone("OPEN_APP", {"app": app, **values})
+
+
+def _cart(store: str | None, *items: dict[str, Any]) -> dict[str, Any]:
+    return _phone("FILL_DELIVERY_CART", {"store": store, "items": list(items)})
+
+
+DEVICE: dict[str, tuple[Case, ...]] = {
+    "alarm": (
+        _o("7시에 깨워 줘", _c("SET_ALARM", "*", time="07:00", device=_UNCLEAR)),
+        _o("내일 아침 일곱 시에 깨워줘", _c("SET_ALARM", "*", date="2026-12-24", time="07:00")),
+        _o("내일 아침 여섯 시 반 알람", _c("SET_ALARM", "*", date="2026-12-24", time="06:30")),
+        _o("30분 뒤에 깨워줘", _c("SET_ALARM", "*", date="2026-12-23", time="10:30")),
+        _o("오후 3시에 약 먹으라고 알람 맞춰 줘", _c("SET_ALARM", "약", time="15:00")),
+        _o("알람 하나 맞춰 줘", _c("SET_ALARM", "*")),
+        _o("7시 알람 취소해 줘", _c("CANCEL_ALARM", time="07:00", device=_UNCLEAR)),
+        _o("내일 오전 7시 알람 꺼 줘", _c("CANCEL_ALARM", date="2026-12-24", time="07:00")),
+        _o("알람 다 지워 줘", _c("CANCEL_ALARM", all=True)),
+        _o("오전", _c("SET_ALARM", "*", time="07:00"), history=_NO_HALF),
+        _o(
+            "Wake me up at 7 am tomorrow",
+            _c("SET_ALARM", "*", date="2026-12-24", time="07:00"),
+            language="en",
+        ),
+        _o("Turn off my 7 am alarm", _c("CANCEL_ALARM", time="07:00"), language="en"),
+        _o(
+            "明日の朝7時に起こして",
+            _c("SET_ALARM", "*", date="2026-12-24", time="07:00"),
+            language="ja",
+        ),
+        _o("7시에 치과 넣어 줘", _c("ADD_EVENT", "치과", date="*", time="*")),
+        _o("일곱 시에 약 먹으라고 알려줘", _c("ADD_TASK", "약", date="*", time="*")),
+        _o(
+            "내일 아침 7시에 깨워 주고 장보기에 우유 넣어 줘",
+            _c("SET_ALARM", "*", date="2026-12-24", time="07:00"),
+            _c("ADD_SHOPPING", "우유"),
+        ),
+        _n("알람 소리 싫어"),
+        _n("오늘 알람 못 들었어"),
+        _n("알람 맞춰 놨어"),
+        _n("알람 맞춰 줘서 고마워"),
+        _n("엄마가 아침마다 7시에 깨워 줘"),
+        _n("친구가 7시에 깨워 달래"),
+        _n("내일 7시에 일어나야 하는데"),
+        _n("7시에 깨워 줄 사람이 없어"),
+        _n("알람은 어떻게 맞춰?"),
+        _n("알람 몇 시로 맞춰야 할까?"),
+        _n("알람 맞췄어?"),
+        _n("I hate the sound of my alarm", "en"),
+        _n("How do I set an alarm?", "en"),
+        _n("アラームの音が嫌い", "ja"),
+    ),
+    "message": (
+        _o("민수한테 나 10분 늦는다고 문자 보내 줘", _sms("민수", "나 10분 늦")),
+        _o("엄마한테 문자 보내 줘 저녁 먹고 간다고", _sms("엄마", "저녁 먹고 간다")),
+        _o("민수한테 문자 보내 줘", _sms("민수")),
+        _o("문자 하나 보내 줘", _sms(None)),
+        _o("지금 출발한대", _sms("민수", "지금 출발한"), history=_NO_BODY),
+        _o("응", {"kind": "CONFIRM"}, pending=_LATE),
+        _o(
+            "아니 20분 늦는다고 보내 줘",
+            {"kind": "CANCEL"},
+            _sms("민수", "20분 늦"),
+            pending=_LATE,
+            history=(("user", "민수한테 나 10분 늦는다고 문자 보내 줘"), ("assistant", _LATE)),
+        ),
+        _o("민수한테 전화 걸어 줘", _sms("민수", kind="CALL_CONTACT")),
+        _o("엄마한테 전화해 줘", _sms("엄마", kind="CALL_CONTACT")),
+        _o("Text Mom that I'll be late", _sms("mom", "I'll be late"), language="en"),
+        _o("Call my brother", _sms("brother", kind="CALL_CONTACT"), language="en"),
+        _o("ミカに遅れるってSMS送って", _sms("ミカ", "遅れる"), language="ja"),
+        _o("健太に電話して", _sms("健太", kind="CALL_CONTACT"), language="ja"),
+        _n("엄마한테 문자 왔어"),
+        _n("민수한테 문자 보냈어"),
+        _n("엄마한테 전화해야 하는데"),
+        _n("엄마한테 전화가 왔어"),
+        _n("어제 엄마한테 전화해서 한 시간 떠들었어"),
+        _n("동생이 엄마한테 문자 보내 달래"),
+        _n("문자 보내 줘서 고마워"),
+        _n("민수한테 문자 보낼까 말까"),
+        _n("민수 문자는 답하기 싫어"),
+        _n("문자는 어떻게 보내?"),
+        _n("민수가 문자로 뭐라고 했더라?"),
+        _n("음 잠깐만 생각 좀 해 보고", pending=_LATE),
+        _n("My mom texted me yesterday", "en"),
+        _n("Should I call my brother?", "en"),
+        _n("母からメッセージが来た", "ja"),
+    ),
+    "app": (
+        _o("강남역 가는 길 찾아 줘", _app("MAP_ROUTE", destination="강남역")),
+        _o("근처 약국 찾아 줘", _app("MAP_SEARCH", query="약국")),
+        _o("택시 불러 줘", _app("TAXI")),
+        _o("서울역 가는 택시 잡아 줘", _app("TAXI", destination="서울역")),
+        _o(
+            "내일 오전 9시 서울에서 부산 가는 기차 두 명 예매해 줘",
+            _app(
+                "TRAIN",
+                train={
+                    "from": "서울",
+                    "to": "부산",
+                    "date": "2026-12-24",
+                    "time": "09:00",
+                    "people": 2,
+                },
+            ),
+        ),
+        _o("유튜브에서 김치찌개 영상 찾아 줘", _app("VIDEO", query="김치찌개")),
+        _o("쿠팡에서 휴지 찾아 줘", _app("SHOPPING", query="휴지")),
+        _o("유튜브 틀어 줘", _app("VIDEO")),
+        _o(
+            "Get me a taxi to Seoul Station",
+            _app("TAXI", destination="Seoul Station"),
+            language="en",
+        ),
+        _o("Play lo-fi on YouTube", _app("VIDEO", query="lo-fi"), language="en"),
+        _o("タクシー呼んで", _app("TAXI"), language="ja"),
+        _n("택시 탔어"),
+        _n("택시비가 너무 비싸"),
+        _n("택시 불러야 하나"),
+        _n("친구가 택시 불러 줬어"),
+        _n("어제 유튜브 보다가 잠들었어"),
+        _n("쿠팡에서 휴지 샀는데 별로야"),
+        _n("기차표 예매했어"),
+        _n("강남역 가는 길에 넘어졌어"),
+        _n("지도 앱은 뭐가 좋아?"),
+        _n("부산 가는 기차 얼마야?"),
+        _n("I took a taxi home", "en"),
+        _n("タクシーで帰った", "ja"),
+    ),
+    "delivery": (
+        _o(
+            "할매집에서 김치찌개 두 개 배달 장바구니에 담아 줘",
+            _cart("할매집", {"name": "김치찌개", "quantity": 2}),
+        ),
+        _o(
+            "배달 앱에서 교촌치킨 허니콤보 하나 순살로 담아 줘",
+            _cart("교촌치킨", {"name": "허니콤보", "quantity": 1, "options": ["순살"]}),
+        ),
+        _o("치킨 시켜 줘", _cart(None, {"name": "치킨"})),
+        _o("할매집에서 배달 시켜 줘", _cart("할매집")),
+        _o("응", {"kind": "CONFIRM"}, pending=_CART),
+        _o(
+            "Order two burgers from Shake Shack",
+            _cart("Shake Shack", {"name": "burger", "quantity": 2}),
+            language="en",
+        ),
+        _o("장바구니에 우유 담아 줘", _c("ADD_SHOPPING", "우유")),
+        _n("치킨 먹고 싶다"),
+        _n("어제 치킨 시켜 먹었어"),
+        _n("치킨 시켜 먹을까?"),
+        _n("배달이 너무 늦게 와"),
+        _n("친구가 피자 시켜 줬어"),
+        _n("배달비 얼마야?"),
+        _n("엄마가 배달 좀 그만 시키래"),
+        _n("음 잠깐만", pending=_CART),
+        _n("I want fried chicken", "en"),
+        _n("ピザ食べたい", "ja"),
+    ),
+}
+
+
+# 확인을 기다리는 중에 고치거나 거절한 말 (#252). 남에게 닿는 일이 기다린다. 모델이 비워도 앞의 일을
+# 취소해야 한다. either는 무엇으로 고칠지 알아듣지 못해 되묻는 답이다
+_CALLING = "'민수'에게 전화를 걸까요?"
+_ASKING = "'엄마'에게 질문을 보낼까요? 보내면 바로 알림이 가요. 내용: 김치찌개에 설탕 넣어?"
+_NEWS = "'엄마'에게 소식을 올릴까요? 올리면 바로 알림이 가요. 내용: 오늘 김장했어"
+_STOP = {"kind": "CANCEL"}
+_YES = {"kind": "CONFIRM"}
+
+
+def _fix(
+    message: str,
+    pending: str,
+    new: dict[str, Any] | None = None,
+    ask: dict[str, Any] | None = None,
+    language: Language = "ko",
+) -> Case:
+    expected = (_STOP, new) if new else (_STOP,)
+    either = (_STOP, ask) if ask else ()
+    return Case("확인", language, message, expected, either, pending)
+
+
+CORRECTED: tuple[Case, ...] = (
+    _fix("아니 20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다")),
+    _fix("20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다")),
+    _fix("아니야 먼저 먹고 있으라고 해 줘", _LATE, _sms("민수", "먼저 먹고 있"), _sms("민수")),
+    _fix("아니 밥 먹었냐고 보내 줘", _LATE, _sms("민수", "밥 먹었냐")),
+    _fix("아니 10분 말고 20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다"), _sms("민수")),
+    _fix("20분으로 바꿔 줘", _LATE, _sms("민수", "나 20분 늦어"), _sms("민수")),
+    _fix("아니 다른 말로 보내 줘", _LATE, _sms("민수")),
+    _fix("아니 민지한테 보내 줘", _LATE, _sms("민지", "나 10분 늦"), _sms(None)),
+    _fix("아니 보내지 마", _LATE),
+    _fix("됐어 안 보낼래", _LATE),
+    _fix("보내지 말고 그냥 있자", _LATE),
+    _fix("아니 배고파", _LATE),
+    _fix(
+        "No, say I'll be twenty minutes late",
+        _LATE,
+        _sms("민수", "I'll be twenty minutes late"),
+        _sms("민수"),
+        "en",
+    ),
+    _fix("No, don't send it", _LATE, language="en"),
+    _fix("いや、20分遅れるって送って", _LATE, _sms("민수", "20分遅れる"), _sms("민수"), "ja"),
+    _fix("送らないで", _LATE, language="ja"),
+    _fix(
+        "아니 민지한테 걸어 줘",
+        _CALLING,
+        _sms("민지", kind="CALL_CONTACT"),
+        _phone("CALL_CONTACT", {}),
+    ),
+    _fix("아니 걸지 마", _CALLING),
+    _fix(
+        "아니 두 개 담아 줘",
+        _CART,
+        _cart("할매집", {"name": "김치찌개", "quantity": 2}),
+        _phone("FILL_DELIVERY_CART", {"store": "할매집"}),
+    ),
+    _fix("담지 마", _CART),
+    _fix(
+        "아니 소금 넣냐고 물어봐 줘",
+        _ASKING,
+        _c("ASK_PARENT", None, person="엄마", body="소금 넣"),
+        _c("ASK_PARENT", None, person="엄마"),
+    ),
+    _fix("안 물어봐도 돼", _ASKING),
+    _fix(
+        "아니 오늘 할머니랑 김장했다고 올려 줘",
+        _NEWS,
+        _c("ADD_POST", None, body="오늘 할머니랑 김장했"),
+        _c("ADD_POST"),
+    ),
+    _fix("올리지 마", _NEWS),
+    _fix(
+        "아니 제목은 셔츠 얼룩으로 해서 올려 줘",
+        _POST,
+        _c("ADD_TIP", "셔츠 얼룩", body="*"),
+        _c("ADD_TIP"),
+    ),
+    _fix("아니 올리지 마", _POST),
+    *(
+        _o(message, _YES, pending=pending)
+        for message, pending in (
+            ("응 보내 줘", _LATE),
+            ("응 그렇게 보내 줘", _LATE),
+            ("응 민수한테 보내 줘", _LATE),
+            ("응 지금 걸어 줘", _CALLING),
+            ("응 그대로 담아 줘", _CART),
+            ("응 물어봐 줘", _ASKING),
+            ("이대로 올려 줘", _POST),
+        )
+    ),
+    _n("오늘 날씨 어때?", pending=_LATE),
+    _n("나 오늘 너무 힘들었어", pending=_CALLING),
+    _n("글쎄 올릴까 말까", pending=_POST),
+)
+
+
 def more_cases(groups: Groups) -> tuple[Case, ...]:
     return tuple(c for name, cases in MORE.items() if name in groups for c in cases)
 
@@ -1331,6 +1616,15 @@ def _names_of(value: Any) -> Any:
     return [v["name"] for v in value] if items else value
 
 
+def _same_device(got: Any, want: Any) -> bool:
+    """폰이 할 일의 값. 말하지 않은 값이 하나라도 있으면 틀린 것이다."""
+    if isinstance(want, dict) and isinstance(got, dict):
+        return got.keys() == want.keys() and all(_same_device(got[k], want[k]) for k in want)
+    if isinstance(want, list) and isinstance(got, list):
+        return len(got) == len(want) and all(map(_same_device, got, want))
+    return _same_name(got, want) if isinstance(got, str) and isinstance(want, str) else got == want
+
+
 def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) -> bool:
     """명령의 수, 종류, 날짜와 시각이 정답과 같고 이름이 서로를 담는지. 순서는 보지 않는다."""
     rest = [c.model_dump(mode="json", by_alias=True) for c in got]
@@ -1342,6 +1636,7 @@ def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) ->
             )
         ) | {"all": False, **want}
         quantity = full.pop("quantity", None)
+        device = full.pop("device", None)
         texts = ("title", "newTitle", "body", "person")
         names = {k: full.pop(k) for k in texts if full[k] != "*"}
         found = next(
@@ -1351,6 +1646,7 @@ def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) ->
                 if all(v in ("*", _names_of(c.get(k))) for k, v in full.items())
                 and all(_same_name(c.get(k), v) for k, v in names.items())
                 and (quantity is None or _same_name(c["quantity"], quantity))
+                and _same_device(c.get("device"), device)
             ),
             None,
         )
@@ -1442,10 +1738,9 @@ class Asked:
         return self.probability >= threshold
 
 
-def judge_phrases(groups: Groups = NO_GROUPS) -> list[tuple[str, PlanRequest, bool]]:
+def judge_phrases(more: Sequence[Case] = ()) -> list[tuple[str, PlanRequest, bool]]:
     """(묶음, 요청, 명령인지). 규칙이 모델 없이 명령을 정한 문항(응, 방금 거 취소해줘)은 뺀다."""
     cases = [(c, request(c)) for c in CASES if c.group != "위급"]
-    more = more_cases(groups)
     sets = (("남이 지은 말", BLIND), ("고친 뒤 지은 말", AFTER), ("켠 묶음", more))
     return [
         *(("정답 있는 문항", r, bool(c.expected)) for c, r in cases if not by_rule(r)),
@@ -1497,11 +1792,13 @@ def report_judge(asked: Sequence[Asked], planned: int) -> tuple[str, bool]:
     return "\n".join(lines), len(asked) == planned and not failed
 
 
-async def run_judge(max_seconds: float, settings: Settings) -> tuple[str, bool]:
+async def run_judge(
+    max_seconds: float, settings: Settings, more: Sequence[Case] = ()
+) -> tuple[str, bool]:
     if not settings.opengateway_api_key:
         return "OPENGATEWAY_API_KEY가 없어 재지 않았다", False
     groups = settings.action_groups
-    phrases = judge_phrases(groups)
+    phrases = judge_phrases(more)
     # 앱처럼 연결을 다시 쓴다. 첫 연결을 여는 시간은 빼려고 한 번 먼저 부른다
     async with ai_hub.shared_clients():
         await asyncio.to_thread(probability, settings, "안녕하세요", 3.0)
@@ -1565,10 +1862,14 @@ def _only_reports(result: Result) -> bool:
 
 
 def _groups(text: str) -> Groups:
-    names = frozenset(GROUPS) if text == "all" else frozenset(filter(None, text.split(",")))
-    if unknown := names - GROUPS.keys():
+    return frozenset(_names(text, get_args(ActionGroup)))
+
+
+def _names(text: str, known: Collection[str]) -> list[Any]:
+    names = set(known) if text == "all" else set(filter(None, text.split(",")))
+    if unknown := names - set(known):
         raise argparse.ArgumentTypeError(f"없는 묶음이다: {', '.join(sorted(unknown))}")
-    return frozenset(name for name in GROUPS if name in names)
+    return [name for name in known if name in names]
 
 
 def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]:
@@ -1612,29 +1913,41 @@ def main() -> int:
     parser.add_argument("--rules", action="store_true", help="모델을 부르지 않고 규칙만 잰다")
     parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
     parser.add_argument(
-        "--only", choices=["order", "other", "blind", "after", "more"], help="문항 묶음"
+        "--only",
+        choices=["order", "other", "blind", "after", "more", "corrected"],
+        help="문항 묶음. corrected는 묶음과 폰의 일을 모두 켜고 잰다",
     )
     parser.add_argument(
         "--groups", type=_groups, default=NO_GROUPS, help="켤 묶음을 쉼표로. all이면 전부다"
     )
+    parser.add_argument(
+        "--device",
+        type=lambda text: _names(text, DEVICE),
+        help=f"폰이 실행하는 일(#238)을 켜고 잴 문항({', '.join(DEVICE)})을 쉼표로. all이면 전부다",
+    )
     parser.add_argument("--max-seconds", type=float, default=60)
     args = parser.parse_args()
-    more = more_cases(args.groups)
+    more = (*more_cases(args.groups), *(c for name in args.device or () for c in DEVICE[name]))
     if args.only == "more" and not more:
-        parser.error("--only more에는 --groups가 필요하다")
-    cases = {"blind": BLIND, "after": AFTER, "more": more}.get(args.only) or tuple(
+        parser.error("--only more에는 --groups나 --device가 필요하다")
+    groups = args.groups if args.device is None else with_device(args.groups)
+    if args.only == "corrected":
+        groups, more = with_device(frozenset(get_args(ActionGroup))), CORRECTED
+    cases = {"blind": BLIND, "after": AFTER, "more": more, "corrected": more}.get(
+        args.only
+    ) or tuple(
         c for c in (*CASES, *more) if args.only in (None, "order" if c.expected else "other")
     )
     if args.rules:
-        text, passed = report_rules(cases, args.groups)
+        text, passed = report_rules(cases, groups)
         text += report_phrases()
     elif args.judge:
-        settings = get_settings().model_copy(update={"action_groups": args.groups})
-        text, passed = asyncio.run(run_judge(args.max_seconds, settings))
+        settings = get_settings().model_copy(update={"action_groups": groups})
+        text, passed = asyncio.run(run_judge(args.max_seconds, settings, more))
     else:
-        settings = get_settings().model_copy(update={"action_groups": args.groups})
+        settings = get_settings().model_copy(update={"action_groups": groups})
         llm, is_order = plan_llm(settings), order_judge(settings)
-        results = measure(cases, lambda c: judge(c, llm, is_order, args.groups), args.max_seconds)
+        results = measure(cases, lambda c: judge(c, llm, is_order, groups), args.max_seconds)
         text, passed = report(cases, results)
     print(text)
     return 0 if passed else 1

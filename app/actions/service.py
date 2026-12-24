@@ -18,6 +18,17 @@ from zoneinfo import ZoneInfo
 from pydantic import create_model
 
 from app import llm as llms
+from app.actions.corrected import (
+    Waiting,
+    asked_again,
+    confirms,
+    corrects,
+    new_text,
+    refuses,
+    waiting,
+    without_old,
+)
+from app.actions.device import asked_app, only_app_name, only_asks_sms, replaces
 from app.actions.follow_up import FollowUp, follow_up, is_asking
 from app.actions.groups import (
     NO_GROUPS,
@@ -30,8 +41,10 @@ from app.actions.groups import (
     kinds_of,
     may_be_more,
     meant,
+    right_kind,
     slot_lines,
     slots_of,
+    with_device,
 )
 from app.actions.judge import IsOrder, order_judge
 from app.actions.orders import (
@@ -51,15 +64,28 @@ from app.actions.orders import (
     undo_words,
     yes_then,
 )
-from app.actions.results import SHARED, ActionKind, BaseKind, mentions, squeezed
-from app.actions.said import month_day, own_item, own_text, own_title, won
-from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
+from app.actions.results import DEVICE, SHARED, ActionKind, BaseKind, mentions, squeezed
+from app.actions.said import (
+    ja_quote,
+    month_day,
+    own_item,
+    own_name,
+    own_quote,
+    own_text,
+    own_title,
+    own_words,
+    same_name,
+    won,
+)
+from app.actions.schemas import ActionCommand, ActionDevice, PlanRequest, PlanResponse
 from app.actions.slots import Slot, Split, Spoken, beside, heard, is_that_time, split
 from app.actions.when import (
     Unclear,
     Use,
+    alarm_clock,
     clock,
     clocks,
+    count,
     day,
     every,
     first_weekly_day,
@@ -140,6 +166,13 @@ _SLOTS = {
     "person": ("person", ""),
     "amount": ("amount_text", ""),
     "dayOfMonth": ("day_text", ""),
+    "app": ("app_text", "app"),
+    "place": ("place", ""),
+    "query": ("query", ""),
+    "from": ("start", ""),
+    "to": ("stop", ""),
+    "people": ("people", ""),
+    "store": ("store", ""),
 }
 
 
@@ -170,14 +203,34 @@ class _Draft:
     # (이름, 분량)
     ingredients: tuple[tuple[str, str], ...] = ()
     steps: tuple[str, ...] = ()
+    # 폰이 실행하는 일의 값 (#238)
+    app_text: str = ""
+    app: str = ""
+    place: str = ""
+    query: str = ""
+    start: str = ""
+    stop: str = ""
+    people: str = ""
+    store: str = ""
+    # (이름, 수량, 옵션들)
+    menus: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
     @classmethod
     def of(cls, draft: CommandDraft) -> Self:
         fields: dict[str, str] = {}
         ingredients: list[tuple[str, str]] = []
         steps: list[str] = []
+        menus: list[tuple[str, str, tuple[str, ...]]] = []
         for said in draft.said:
             slot: str = said.slot
+            if slot == "menu":
+                menus.append((said.text, said.value, ()))
+                continue
+            if slot == "option":
+                if menus:
+                    name, quantity, options = menus[-1]
+                    menus[-1] = (name, quantity, (*options, said.text))
+                continue
             if slot == "ingredient":
                 ingredients.append((said.text, said.value))
                 continue
@@ -189,7 +242,11 @@ class _Draft:
                 fields[text] = said.text
                 if value:
                     fields[value] = said.value
-        lists = {"ingredients": tuple(ingredients), "steps": tuple(steps)}
+        lists = {
+            "ingredients": tuple(ingredients),
+            "steps": tuple(steps),
+            "menus": tuple(menus),
+        }
         return cls(draft.kind, draft.title, draft.all, **fields, **lists)  # type: ignore[arg-type]
 
 
@@ -290,6 +347,12 @@ _FIELDS: dict[ActionKind, tuple[str, ...]] = {
     "UPDATE_TASK": ("title", "new_title", "repeat_days"),
     "UPDATE_SHOPPING": ("title", "new_title", "quantity"),
     "UPDATE_PANTRY": ("title", "new_title", "quantity"),
+    "SET_ALARM": ("title", "date", "time", "repeat_days", "device"),
+    "CANCEL_ALARM": ("date", "time", "all", "device"),
+    "SEND_SMS": ("device",),
+    "CALL_CONTACT": ("device",),
+    "OPEN_APP": ("device",),
+    "FILL_DELIVERY_CART": ("device",),
 }
 # 글의 일부만 더하거나 빼라는 말. server는 글 전체를 바꾸므로 그대로 보내면 나머지가 지워진다
 _PART = re.compile(
@@ -312,6 +375,18 @@ _PART_OF_DAY = re.compile(
     r"|\b(?:morning|noon|afternoon|evening|night|midnight|o'clock|\d{1,2}\s*[ap]\.?m)\b"
     r"|朝|午前|昼|正午|午後|夕方|夜|深夜|\d\s*時(?!間)"
 )
+# 이름이 아니라 앞에 나온 사람을 가리키는 말. 폰의 연락처에서 찾을 수 없어 누구인지 다시 묻는다
+_SOMEONE = re.compile(
+    r"걔|얘|쟤|누구|아무나|(?:그|이|저)\s?(?:사람|친구|분|애|녀석)|나|저|너|him|her|them|he|she|someone"
+    r"|彼女?|あの人|その人|誰か?"
+)
+# 전화번호. "공일공"처럼 읽은 것도 본다
+_PHONE_NUMBER = re.compile(r"\d{3}|[공영일이삼사오육륙칠팔구]{5}")
+# 이름을 말하지 않았을 때 모델이 붙이는 알람 이름
+_JUST_ALARM = frozenset({"알람", "깨우기", "기상", "alarm", "wakeup", "アラーム"})
+_EVERY = re.compile(r"마다|평일|주말마다|\bevery\b|\bweekdays?\b|毎|平日")
+_NIGHT = re.compile(r"밤|\bat night\b|\bnight\b|夜|晩")
+_MIDNIGHT = re.compile(r"자정|midnight|深夜0時|真夜中")
 
 
 def _recent(req: PlanRequest) -> list[ChatTurn]:
@@ -340,6 +415,7 @@ class _Reader:
         self._alone = alone
         self._draft = _Draft.of(draft)
         self._message = req.message
+        self._pending = req.pending
         self._source = "\n".join([*(t.content for t in _recent(req)), req.message])
         self._spoken = "\n".join(
             [*(t.content for t in _recent(req) if t.role == "user"), req.message]
@@ -419,6 +495,114 @@ class _Reader:
             if found := later(self._said(text), self._now):
                 return found if soon(self._message, self._now) == found else None
         return soon(self._message, self._now) if self._only_when else None
+
+    def _alarm(self, on: dt.date | None) -> tuple[dt.date | None, dt.time | None, bool]:
+        """알람의 날짜와 시각, 오전인지 오후인지 모르는지 (#238).
+
+        날짜를 말하지 않았으면 비운다. server가 다음에 오는 그 시각으로 맞춘다.
+        """
+        if start := self._from_now():
+            return start.date(), start.time(), False
+        text = self._said(self._draft.time_text)
+        if not text and self._alone and len(found := clocks(self._message)) == 1:
+            [text] = found
+        # 오전인지 물은 답은 앞에서 말한 시각과 떨어져 있다
+        answer = self._message.rpartition("\n")
+        part = beside(text, self._message) or (
+            answer[2] if answer[1] and half_day(answer[2]) else ""
+        )
+        at, unclear = alarm_clock(text, part=part, hint=self._hint(new=False))
+        night = f"{part} {text}"
+        if at is None and text and (_MIDNIGHT.search(night) or _NIGHT.search(night)):
+            # "오늘 밤 12시"와 "내일 밤 1시"는 그다음 날이다
+            midnight = dt.time(0) if _MIDNIGHT.search(night) else None
+            at = midnight or clock(_NIGHT.sub(" ", text), part="새벽")
+            at = dt.time(0) if midnight else at
+            on = on and on + dt.timedelta(1)
+        if unclear and at and on == self._now.date():
+            evening = at.replace(hour=at.hour + 12)
+            if at <= self._now.time() < evening:
+                return on, evening, False
+        return on, at, unclear
+
+    def _repeat_days(self) -> int | None:
+        """매일 울리라는 알람. 한 번만 울리는 알람으로 바꾸지 않게 server에 반복이라고 알린다."""
+        said = self._said(self._draft.repeat_text) or (self._message if self._alone else "")
+        return every(said) or (1 if _EVERY.search(said) else None)
+
+    def _who(self) -> str | None:
+        name = re.sub(r"(?:한테|에게|께)$", "", self._draft.person.strip())
+        # "ミカに"의 "に"는 조사다. "くにに", "くにさん"이라고 했으면 "くに"가 이름이다
+        if name.endswith("に") and not any(own_name(name + w, self._spoken) for w in _AFTER_NAME):
+            name = name.removesuffix("に")
+        if _SOMEONE.fullmatch(name.casefold()) or _PHONE_NUMBER.search(re.sub(r"[\s-]", "", name)):
+            return None
+        return own_name(name, self._spoken)
+
+    def _sms(self, name: str | None) -> str | None:
+        """보낼 문자. 사용자가 하지 않은 말이 있으면 비워 server가 다시 묻게 한다."""
+        body = self._draft.body
+        if asked_for("SEND_SMS", body):
+            return None
+        if name and (quote := ja_quote(name, self._spoken)):
+            return own_quote(body, quote)
+        spoken = without_old(_CORRECTS.sub("", self._spoken), self._pending)
+        return own_text(body, spoken) or own_text(body, _FOR_ME.sub("줘라고", spoken))
+
+    def _train(self) -> dict[str, object]:
+        d, said = self._draft, self._split()
+        on = self._day(said.date, "add")
+        at = self._clock(said.time, on, ahead=True)
+        people = self._said(d.people)
+        return {
+            "from": own_words(d.start, self._spoken),
+            "to": own_words(d.stop or d.place, self._spoken),
+            "date": on,
+            "time": at and f"{at:%H:%M}",
+            "people": count(people) if people else None,
+        }
+
+    def _items(self) -> list[dict[str, object]]:
+        items: list[dict[str, object]] = []
+        d = self._draft
+        for text, much, options in d.menus or (((d.title, d.quantity, ()),) if d.title else ()):
+            made = own_item(text, much, self._spoken)
+            if made and same_name(made[0], d.store):
+                continue  # 모델이 "할매집에서 배달 시켜 줘"의 가게를 메뉴로도 냈다
+            if made and (name := own_words(made[0], self._spoken)):
+                said = [o for o in (own_words(o, self._spoken) for o in options) if o]
+                items.append(
+                    {
+                        "name": name,
+                        "quantity": count(made[1]) if made[1] else None,
+                        "options": said or None,
+                    }
+                )
+        return items
+
+    def _device(self, *, unclear: bool) -> dict[str, object] | None:
+        """폰이 할 일의 값. 사용자가 말하지 않은 것은 비워 server가 묻게 한다."""
+        d, spoken = self._draft, self._spoken
+        values: dict[str, object] = {}
+        if d.kind in ("SET_ALARM", "CANCEL_ALARM"):
+            values = {"am_pm_unclear": unclear or None}
+        elif d.kind in ("SEND_SMS", "CALL_CONTACT"):
+            name = self._who()
+            values = {"name": name, "body": self._sms(name) if d.kind == "SEND_SMS" else None}
+        elif d.kind == "OPEN_APP":
+            app = asked_app(d.app, self._message)
+            values = {"app": app}
+            if app in ("MAP_ROUTE", "TAXI"):
+                values["destination"] = own_words(d.place, spoken)
+            elif app == "TRAIN":
+                train = self._train()
+                values["train"] = train if any(train.values()) else None
+            else:
+                query = d.query or d.title
+                values["query"] = None if only_app_name(query, app) else own_words(query, spoken)
+        elif d.kind == "FILL_DELIVERY_CART":
+            values = {"store": own_words(d.store, spoken), "items": self._items() or None}
+        return values if any(values.values()) else None
 
     def end(self, text: str | None, start: dt.time | None) -> dt.time | None:
         text = self._said(text)
@@ -537,8 +721,12 @@ class _Reader:
         fields = _FIELDS[kind]
         shown = kind in SHARED
         title = (
-            own_title(draft.title, self._spoken) if shown and self._adds else self.name(draft.title)
+            own_title(draft.title, self._spoken)
+            if shown and self._adds or kind in DEVICE
+            else self.name(draft.title)
         )
+        if kind in DEVICE and squeezed(title or "") in _JUST_ALARM:
+            title = None
         repeat = self._said(draft.repeat_text) if "repeat_days" in fields else ""
         repeat_days = every(repeat)
         unlisted = title and squeezed(repeat) not in squeezed(title)
@@ -556,6 +744,10 @@ class _Reader:
             on = first_weekly_day(self._message, self._now.date())
         if self._adds and at is None and (start := self._from_now()):
             on, at = start.date(), start.time()
+        unclear = False
+        if kind in ("SET_ALARM", "CANCEL_ALARM"):
+            on, at, unclear = self._alarm(self._day(said.date, "add"))
+            repeat_days = self._repeat_days()
         new_on = self._day(said.new_date, "move")
         if new_on is None and not said.unclear:
             new_on = self._that_day()
@@ -583,11 +775,19 @@ class _Reader:
             and _ALL.search(self._message) is not None
             and self._narrowed(title, on, at if "time" in fields else None),
         } | self._written(whole=whole)
+        if kind in DEVICE:
+            values["device"] = self._device(unclear=unclear)
         return ActionCommand.model_validate(
             {"kind": kind, **{k: v for k, v in values.items() if k in fields}}
         )
 
 
+# 일본어로 이름 바로 뒤에 붙이는 말
+_AFTER_NAME = ("に", "へ", "と", "を", "さん", "ちゃん", "くん", "君", "様")
+# 고쳐 말할 때 앞에 붙이는 말. "아니 20분 늦는다고"의 "아니"는 뒤의 말을 뒤집지 않는다
+_CORRECTS = re.compile(r"^\s*(?:아니(?:야|요)?|아냐|no|いや)[\s,.]+", re.IGNORECASE | re.MULTILINE)
+# "전화해 달라고"를 "전화해 줘"로 옮긴 것도 사용자가 한 말이다
+_FOR_ME = re.compile(r"달라고|달래(?![가-힣])")
 # 부상이나 화재가 아니라 일정에 흔한 이름
 _NOT_DANGER = re.compile(
     r"화상\s*(?=회의|미팅|통화|면접|수업|강의|채팅|영어|상담|모임)|화재\s*(?=보험)"
@@ -610,6 +810,25 @@ def _follow_up(req: PlanRequest, groups: Groups) -> FollowUp | None:
     return follow if follow and known.intersection(follow.kinds) else None
 
 
+def _new_sms(again: Waiting | None, body: str | None, groups: Groups) -> ActionCommand | None:
+    """고친 문자. 받는 사람은 앞에서 물어본 글의 것이고, server가 전체를 다시 묻는다."""
+    if not (again and again.kind == "SEND_SMS" and again.name and body and "device" in groups):
+        return None
+    return again.filled(ActionCommand(kind="SEND_SMS", device=ActionDevice(body=body)))
+
+
+def corrected(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand]:
+    """모델 없이도 해야 하는 일 (#252). 남에게 닿는 일을 기다릴 때 고치거나 거절했으면 앞의 일을
+    취소하고, 고친 말이면 빠진 것을 server가 묻게 한다. 확인이나 다른 이야기면 빈 목록이다."""
+    if _in_danger(req) or not corrects(req.message, req.pending):
+        return []
+    commands = [ActionCommand(kind="CANCEL")]
+    again = asked_again(req.message, req.pending)
+    if again and again.kind in kinds_of(groups):
+        commands.append(again.command())
+    return commands
+
+
 def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand] | None:
     """모델 없이 정할 수 있으면 그 명령들, 모델에 물어야 하면 None."""
     if _in_danger(req):
@@ -618,16 +837,22 @@ def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand]
     if undo == "back":
         return [ActionCommand(kind="UNDO")]
     if req.pending:
-        if undo or says_no(req.message):
+        if undo or says_no(req.message) or refuses(req.message, req.pending):
             return [ActionCommand(kind="CANCEL")]
-        if says_yes(req.message, req.pending):
+        if says_yes(req.message, req.pending) or confirms(req.message, req.pending):
             return [ActionCommand(kind="CONFIRM")]
-        return None
+        again = asked_again(req.message, req.pending)
+        sms = _new_sms(again, new_text(req.message), groups)
+        return [ActionCommand(kind="CANCEL"), sms] if sms else None
     if is_asking(req.history) and (undo or says_no(req.message)):
         # 물어본 일을 그만두라는 말이다. 그 전에 한 일을 되돌리지 않는다
         return []
-    if _follow_up(req, groups):
-        return None
+    if follow := _follow_up(req, groups):
+        letter = new_text(req.message, answer=True) if follow.asked == "letter" else None
+        sms = _new_sms(follow.again, letter, groups)
+        return [sms] if sms else None
+    if "device" in groups and only_asks_sms(req.message):
+        return [ActionCommand(kind="SEND_SMS")]  # 모델은 빠진 것이 많아 자주 비운다
     if undo == "just" or (undo and req.can_undo):
         return [ActionCommand(kind="UNDO")]
     if undo == "bare" or not (may_be_order(req.message) or may_be_more(req.message, groups)):
@@ -704,9 +929,15 @@ def _answered(command: ActionCommand, follow: FollowUp) -> ActionCommand:
     """무엇을 쓸지 물은 답이면 답한 말이 곧 본문이다. 모델이 옮긴 글을 버렸으면 그대로 쓴다."""
     if follow.asked not in ("body", "letter", "rewrite") or command.kind not in follow.kinds:
         return command
-    if command.body or command.ingredients or command.steps:
+    written = command.device.body if command.device else command.body
+    # 고치기 전의 글을 다시 쓰지 않게, 고친 뒤 물은 답에서는 이번 말에 있는 글만 쓴다
+    old = follow.again and written and own_text(written, follow.said) is None
+    if not old and (written or command.ingredients or command.steps):
         return command
     said = clean_user_text(follow.said, max_length=_MAX_LONG_TURN, multiline=True)
+    if command.kind == "SEND_SMS":
+        device = (command.device or ActionDevice()).model_copy(update={"body": said})
+        return command.model_copy(update={"device": device})
     return command.model_copy(update={"body": said})
 
 
@@ -762,13 +993,22 @@ def plan(
         req = req.model_copy(update={"message": follow.message, "history": follow.history})
     note = follow.note if follow else ""
     longest = _MAX_LONG_TURN if groups else _MAX_TURN
-    out = llm(system_prompt(groups), _prompt(req, now, note, longest=longest))
+    stale = corrected(req, groups)
+    try:
+        out = llm(system_prompt(groups), _prompt(req, now, note, longest=longest))
+    except ProblemError as e:
+        if not stale:
+            raise
+        logger.warning("명령 모델이 실패해 기다리던 일만 취소한다 %s", e.code)
+        return PlanResponse(commands=stale)
     # 모델이 딴 이야기를 듣고 앞 요청을 되살리거나 이미 한 일을 다시 내면 이번 말에 그 이름이 없다
     revives = asking and not follow
     if follow and follow.own != follow.message:
         revives = True
         # 이미 한 일의 수량과 때가 새 일에 붙지 않게 이번 말에서만 찾는다
         req = req.model_copy(update={"message": follow.own, "history": []})
+    if out is None and stale:
+        return PlanResponse(commands=stale)
     if out is None:
         raise ProblemError(
             502, "UPSTREAM_INVALID_RESPONSE", "말을 명령으로 바꾸지 못했습니다.", retryable=True
@@ -781,9 +1021,14 @@ def plan(
         return PlanResponse(commands=[ActionCommand.model_validate({"kind": kind})])
     commands = []
     alone = sum(d.kind not in ("CONFIRM", "CANCEL") for d in out.commands) == 1
-    timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK") for d in out.commands)
-    shared = bool(groups) and asks_shared(req.pending)
+    timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK", "SET_ALARM") for d in out.commands)
+    shared = bool(groups) and asks_shared(req.pending) or waiting(req.pending) is not None
+    again = follow.again if follow else asked_again(req.message, req.pending)
     for draft in out.commands:
+        if (kind := right_kind(draft.kind, req.message, req.pending, groups)) != draft.kind:
+            draft = draft.model_copy(update={"kind": kind})
+        if follow and again and draft.kind in follow.kinds:
+            draft = draft.model_copy(update={"kind": again.kind})
         if draft.kind in get_args(BaseKind) and draft.kind not in ("CONFIRM", "CANCEL", "UNDO"):
             wrong = meant(draft.title, req.message, groups)
             if wrong and (
@@ -798,7 +1043,9 @@ def plan(
             if "recipe" not in groups:
                 continue
             draft = draft.model_copy(update={"kind": "ADD_FAMILY_RECIPE"})
-        if _is_unasked(draft.kind, req):
+        # 고친 말에 무엇을 보낼지 물었으면 답에 시키는 말이 없어도 그 일이다
+        answers = follow is not None and again is not None and draft.kind == again.kind
+        if not answers and _is_unasked(draft.kind, req):
             continue
         if drafted == "CONFIRM" and shared and yes_then(req.message) != "also":
             continue
@@ -812,13 +1059,23 @@ def plan(
         if past and not asks_to_mark(req.message):
             continue
         command = reader.command(whole=follow is not None and follow.asked == "rewrite")
-        commands.append(_answered(command, follow) if follow else command)
+        command = _answered(command, follow) if follow else command
+        command = again.filled(command) if again else command
+        if command.kind in DEVICE and command in commands:
+            continue  # 할 일과 일정으로 나눠 낸 알람 하나를 바로잡은 것이다
+        commands.append(command)
     if follow:
         commands = _of_follow_up(follow, commands)
     if any(c.kind == "CANCEL" for c in commands):
         commands = [c for c in commands if c.kind != "CONFIRM"]
     elif req.pending and _confirms_too(req.message, [c.kind for c in commands], shared=shared):
         commands.insert(0, ActionCommand(kind="CONFIRM"))
+    kinds = [c.kind for c in commands]
+    if not {"CONFIRM", "CANCEL"}.intersection(kinds) and replaces(req.pending, *kinds):
+        commands.insert(0, ActionCommand(kind="CANCEL"))
+    if stale and {c.kind for c in commands} <= {"CONFIRM", "CANCEL"}:
+        # server는 새 명령을 받으면 기다리던 일을 스스로 닫는다. 새 명령이 없을 때만 남는다
+        commands = stale
     if len(commands) > MAX_COMMANDS:
         logger.warning("명령이 %d개라 앞의 %d개만 쓴다", len(commands), MAX_COMMANDS)
     return PlanResponse(commands=commands[:MAX_COMMANDS], truncated=len(commands) > MAX_COMMANDS)
@@ -842,4 +1099,7 @@ def plan_llm(settings: Settings) -> Llm:
 
 def make_plan(settings: Settings, req: PlanRequest) -> PlanResponse:
     """규칙, 빠른 판단, 모델을 차례로 거친 명령들. 채팅과 통화가 이 함수 하나를 쓴다."""
+    if req.device_capabilities is not None:
+        groups = with_device(settings.action_groups)
+        settings = settings.model_copy(update={"action_groups": groups})
     return plan(req, plan_llm(settings), order_judge(settings), settings.action_groups)

@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # (통화 ID, 명령) → 결과. 했는지 알 수 없으면 None이다. 예외를 던지지 않는다
 Act = Callable[[str, Sequence[ActionCommand]], Awaitable[list[ActionResult] | None]]
+# (통화 ID, actionId) → 폰에 맡긴 일의 지금 결과 (#238). 읽지 못하면 None이다. 예외를 던지지 않는다
+ReadResult = Callable[[str, int], Awaitable[ActionResult | None]]
 
 # 결과를 기다리는 상한. 한 번 더 보내므로 가장 길면 두 배다
 ACT_SECONDS = 3.0
@@ -79,6 +81,41 @@ async def open_server(
             return None
 
         yield act
+
+
+@asynccontextmanager
+async def open_results(
+    settings: Settings, transport: httpx.AsyncBaseTransport | None = None
+) -> AsyncIterator[ReadResult | None]:
+    """폰에 맡긴 일의 결과를 읽는 함수. 주소나 비밀값이 없으면 None이다."""
+    secret = settings.ai_action_token
+    if not settings.server_base_url or not secret:
+        yield None
+        return
+    base = settings.server_base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {secret.get_secret_value()}"}
+    async with httpx.AsyncClient(timeout=ACT_SECONDS, headers=headers, transport=transport) as http:
+
+        async def read(sid: str, action_id: int) -> ActionResult | None:
+            url = f"{base}/internal/ai-calls/{quote(sid, safe='')}/actions/{action_id}"
+            for _ in range(2):
+                began = time.perf_counter()
+                try:
+                    async with asyncio.timeout(ACT_SECONDS):
+                        response = await http.get(url)
+                    response.raise_for_status()
+                    result = ActionResult.model_validate_json(response.content)
+                except Exception as e:  # noqa: BLE001 - 무엇이 실패하든 통화는 이어진다
+                    code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+                    _log(began, [("폰결과", f"HTTP {code}" if code else type(e).__name__)])
+                    if 400 <= code < 500:
+                        return None
+                else:
+                    _log(began, [(result.kind, result.status)])
+                    return result
+            return None
+
+        yield read
 
 
 def _log(began: float, outcomes: Sequence[tuple[str, str]]) -> None:

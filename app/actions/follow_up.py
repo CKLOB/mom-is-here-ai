@@ -14,6 +14,7 @@ import re
 from collections.abc import Sequence
 from typing import NamedTuple
 
+from app.actions.corrected import Waiting, asked_again
 from app.actions.orders import (
     adds,
     hesitates,
@@ -66,7 +67,7 @@ _KINDS: dict[str, tuple[ActionKind, ...]] = {
     ),
     "body": ("ADD_TIP", "ADD_FAMILY_RECIPE", "ADD_POST"),
     "recipe": ("ADD_FAMILY_RECIPE",),
-    "letter": ("ASK_PARENT", "ANSWER_PARENT"),
+    "letter": ("ASK_PARENT", "ANSWER_PARENT", "SEND_SMS"),
     "rewrite": ("UPDATE_TIP", "UPDATE_FAMILY_RECIPE", "UPDATE_POST"),
     "title": ("ADD_TIP", "ADD_FAMILY_RECIPE"),
     "ADD_GUIDE": ("ADD_GUIDE",),
@@ -74,9 +75,18 @@ _KINDS: dict[str, tuple[ActionKind, ...]] = {
     "amount": ("ADD_BILL",),
     "dayOfMonth": ("ADD_BILL",),
     "edit": ("UPDATE_BILL", "UPDATE_TASK", "UPDATE_SHOPPING", "UPDATE_PANTRY"),
+    "alarm": ("SET_ALARM",),
+    "half": ("SET_ALARM", "CANCEL_ALARM"),
+    "who": ("SEND_SMS", "CALL_CONTACT"),
+    "store": ("FILL_DELIVERY_CART",),
+    "menu": ("FILL_DELIVERY_CART",),
+    "place": ("OPEN_APP",),
+    "query": ("OPEN_APP",),
 }
 # 이름을 물은 것
 _NAMES = ("name", "title", *_ADD_KINDS, "ADD_GUIDE", "ADD_BILL")
+# 폰에서 찾을 이름을 물은 것. 명령의 title이 아니다
+_PHONE_NAMES = ("who", "store", "menu", "place", "query")
 # 글을 물은 것. 답이 길고 무엇이든 될 수 있다
 TEXTS = ("body", "recipe", "letter", "rewrite")
 # 합친 말의 상한. PlanRequest.message와 같다
@@ -105,6 +115,8 @@ class FollowUp(NamedTuple):
     note: str
     # AI가 물은 것(app.actions.results의 키). 묻지 않았으면 빈 글자다
     asked: str = ""
+    # 확인을 묻는 말에 고쳐 말해 되물은 것이면 그 일 (#252)
+    again: Waiting | None = None
 
 
 # 때를 답하는 말에 붙는 말. 이것 말고 다른 말이 남으면 딴 이야기일 수 있다
@@ -143,14 +155,14 @@ _NO_NAME = re.compile(
 _SENTENCE_END = re.compile(r"[가-힣](?:다|네|지|죠|까|어|아|해|워|요|냐|래|자|대)[\s.!~]*$")
 
 
-def _is_when(message: str, order: str, asked: str) -> bool:
+def is_when(message: str, order: str, asked: str) -> bool:
     """날짜나 시각만 말했는지. 앞말에 있던 이름과 붙임말은 있어도 된다."""
     text = plain(message)
     if text.rstrip().endswith("?"):
         return False
     rest = without_when(message)
     heard = rest != text
-    if not heard and asked == "time":
+    if not heard and asked in ("time", "alarm"):
         # "three", "3"
         bare = _FILLER.sub("", text, count=1).strip(" .!。")
         return clock(bare) is not None and len(bare) <= 10
@@ -184,9 +196,11 @@ def _answers(message: str, order: str, asked: str) -> bool:
     if asked in ("amount", "dayOfMonth"):
         value = won(message) if asked == "amount" else month_day(message)
         return value is not None and len(message) <= 30 and not tells_news(message)
-    if asked in _NAMES or asked == "edit":
+    if asked == "who" and plain(message).strip(" .!。") in ("엄마", "아빠", "mom", "dad"):
+        return True  # 인사로 보는 말이지만 여기서는 받을 사람이다
+    if asked in _NAMES or asked in _PHONE_NAMES or asked == "edit":
         return _is_name(message)
-    return _is_when(message, order, asked)
+    return is_when(message, order, asked)
 
 
 def _items(message: str) -> list[str]:
@@ -229,6 +243,8 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         return None
     if not _answers(message, order, asked):
         return None
+    before = history[-3].content if len(history) > 2 else ""
+    again = asked_again(history[-2].content, before)
     if len(joined := f"{order}\n{message}") > _MAX_LENGTH * (2 if asked in TEXTS else 1):
         return None
     return FollowUp(
@@ -245,6 +261,7 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         "<이번말>의 마지막 줄은 앞줄에서 시킨 일에 빠진 것을 AI가 묻고 받은 답이다. 앞줄과 합쳐 "
         "그 일만 낸다. 마지막 줄이 답이 아니라 딴 이야기면 commands는 빈 목록이다.",
         asked,
+        again if again and again.kind in _KINDS[asked] else None,
     )
 
 
