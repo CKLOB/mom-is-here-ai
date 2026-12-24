@@ -274,7 +274,29 @@ docker compose exec -T ai python - --only corrected < evals/action_plan.py
 
 모델 없이 정하면 호출 한 번(위에서 잰 중앙값 1.15~1.29초)이 준다. 실제 모델로는 아직 재지 않았다.
 
+## 반복의 요일, 시각, 장소 (#258)
+
+문항은 `evals/action_plan.py`의 `REPEAT`에 있다. 명령 23개와 명령이 아닌 말 4개다. 반복의 시각을 바꾸는 `UPDATE_TASK`가 있어 `edit` 묶음을 켜고 잰다. 요일, 시각, 장소가 정답과 다르거나 말하지 않은 값이 있으면 틀린 것이다.
+
+```bash
+# 규칙만. 키가 필요 없다
+uv run python - --rules --only repeat < evals/action_plan.py
+
+# 실제 모델. LLM 키가 필요하다. 모델을 23번쯤 부른다
+docker compose exec -T ai python - --only repeat < evals/action_plan.py
+
+# 문구가 바뀌었으므로 전부터 있던 문항도 다시 잰다
+docker compose exec -T ai python - --only order < evals/action_plan.py
+docker compose exec -T ai python - --only other < evals/action_plan.py
+```
+
+규칙만 잰 결과(2026-12-24)는 놓친 명령 0 / 23, 아낀 모델 호출 4 / 4다. 전부터 있던 문항의 규칙 결과는 고치기 전과 같다. 실제 모델로는 아직 재지 않았다.
+
+"매주 월요일 분리수거"처럼 요일을 말한 문항 3개의 정답을 `repeatDays: 7`과 첫 날짜에서 `weekdays`로 바꿨다.
+
 ## 아직 재지 않은 것
+
+- `--only repeat`의 실제 모델 정답률. 문구가 길어진 뒤의 응답 시간.
 
 - 위 표를 고친 뒤 폰이 실행하는 일의 실제 모델 정답률, 문자 내용을 버리고 되묻는 비율.
 - 위 표를 고친 뒤 켠 묶음의 실제 모델 정답률, 본문을 버리고 되묻는 비율, 긴 본문과 레시피의 응답 시간. 앱은 5초, 통화는 4초에 멈춘다.
