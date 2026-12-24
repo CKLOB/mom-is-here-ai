@@ -1741,6 +1741,12 @@ REPEAT: tuple[Case, ...] = (
     _n("I go swimming every Wednesday", "en"),
     _n("毎週火曜に友達と会ってる", "ja"),
     _n("毎日ジムに行くよ", "ja"),
+    # 완료, 미루기, 지우기로 읽기 쉬운 습관 (#270)
+    _n("나 매일 저녁에 헬스장 다녀"),
+    _n("나 매일 아침에 빨래해"),
+    _n("매주 수요일에 분리수거해"),
+    _n("나 매주 토요일에 우유 사"),
+    _n("I do the laundry every Saturday", "en"),
 )
 
 

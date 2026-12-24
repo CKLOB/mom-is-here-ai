@@ -152,3 +152,36 @@ def test_habits_and_plans_that_are_only_told(message: str) -> None:
 )
 def test_short_or_indirect_orders_are_not_only_told(message: str) -> None:
     assert not only_tells(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "매일 하는 빨래 다 했어",
+        "매주 하는 분리수거 했어요",
+        "나 매일 저녁에 헬스장 다니는데 오늘은 벌써 다녀왔어",
+        "나 매일 저녁에 헬스장 다녀. 오늘도 갔다 왔어",
+        "I finished the laundry I do every Friday",
+        "毎日の掃除、終わったんだ",
+    ],
+)
+def test_habit_that_is_done_is_a_report(message: str) -> None:
+    assert not only_tells(message, habit=True, done=True)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "일요일 빼고 매일 저녁에 헬스장 다녀",
+        "I go to the gym every day",
+        "毎日ジムに行くんだ",
+    ],
+)
+def test_habit_without_a_report_is_only_told(message: str) -> None:
+    assert only_tells(message, habit=True, done=True)
+
+
+def test_feeling_after_a_habit_is_not_a_report() -> None:
+    message = "나 매일 저녁에 헬스장 다녀. 오늘 너무 힘들었어"
+
+    assert only_tells(message, "헬스장", habit=True, done=True)

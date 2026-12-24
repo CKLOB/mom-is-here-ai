@@ -273,11 +273,22 @@ def _tells(sentence: str) -> bool:
     return habit or not _PAST_END.search(last)
 
 
+def _says_done(sentence: str) -> bool:
+    """다 했다는 말이 있는지. "行くんだ"는 "飲んだ"와 달리 지난 일이 아니다."""
+    return bool(_FINISHED.search(sentence) and not _TELLS_JA.search(sentence.strip(" .!~。")))
+
+
 def only_tells(
-    message: str, title: str = "", others: Iterable[str] = (), *, habit: bool = False
+    message: str,
+    title: str = "",
+    others: Iterable[str] = (),
+    *,
+    habit: bool = False,
+    done: bool = False,
 ) -> bool:
-    """습관이나 약속을 말하기만 하고 넣어 달라고는 하지 않았는지 (#267). title이 있으면 그 이름을
-    말한 문장만 보고, others는 함께 낸 다른 일의 이름이다. habit이면 되풀이한다는 말도 있어야 한다.
+    """습관이나 약속을 말하기만 하고 시키지는 않았는지 (#267). title이 있으면 그 이름을 말한 문장만
+    보고, others는 함께 낸 다른 일의 이름이다. habit이면 되풀이한다는 말도 있어야 한다. done이면
+    다 했다는 말도 없는지 본다 (#270).
 
     "내일 3시 치과"처럼 이름으로 끝난 말과 "예약 잡혔어"처럼 지난 일은 시킨 말일 수 있어 아니다.
     """
@@ -285,8 +296,15 @@ def only_tells(
     told = [s for s in sentences if title and mentions(title, s)] or sentences
     if not told or not all(map(_tells, told)) or habit and not any(map(_ALWAYS.search, told)):
         return False
+    if done and any(map(_says_done, told)):
+        return False
     # "나 화요일마다 친구 만나. 할 일에 넣어줘"는 시킨 말이다. 넣으라는 것이 다른 일이면 아니다
-    orders = [s for s in sentences if s not in told and (asks(s) or _POLITE.search(s))]
+    orders = [
+        s
+        for s in sentences
+        if s not in told
+        and (asks(s) or _POLITE.search(s) or done and _says_done(s) and not _FEELING.search(s))
+    ]
     return all(any(mentions(o, s) for o in others) for s in orders)
 
 
