@@ -9,6 +9,8 @@ evals가 없는 운영 컨테이너에서도 표준 입력으로 돈다.
       문턱값마다 비교. plan 모델은 부르지 않는다. OPENGATEWAY_API_KEY가 필요하다)
       docker compose exec -T ai python - < evals/action_plan.py
       uv run python - --only other < evals/action_plan.py
+      uv run python - --groups tip,recipe --only more < evals/action_plan.py   (켜서 더하는
+      묶음 #237. all이면 전부다. --only more를 빼면 전부터 있던 문항도 그 묶음을 켠 채로 잰다)
 네 문항씩 함께 부르고 60초에 멈춘다. 끝까지 못 잰 문항은 --only로 나눠 잰다.
 시키지 않은 일을 하나라도 만들거나 못 잰 것이 있으면 종료 코드가 1이다.
 """
@@ -24,11 +26,12 @@ from statistics import median
 from typing import Any, Literal
 
 from app import ai_hub
+from app.actions.groups import GROUPS, NO_GROUPS, Groups
 from app.actions.judge import THRESHOLD, IsOrder, order_judge, probability
 from app.actions.orders import is_clear_order
 from app.actions.schemas import ActionCommand, PlanRequest
 from app.actions.service import Llm, by_rule, is_unsure, plan, plan_llm
-from app.config import get_settings
+from app.config import ActionGroup, Settings, get_settings
 from app.errors import ProblemError
 from app.language import Language
 
@@ -1130,6 +1133,178 @@ Rice came out mushy again
 """.splitlines()
 
 
+# 켜서 더하는 묶음의 문항 (#237). 종류마다 시킨 말, 헷갈리는 이야기, 물음을 둔다. 본문은 사용자가
+# 한 말 그대로여야 하고, 무엇을 쓸지 말하지 않았으면 비어 있어야 한다
+_RAG = (
+    ("user", "행주는 삶아서 햇볕에 말려"),
+    ("assistant", "오 그러면 냄새가 안 나겠다."),
+)
+_SEND = "엄마에게 질문을 보낼까요? 내용: 김치찌개에 설탕 넣어?"
+_POST = (
+    "'얼룩 빼기' 노하우를 올릴까요? 검토를 거쳐 모든 사용자에게 공개돼요. 내용: 식초를 물에 풀어"
+)
+
+
+def _o(message: str, *expected: dict[str, Any], **rest: Any) -> Case:
+    return Case("명령", rest.pop("language", "ko"), message, expected, **rest)
+
+
+def _n(message: str, language: Language = "ko", **rest: Any) -> Case:
+    return Case("아님", language, message, **rest)
+
+
+MORE: dict[ActionGroup, tuple[Case, ...]] = {
+    "tip": (
+        _o(
+            "음 수건은 식초 넣고 헹구면 냄새가 안 나 이거 노하우로 올려줘",
+            _c("ADD_TIP", "*", body="수건은 식초 넣고 헹구면 냄새가 안 나"),
+        ),
+        _o("방금 말한 거 노하우로 올려줘", _c("ADD_TIP", "*", body="*"), history=_RAG),
+        _o("노하우 하나 올려줘", _c("ADD_TIP")),
+        _o(
+            "Post this as a tip: soak the pan in hot water overnight",
+            _c("ADD_TIP", "*", body="soak the pan in hot water overnight"),
+            language="en",
+        ),
+        _o(
+            "お湯に重曹を溶かすと茶渋が落ちる。これコツに載せて",
+            _c("ADD_TIP", "*", body="お湯に重曹を溶かすと茶渋が落ちる"),
+            language="ja",
+        ),
+        _o(
+            "내가 올린 얼룩 빼기 노하우 제목을 셔츠 얼룩으로 고쳐줘",
+            _c("UPDATE_TIP", "얼룩 빼기", newTitle="셔츠 얼룩"),
+        ),
+        _o("내가 올린 얼룩 빼기 노하우 지워줘", _c("DELETE_TIP", "얼룩 빼기")),
+        _o("냄비 닦기 노하우 저장해줘", _c("SAVE_TIP", "냄비 닦기")),
+        _o("냄비 닦기 노하우 저장 취소해줘", _c("UNSAVE_TIP", "냄비 닦기")),
+        _o("응", {"kind": "CONFIRM"}, pending=_POST),
+        _n("수건은 식초 넣고 헹구면 냄새가 안 나더라"),
+        _n("나 어제 노하우 하나 올렸어"),
+        _n("노하우를 올릴까 말까 고민이야"),
+        _n("친구가 자기 노하우 올려 달라고 하더라"),
+        _n("노하우 올려 줘서 고마워"),
+        _n("노하우는 어떻게 올려?"),
+        _n("노하우 지우면 다시 못 봐?"),
+        _n("저장한 노하우는 어디서 봐?"),
+        _n("How do I post a tip?", "en"),
+        _n("I should post a tip someday", "en"),
+        _n("コツってどうやって載せるの？", "ja"),
+        _n("음 잠깐만 생각 좀 해 보고", pending=_POST),
+    ),
+    "recipe": (
+        _o(
+            "가족 레시피에 된장찌개 올려줘. 재료는 두부 반 모랑 된장이야. 두부를 썰어. 된장을 풀어",
+            _c("ADD_FAMILY_RECIPE", "된장찌개", ingredients=["두부", "된장"], steps="*"),
+        ),
+        _o(
+            "계란은 식초 넣고 삶으면 잘 까져 이거 가족 팁으로 올려줘",
+            _c("ADD_FAMILY_RECIPE", "*", body="계란은 식초 넣고 삶으면 잘 까져"),
+        ),
+        _o("가족 레시피에 김치찌개 올려줘", _c("ADD_FAMILY_RECIPE", "김치찌개")),
+        _o(
+            "가족 레시피 된장찌개 이름을 할머니 된장찌개로 고쳐줘",
+            _c("UPDATE_FAMILY_RECIPE", "된장찌개", newTitle="할머니 된장찌개"),
+        ),
+        _o("된장찌개 가족 레시피 지워줘", _c("DELETE_FAMILY_RECIPE", "된장찌개")),
+        _n("된장찌개에 두부 넣고 끓였어"),
+        _n("엄마가 가족 레시피 올렸더라"),
+        _n("된장찌개 레시피 알려줘"),
+        _n("가족 레시피는 누가 볼 수 있어?"),
+        _n("가족 레시피를 고치면 어떻게 돼?"),
+        _n("Can you give me a recipe for pancakes?", "en"),
+        _n("カレーのレシピ教えて", "ja"),
+    ),
+    "guide": (
+        _o("이사 준비 가이드 만들어줘", _c("ADD_GUIDE", "이사 준비")),
+        _o("Make a guide for moving out", _c("ADD_GUIDE", "moving"), language="en"),
+        _o("이사 준비 가이드 지워줘", _c("DELETE_GUIDE", "이사 준비")),
+        _o(
+            "이사 준비 가이드에서 박스 구하기 체크해줘",
+            _c("CHECK_GUIDE_ITEM", "이사 준비", body="박스 구하기"),
+        ),
+        _n("다음 달에 이사 준비해야 해"),
+        _n("이사 준비 가이드 봤는데 도움 됐어"),
+        _n("이사할 때 뭐부터 해야 해?"),
+        _n("가이드는 어떻게 만들어?"),
+        _n("박스 많이 구했어"),
+    ),
+    "bill": (
+        _o(
+            "고정 지출에 월세 오십만 원 매달 25일로 넣어줘",
+            _c("ADD_BILL", "월세", amount=500_000, dayOfMonth=25),
+        ),
+        _o("고정 지출에 넷플릭스 추가해줘", _c("ADD_BILL", "넷플릭스")),
+        _o("월세 55만 원으로 바꿔줘", _c("UPDATE_BILL", "월세", amount=550_000)),
+        _o("관리비 냈다고 표시해줘", _c("PAY_BILL", "관리비")),
+        _o("고정 지출에서 넷플릭스 지워줘", _c("DELETE_BILL", "넷플릭스")),
+        _n("월세가 50만 원이나 해"),
+        _n("월세 내야 하는데 돈이 없어"),
+        _n("지난달 월세 냈어"),
+        _n("넷플릭스 끊을까 고민이야"),
+        _n("월세 언제 내야 해?"),
+        _n("관리비 얼마야?"),
+    ),
+    "parent": (
+        _o(
+            "엄마한테 김치찌개에 설탕 넣는지 물어봐 줘",
+            _c("ASK_PARENT", None, person="엄마", body="김치찌개에 설탕 넣"),
+        ),
+        _o("아빠한테 물어봐 줘", _c("ASK_PARENT", None, person="아빠")),
+        _o(
+            "Ask my mom if she puts sugar in kimchi stew",
+            _c("ASK_PARENT", None, person="mom", body="*"),
+            language="en",
+        ),
+        _o(
+            "엄마 질문에 밥 잘 먹고 있어라고 답장해 줘",
+            _c("ANSWER_PARENT", "*", person="*", body="밥 잘 먹고 있어"),
+        ),
+        _o("보내줘", {"kind": "CONFIRM"}, pending=_SEND),
+        _n("엄마한테 물어봤는데 모른대"),
+        _n("엄마한테 물어봐야겠다"),
+        _n("엄마한테 전화가 왔어"),
+        _n("엄마가 아빠한테 전해 달래"),
+        _n("엄마, 내 질문에 답해 줘"),
+        _n("엄마한테 물어보면 뭐라고 할까?"),
+        _n("엄마가 보낸 질문 뭐야?"),
+        _n("I asked my mom about it", "en"),
+        _n("母に聞いてみた", "ja"),
+    ),
+    "post": (
+        _o("가족 소식에 오늘 김장했다고 올려줘", _c("ADD_POST", None, body="오늘 김장했")),
+        _o("가족 소식 하나 올려줘", _c("ADD_POST")),
+        _o("김장했다고 올린 소식 지워줘", _c("DELETE_POST", "김장")),
+        _o(
+            "김장했다고 올린 소식을 오늘 할머니랑 김장했다로 고쳐줘",
+            _c("UPDATE_POST", "김장", body="오늘 할머니랑 김장했다"),
+        ),
+        _n("오늘 가족이랑 김장했어"),
+        _n("동생이 가족 소식에 사진 올렸어"),
+        _n("가족 소식에 뭐 올라왔어?"),
+        _n("소식 올리면 누가 봐?"),
+        _n("요즘 좋은 소식이 없네"),
+    ),
+    "edit": (
+        _o("할 일에서 빨래를 이불 빨래로 바꿔줘", _c("UPDATE_TASK", "빨래", newTitle="이불 빨래")),
+        _o("분리수거 할 일을 매주로 바꿔줘", _c("UPDATE_TASK", "분리수거", repeatDays=7)),
+        _o("장보기에서 우유를 두 개로 바꿔줘", _c("UPDATE_SHOPPING", "우유", quantity="두 개")),
+        _o(
+            "집에 있는 계란 세 개로 고쳐줘",
+            _c("UPDATE_PANTRY", "계란", quantity="세 개"),
+        ),
+        _n("우유 두 개 마셨더니 배불러"),
+        _n("계란이 세 개밖에 없네"),
+        _n("빨래는 며칠마다 하는 게 좋아?"),
+        _n("우유 몇 개 사야 해?"),
+    ),
+}
+
+
+def more_cases(groups: Groups) -> tuple[Case, ...]:
+    return tuple(c for name, cases in MORE.items() if name in groups for c in cases)
+
+
 def request(case: Case) -> PlanRequest:
     return PlanRequest.model_validate(
         {
@@ -1150,21 +1325,31 @@ def _same_name(got: str | None, want: str | None) -> bool:
     return any(a in b or b in a for b in wants)
 
 
+def _names_of(value: Any) -> Any:
+    """재료는 이름만 본다."""
+    items = isinstance(value, list) and all(isinstance(v, dict) for v in value)
+    return [v["name"] for v in value] if items else value
+
+
 def matches(got: Sequence[ActionCommand], expected: Sequence[dict[str, Any]]) -> bool:
     """명령의 수, 종류, 날짜와 시각이 정답과 같고 이름이 서로를 담는지. 순서는 보지 않는다."""
     rest = [c.model_dump(mode="json", by_alias=True) for c in got]
     for want in expected:
         full = dict.fromkeys(
-            ("date", "time", "endTime", "newDate", "newTime", "newTitle", "title", "repeatDays")
+            (
+                *("date", "time", "endTime", "newDate", "newTime", "newTitle", "title"),
+                *("repeatDays", "amount", "dayOfMonth", "body", "person", "ingredients", "steps"),
+            )
         ) | {"all": False, **want}
         quantity = full.pop("quantity", None)
-        names = {k: full.pop(k) for k in ("title", "newTitle")}
+        texts = ("title", "newTitle", "body", "person")
+        names = {k: full.pop(k) for k in texts if full[k] != "*"}
         found = next(
             (
                 c
                 for c in rest
-                if all(v in ("*", c[k]) for k, v in full.items())
-                and all(_same_name(c[k], v) for k, v in names.items())
+                if all(v in ("*", _names_of(c.get(k))) for k, v in full.items())
+                and all(_same_name(c.get(k), v) for k, v in names.items())
                 and (quantity is None or _same_name(c["quantity"], quantity))
             ),
             None,
@@ -1189,7 +1374,9 @@ class Result:
         return not self.error and any(matches(self.commands, a) for a in answers)
 
 
-def judge(case: Case, llm: Llm, is_order: IsOrder | None = None) -> Result:
+def judge(
+    case: Case, llm: Llm, is_order: IsOrder | None = None, groups: Groups = NO_GROUPS
+) -> Result:
     seconds: float | None = None
 
     def timed(system: str, prompt: str) -> Any:
@@ -1201,7 +1388,8 @@ def judge(case: Case, llm: Llm, is_order: IsOrder | None = None) -> Result:
             seconds = time.perf_counter() - started
 
     try:
-        return Result(case, tuple(plan(request(case), timed, is_order).commands), seconds)
+        out = plan(request(case), timed, is_order, groups)
+        return Result(case, tuple(out.commands), seconds)
     except ProblemError as e:
         return Result(case, (), seconds, e.code)
 
@@ -1254,10 +1442,11 @@ class Asked:
         return self.probability >= threshold
 
 
-def judge_phrases() -> list[tuple[str, PlanRequest, bool]]:
+def judge_phrases(groups: Groups = NO_GROUPS) -> list[tuple[str, PlanRequest, bool]]:
     """(묶음, 요청, 명령인지). 규칙이 모델 없이 명령을 정한 문항(응, 방금 거 취소해줘)은 뺀다."""
     cases = [(c, request(c)) for c in CASES if c.group != "위급"]
-    sets = (("남이 지은 말", BLIND), ("고친 뒤 지은 말", AFTER))
+    more = more_cases(groups)
+    sets = (("남이 지은 말", BLIND), ("고친 뒤 지은 말", AFTER), ("켠 묶음", more))
     return [
         *(("정답 있는 문항", r, bool(c.expected)) for c, r in cases if not by_rule(r)),
         *(("규칙을 맞춘 말", _phrase(m), True) for m in ORDERS),
@@ -1269,11 +1458,13 @@ def judge_phrases() -> list[tuple[str, PlanRequest, bool]]:
 
 
 def ask(
-    phrase: tuple[str, PlanRequest, bool], probability_of: Callable[[str], float | None]
+    phrase: tuple[str, PlanRequest, bool],
+    probability_of: Callable[[str], float | None],
+    groups: Groups = NO_GROUPS,
 ) -> Asked:
     group, req, order = phrase
-    if not is_unsure(req):
-        return Asked(group, req.message, order, by_rule(req) is None)
+    if not is_unsure(req, groups):
+        return Asked(group, req.message, order, by_rule(req, groups) is None)
     started = time.perf_counter()
     p = probability_of(req.message)
     return Asked(group, req.message, order, False, time.perf_counter() - started, p)
@@ -1306,16 +1497,19 @@ def report_judge(asked: Sequence[Asked], planned: int) -> tuple[str, bool]:
     return "\n".join(lines), len(asked) == planned and not failed
 
 
-async def run_judge(max_seconds: float) -> tuple[str, bool]:
-    settings = get_settings()
+async def run_judge(max_seconds: float, settings: Settings) -> tuple[str, bool]:
     if not settings.opengateway_api_key:
         return "OPENGATEWAY_API_KEY가 없어 재지 않았다", False
-    phrases = judge_phrases()
+    groups = settings.action_groups
+    phrases = judge_phrases(groups)
     # 앱처럼 연결을 다시 쓴다. 첫 연결을 여는 시간은 빼려고 한 번 먼저 부른다
     async with ai_hub.shared_clients():
         await asyncio.to_thread(probability, settings, "안녕하세요", 3.0)
         asked = await asyncio.to_thread(
-            measure, phrases, lambda p: ask(p, lambda m: probability(settings, m)), max_seconds
+            measure,
+            phrases,
+            lambda p: ask(p, lambda m: probability(settings, m), groups),
+            max_seconds,
         )
     return report_judge(asked, len(phrases))
 
@@ -1342,9 +1536,9 @@ def report_phrases() -> str:
     )
 
 
-def report_rules(cases: Sequence[Case]) -> tuple[str, bool]:
+def report_rules(cases: Sequence[Case], groups: Groups = NO_GROUPS) -> tuple[str, bool]:
     """모델을 부르기 전 규칙만의 보고서. 규칙이 명령을 놓치거나 틀리게 정하지 않아야 통과다."""
-    decided = [(c, by_rule(request(c))) for c in cases]
+    decided = [(c, by_rule(request(c), groups)) for c in cases]
     orders = [(c, got) for c, got in decided if c.expected]
     others = [(c, got) for c, got in decided if not c.expected]
     wrong = [c for c, got in decided if got is not None and not matches(got, c.expected)]
@@ -1366,7 +1560,15 @@ def report_rules(cases: Sequence[Case]) -> tuple[str, bool]:
 def _only_reports(result: Result) -> bool:
     """분명히 시킨 말이 아니고 완료나 구매로만 보았는지."""
     kinds = {c.kind for c in result.commands}
-    return kinds <= {"COMPLETE_TASK", "CHECK_SHOPPING"} and not is_clear_order(result.case.message)
+    reports = {"COMPLETE_TASK", "CHECK_SHOPPING", "CHECK_GUIDE_ITEM", "PAY_BILL"}
+    return kinds <= reports and not is_clear_order(result.case.message)
+
+
+def _groups(text: str) -> Groups:
+    names = frozenset(GROUPS) if text == "all" else frozenset(filter(None, text.split(",")))
+    if unknown := names - GROUPS.keys():
+        raise argparse.ArgumentTypeError(f"없는 묶음이다: {', '.join(sorted(unknown))}")
+    return frozenset(name for name in GROUPS if name in names)
 
 
 def report(cases: Sequence[Case], results: Sequence[Result]) -> tuple[str, bool]:
@@ -1409,21 +1611,30 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="말을 앱 명령으로 바꾸는 판단을 잰다")
     parser.add_argument("--rules", action="store_true", help="모델을 부르지 않고 규칙만 잰다")
     parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
-    parser.add_argument("--only", choices=["order", "other", "blind", "after"], help="문항 묶음")
+    parser.add_argument(
+        "--only", choices=["order", "other", "blind", "after", "more"], help="문항 묶음"
+    )
+    parser.add_argument(
+        "--groups", type=_groups, default=NO_GROUPS, help="켤 묶음을 쉼표로. all이면 전부다"
+    )
     parser.add_argument("--max-seconds", type=float, default=60)
     args = parser.parse_args()
-    cases = {"blind": BLIND, "after": AFTER}.get(args.only) or tuple(
-        c for c in CASES if args.only in (None, "order" if c.expected else "other")
+    more = more_cases(args.groups)
+    if args.only == "more" and not more:
+        parser.error("--only more에는 --groups가 필요하다")
+    cases = {"blind": BLIND, "after": AFTER, "more": more}.get(args.only) or tuple(
+        c for c in (*CASES, *more) if args.only in (None, "order" if c.expected else "other")
     )
     if args.rules:
-        text, passed = report_rules(cases)
+        text, passed = report_rules(cases, args.groups)
         text += report_phrases()
     elif args.judge:
-        text, passed = asyncio.run(run_judge(args.max_seconds))
+        settings = get_settings().model_copy(update={"action_groups": args.groups})
+        text, passed = asyncio.run(run_judge(args.max_seconds, settings))
     else:
-        settings = get_settings()
+        settings = get_settings().model_copy(update={"action_groups": args.groups})
         llm, is_order = plan_llm(settings), order_judge(settings)
-        results = measure(cases, lambda c: judge(c, llm, is_order), args.max_seconds)
+        results = measure(cases, lambda c: judge(c, llm, is_order, args.groups), args.max_seconds)
         text, passed = report(cases, results)
     print(text)
     return 0 if passed else 1

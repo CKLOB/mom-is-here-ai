@@ -8,6 +8,15 @@ from app.language import LanguageModel
 from app.schemas import CamelModel
 
 
+class ActionIngredient(CamelModel):
+    name: str
+    quantity: str | None = Field(default=None, description="말한 분량 그대로 (예: 반 모)")
+
+
+def _unsaid(value: object) -> bool:
+    return value is None
+
+
 class ActionCommand(CamelModel):
     """사용자가 시킨 일 하나. AI는 id를 모르고 이름과 날짜만 말한다. 대상은 server가 찾는다."""
 
@@ -33,6 +42,27 @@ class ActionCommand(CamelModel):
         description="며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7)",
     )
     all: bool = Field(default=False, description="여러 개를 한 번에 뜻하는지")
+    # ACTION_GROUPS로 켠 묶음만 쓴다. 말하지 않았으면 응답에서 뺀다
+    body: str | None = Field(
+        default=None,
+        exclude_if=_unsaid,
+        description=(
+            "올리거나 보낼 글. 사용자가 한 말로만 되어 있다. CHECK_GUIDE_ITEM에서는 표시할 항목이다"
+        ),
+    )
+    person: str | None = Field(
+        default=None, exclude_if=_unsaid, description="받을 사람을 부른 말 (예: 엄마)"
+    )
+    amount: int | None = Field(default=None, exclude_if=_unsaid, description="매달 내는 금액(원)")
+    day_of_month: int | None = Field(
+        default=None, exclude_if=_unsaid, description="매달 내는 날. 1~31이고 말일은 31이다"
+    )
+    ingredients: list[ActionIngredient] | None = Field(
+        default=None, exclude_if=_unsaid, description="가족 레시피의 재료 전체"
+    )
+    steps: list[str] | None = Field(
+        default=None, exclude_if=_unsaid, description="가족 레시피의 만드는 순서 전체"
+    )
 
 
 class PlanRequest(LanguageModel):

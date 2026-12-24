@@ -1275,7 +1275,30 @@
               "DELETE_PANTRY",
               "CONFIRM",
               "CANCEL",
-              "UNDO"
+              "UNDO",
+              "ADD_TIP",
+              "UPDATE_TIP",
+              "DELETE_TIP",
+              "SAVE_TIP",
+              "UNSAVE_TIP",
+              "ADD_FAMILY_RECIPE",
+              "UPDATE_FAMILY_RECIPE",
+              "DELETE_FAMILY_RECIPE",
+              "ADD_GUIDE",
+              "DELETE_GUIDE",
+              "CHECK_GUIDE_ITEM",
+              "ADD_BILL",
+              "UPDATE_BILL",
+              "PAY_BILL",
+              "DELETE_BILL",
+              "ASK_PARENT",
+              "ANSWER_PARENT",
+              "ADD_POST",
+              "UPDATE_POST",
+              "DELETE_POST",
+              "UPDATE_TASK",
+              "UPDATE_SHOPPING",
+              "UPDATE_PANTRY"
             ],
             "title": "Kind",
             "description": "CONFIRM·CANCEL·UNDO는 앞 결과에 대한 말이다"
@@ -1395,6 +1418,84 @@
             "title": "All",
             "description": "여러 개를 한 번에 뜻하는지",
             "default": false
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body",
+            "description": "올리거나 보낼 글. 사용자가 한 말로만 되어 있다. CHECK_GUIDE_ITEM에서는 표시할 항목이다"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person",
+            "description": "받을 사람을 부른 말 (예: 엄마)"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount",
+            "description": "매달 내는 금액(원)"
+          },
+          "dayOfMonth": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dayofmonth",
+            "description": "매달 내는 날. 1~31이고 말일은 31이다"
+          },
+          "ingredients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ActionIngredient"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ingredients",
+            "description": "가족 레시피의 재료 전체"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps",
+            "description": "가족 레시피의 만드는 순서 전체"
           }
         },
         "type": "object",
@@ -1403,6 +1504,31 @@
         ],
         "title": "ActionCommand",
         "description": "사용자가 시킨 일 하나. AI는 id를 모르고 이름과 날짜만 말한다. 대상은 server가 찾는다."
+      },
+      "ActionIngredient": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity",
+            "description": "말한 분량 그대로 (예: 반 모)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ActionIngredient"
       },
       "ActionResult": {
         "properties": {
@@ -2070,6 +2196,12 @@
             "default": false,
             "description": "true면 사용자가 말로 시킨 일을 AI가 server에 실행해 달라고 한다. AI에 server 주소와 비밀값이 없으면 false와 같다",
             "title": "Canact",
+            "type": "boolean"
+          },
+          "canLookup": {
+            "default": false,
+            "description": "true면 사용자가 말할 때마다 AI가 그 말에 필요한 기록을 server에서 찾는다. AI에 server 주소와 비밀값이 없으면 false와 같다",
+            "title": "Canlookup",
             "type": "boolean"
           }
         },
@@ -3340,7 +3472,7 @@
                 "type": "null"
               }
             ],
-            "description": "이번 메시지에 필요해 더 찾은 기록. 채팅에만 있고 통화에는 없다"
+            "description": "이번 메시지에 필요해 더 찾은 기록. 통화를 시작할 때는 넣지 않는다. AI가 말마다 server에서 찾는다"
           },
           "recentCalls": {
             "anyOf": [
@@ -3480,6 +3612,22 @@
             ],
             "title": "Recipes",
             "description": "이름이 맞는 가족 레시피의 본문"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifeRecords"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records",
+            "description": "이번 메시지가 물은 앱의 다른 기록. 종류마다 하나"
           }
         },
         "type": "object",
@@ -3585,6 +3733,39 @@
           "title"
         ],
         "title": "LifeRecipe"
+      },
+      "LifeRecords": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Title",
+            "description": "기록의 종류 (예: 내가 쓴 노하우)"
+          },
+          "items": {
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Items",
+            "description": "기록 하나를 적은 한국어 글. 비어 있으면 찾았지만 없는 것"
+          },
+          "byOthers": {
+            "type": "boolean",
+            "title": "Byothers",
+            "description": "다른 사람이 쓴 글이 들어 있는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "items"
+        ],
+        "title": "LifeRecords",
+        "description": "이번 메시지가 물어 server가 찾은 앱의 기록 한 종류."
       },
       "LifeTask": {
         "properties": {

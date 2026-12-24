@@ -8,6 +8,7 @@ from app.actions.results import CHECK_APP_LINE
 from app.chat import service
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
 from app.chat.service import TaskList
+from app.config import ActionGroup
 from app.errors import ProblemError
 from app.life import CAN_CHANGE
 from app.safety import SELF_HARM_RULE
@@ -227,5 +228,12 @@ def test_chat_that_can_change_the_app_does_not_say_it_cannot() -> None:
     assert CAN_CHANGE in chat.system
     list(service.chat(body, lambda q: [], chat.stream, chat.extract))
     assert CAN_CHANGE not in chat.system
+    groups: frozenset[ActionGroup] = frozenset({"tip"})
+    list(
+        service.chat(
+            body, lambda q: [], chat.stream, chat.extract, can_change=True, action_groups=groups
+        )
+    )
+    assert "노하우도 시키면" in chat.system and "가족 레시피도" not in chat.system
     chat.ask(ADDED)
     assert CAN_CHANGE not in chat.system
