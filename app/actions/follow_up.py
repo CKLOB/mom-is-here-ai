@@ -14,6 +14,7 @@ import re
 from collections.abc import Sequence
 from typing import NamedTuple
 
+from app.actions.corrected import Waiting, asked_again
 from app.actions.orders import (
     adds,
     hesitates,
@@ -114,6 +115,8 @@ class FollowUp(NamedTuple):
     note: str
     # AI가 물은 것(app.actions.results의 키). 묻지 않았으면 빈 글자다
     asked: str = ""
+    # 확인을 묻는 말에 고쳐 말해 되물은 것이면 그 일 (#252)
+    again: Waiting | None = None
 
 
 # 때를 답하는 말에 붙는 말. 이것 말고 다른 말이 남으면 딴 이야기일 수 있다
@@ -240,6 +243,8 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         return None
     if not _answers(message, order, asked):
         return None
+    before = history[-3].content if len(history) > 2 else ""
+    again = asked_again(history[-2].content, before)
     if len(joined := f"{order}\n{message}") > _MAX_LENGTH * (2 if asked in TEXTS else 1):
         return None
     return FollowUp(
@@ -256,6 +261,7 @@ def _answer(message: str, history: Sequence[ChatTurn]) -> FollowUp | None:
         "<이번말>의 마지막 줄은 앞줄에서 시킨 일에 빠진 것을 AI가 묻고 받은 답이다. 앞줄과 합쳐 "
         "그 일만 낸다. 마지막 줄이 답이 아니라 딴 이야기면 commands는 빈 목록이다.",
         asked,
+        again if again and again.kind in _KINDS[asked] else None,
     )
 
 
