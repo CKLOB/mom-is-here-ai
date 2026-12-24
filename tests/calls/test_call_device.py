@@ -281,6 +281,35 @@ def test_result_is_told_in_the_language_of_the_call(
     assert ("did it" if language == "en" else "できた") in said
 
 
+@pytest.mark.parametrize("language", ["en", "ja"])
+def test_times_of_the_phone_are_not_told_in_korean(
+    monkeypatch: pytest.MonkeyPatch, language: Any
+) -> None:
+    r = phone(
+        monkeypatch,
+        [(1.0, WAKE)],
+        acts=[(0.0, [ALARM])],
+        controls=[(4.0, REPORT)],
+        reads=[(0.0, SET)],
+        language=language,
+    )
+    said = " ".join(r.spoken[1:])
+    assert said.count("07:00") == 2 and "오전" not in said
+
+
+def test_text_to_send_is_read_as_it_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = result(
+        "SEND_SMS", "NEEDS_CONFIRM", "'Mom'에게 문자를 보낼까요? 내용: I'll be home at 7:30"
+    )
+    r = phone(
+        monkeypatch,
+        [(1.0, "민수한테 문자 보내 줘")],
+        acts=[(0.0, [ask])],
+        language="en",
+    )
+    assert "I'll be home at 7:30" in " ".join(r.spoken)
+
+
 # --- 되돌리기와 끝난 뒤 ---
 
 

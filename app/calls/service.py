@@ -40,6 +40,7 @@ from app.actions.results import (
     direct_answer,
     fixed_answer,
     is_done,
+    is_phones,
     mentions,
     results_prompt,
     without_question,
@@ -2570,11 +2571,13 @@ class Call:
         return self._fixed([r for r in results if r.status != "NEEDS_CONFIRM"], truncated)
 
     def _fixed(self, results: Sequence[ActionResult], truncated: bool = False) -> str:
-        return self._safe(fixed_answer(results, self.language, truncated=truncated))
+        return self._safe(fixed_answer(results, self.language, truncated=truncated), results)
 
-    def _safe(self, text: str) -> str:
+    def _safe(self, text: str, results: Sequence[ActionResult] = ()) -> str:
         """읽을 말로 바꾼 고정 문장. 이름에 금지 표현이 있으면 앱에서 확인해 달라고 한다."""
-        text = readable(text)
+        # 영어와 일본어로 말하는 폰의 결과에 "오전 7시"를 섞지 않는다
+        if self.language == "ko" or not any(map(is_phones, results)):
+            text = readable(text)
         if chat.blocked(text, self.quotes, self.language) or _SEXUAL[self.language].search(text):
             return CHECK_APP_LINE[self.language]
         return text
@@ -2590,7 +2593,7 @@ class Call:
         """앱이 한 일을 말하는 답. 다 받아 결과와 견주고, 다르거나 빠진 것이 있거나 늦으면 고정
         문장을 쓴다. 모델에 맡기지 않는 결과(되돌리기)는 바로 고정 문장이다."""
         if direct := direct_answer(results, self.language, truncated=truncated):
-            return self._safe(direct)
+            return self._safe(direct, results)
         fixed = self._fixed(results, truncated)
         req = req.model_copy(update={"action_results": results})
         try:
