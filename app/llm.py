@@ -1,8 +1,11 @@
-"""LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다."""
+"""LLM 호출은 이 모듈 하나를 거친다 (ADR 0001). 제공자 오류를 ADR 0002 §6 에러 코드로 바꾼다.
+
+밖으로 나가는 글은 여기서 개인정보를 가리고, 돌아온 답은 원래 값으로 되돌린다 (#257).
+"""
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Callable, Generator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, closing, contextmanager
 from contextvars import copy_context
@@ -16,6 +19,7 @@ from anthropic.types import MessageParam
 from app import ai_hub
 from app.config import Settings
 from app.errors import ProblemError
+from app.privacy import Mask
 
 # 이미지 입력이 받는 형식
 ImageType = Literal["image/jpeg", "image/png", "image/gif", "image/webp"]
@@ -107,6 +111,12 @@ def complete(
 
     TASK_MODEL이 있으면 그 모델이 답하고, 실패하거나 비면 model로 한 번 넘어간다.
     """
+    mask = Mask()
+    prompt, system = mask.hide(prompt), mask.hide(system)
+    return mask.show(_complete(settings, model, mask.notice(system), prompt, max_tokens))
+
+
+def _complete(settings: Settings, model: str, system: str, prompt: str, max_tokens: int) -> str:
     if settings.task_model:
         answer = _ask_gateway(
             settings,
@@ -161,6 +171,34 @@ def complete_json[T: pydantic.BaseModel](
     """
     if gateway_model is None:
         gateway_model = "" if image else settings.task_model
+    mask = Mask()
+    prompt, system = mask.hide(prompt), mask.hide(system)
+    return mask.show_in(
+        _complete_json(
+            settings,
+            model,
+            mask.notice(system),
+            prompt,
+            output,
+            max_tokens,
+            timeout,
+            image,
+            gateway_model,
+        )
+    )
+
+
+def _complete_json[T: pydantic.BaseModel](
+    settings: Settings,
+    model: str,
+    system: str,
+    prompt: str,
+    output: type[T],
+    max_tokens: int,
+    timeout: float,
+    image: Image | None,
+    gateway_model: str,
+) -> T | None:
     if gateway_model:
         answer = _ask_gateway(
             settings,
@@ -288,6 +326,17 @@ def _reply_stream(
     return True
 
 
+def _hide(mask: Mask, system: str, messages: list[MessageParam]) -> tuple[str, list[MessageParam]]:
+    """대화와 지시문에서 개인정보를 가린다. 문자열이 아닌 content는 그대로 둔다."""
+    hidden = [
+        cast(MessageParam, {**m, "content": mask.hide(m["content"])})
+        if isinstance(m["content"], str)
+        else m
+        for m in messages
+    ]
+    return mask.notice(mask.hide(system)), hidden
+
+
 def stream(
     settings: Settings,
     *,
@@ -300,6 +349,15 @@ def stream(
 
     REPLY_MODEL이 있으면 그 모델이 답하고, 첫 조각 전에 실패하면 model로 한 번 넘어간다.
     """
+    mask = Mask()
+    system, messages = _hide(mask, system, messages)
+    with closing(_stream(settings, model, system, messages, max_tokens)) as chunks:
+        yield from mask.show_stream(chunks)
+
+
+def _stream(
+    settings: Settings, model: str, system: str, messages: list[MessageParam], max_tokens: int
+) -> Generator[str]:
     if _uses_reply_model(settings, messages) and (
         yield from _reply_stream(settings, model, system, messages, max_tokens)
     ):
@@ -349,6 +407,16 @@ async def astream(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """stream의 비동기판. 실시간 통화가 발화 중단 때 바로 취소할 수 있게 쓴다."""
+    mask = Mask()
+    system, messages = _hide(mask, system, messages)
+    async with aclosing(_astream(settings, model, system, messages, max_tokens)) as chunks:
+        async for text in mask.show_astream(chunks):
+            yield text
+
+
+async def _astream(
+    settings: Settings, model: str, system: str, messages: list[MessageParam], max_tokens: int
+) -> AsyncGenerator[str]:
     if _uses_reply_model(settings, messages):
         async with aclosing(
             ai_hub.astream(
