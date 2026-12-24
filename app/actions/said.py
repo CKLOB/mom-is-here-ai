@@ -215,6 +215,25 @@ def own_title(title: str, spoken: str) -> str | None:
     return clean_user_text(title, max_length=100) or None
 
 
+def own_name(name: str, spoken: str) -> str | None:
+    """사용자가 말한 이름 그대로면 그 이름. 받는 사람이라 비슷한 이름도 받지 않는다 (#238)."""
+    name = clean_user_text(name, max_length=50)
+    letters = [re.escape(c) for c in _plain(name) if not c.isspace()]
+    if not letters:
+        return None
+    # "김민수"라고 말했는데 "민수"로 줄이거나 "moment"에서 "mom"을 찾지 않는다. 일본어는 띄어
+    # 쓰지 않아 앞을 보지 않는다
+    front = r"(?<![가-힣a-z])" if re.match(r"[가-힣a-z]", letters[0]) else ""
+    back = r"(?![a-z])" if letters[-1].isascii() else ""
+    return name if re.search(front + r"\s*".join(letters) + back, _plain(spoken)) else None
+
+
+def own_words(text: str, spoken: str) -> str | None:
+    """낱말이 모두 사용자가 말한 것이면 그 글. 가게, 메뉴, 목적지, 찾을 말에 쓴다."""
+    text = clean_user_text(text, max_length=100)
+    return text if text and all(own_name(w, spoken) for w in text.split()) else None
+
+
 def _flat(text: str) -> str:
     return "".join(w.text for w in _words(text))
 

@@ -1,4 +1,5 @@
 import datetime as dt
+from typing import Literal
 
 from pydantic import AwareDatetime, Field
 
@@ -6,6 +7,8 @@ from app.actions.results import ActionKind
 from app.chat.schemas import ChatTurn
 from app.language import LanguageModel
 from app.schemas import CamelModel
+
+DeviceApp = Literal["MAP_ROUTE", "MAP_SEARCH", "TAXI", "TRAIN", "VIDEO", "SHOPPING"]
 
 
 class ActionIngredient(CamelModel):
@@ -15,6 +18,42 @@ class ActionIngredient(CamelModel):
 
 def _unsaid(value: object) -> bool:
     return value is None
+
+
+class DeviceTrain(CamelModel):
+    from_: str | None = Field(default=None, alias="from", exclude_if=_unsaid)
+    to: str | None = Field(default=None, exclude_if=_unsaid)
+    date: dt.date | None = Field(default=None, exclude_if=_unsaid)
+    time: str | None = Field(default=None, exclude_if=_unsaid, description="HH:mm")
+    people: int | None = Field(default=None, exclude_if=_unsaid)
+
+
+class DeviceItem(CamelModel):
+    name: str
+    quantity: int | None = Field(default=None, exclude_if=_unsaid)
+    options: list[str] | None = Field(default=None, exclude_if=_unsaid)
+
+
+class ActionDevice(CamelModel):
+    """폰이 실행하는 명령의 값 (#238). 말하지 않은 값은 없다. 전화번호를 담는 값은 없다."""
+
+    name: str | None = Field(
+        default=None, exclude_if=_unsaid, description="문자나 전화를 받을 사람을 부른 말"
+    )
+    body: str | None = Field(
+        default=None, exclude_if=_unsaid, description="보낼 문자. 사용자가 한 말로만 되어 있다"
+    )
+    app: DeviceApp | None = Field(default=None, exclude_if=_unsaid, description="OPEN_APP이 열 앱")
+    destination: str | None = Field(default=None, exclude_if=_unsaid)
+    query: str | None = Field(default=None, exclude_if=_unsaid)
+    train: DeviceTrain | None = Field(default=None, exclude_if=_unsaid)
+    store: str | None = Field(default=None, exclude_if=_unsaid)
+    items: list[DeviceItem] | None = Field(default=None, exclude_if=_unsaid)
+    am_pm_unclear: bool | None = Field(
+        default=None,
+        exclude_if=_unsaid,
+        description="알람 시각이 오전인지 오후인지 말하지 않았으면 true",
+    )
 
 
 class ActionCommand(CamelModel):
@@ -63,6 +102,11 @@ class ActionCommand(CamelModel):
     steps: list[str] | None = Field(
         default=None, exclude_if=_unsaid, description="가족 레시피의 만드는 순서 전체"
     )
+    device: ActionDevice | None = Field(
+        default=None,
+        exclude_if=_unsaid,
+        description="폰이 실행하는 명령의 값. deviceCapabilities를 보냈을 때만 있다",
+    )
 
 
 class PlanRequest(LanguageModel):
@@ -82,6 +126,13 @@ class PlanRequest(LanguageModel):
         description="확인을 기다리는 일의 글. 없으면 '응'은 명령이 아니다",
     )
     can_undo: bool = Field(default=False, description="방금 한 일을 되돌릴 수 있는지")
+    device_capabilities: list[str] | None = Field(
+        default=None,
+        description=(
+            "폰이 할 수 있다고 앱이 알린 일. 없으면 폰이 실행하는 명령을 만들지 않는다. 빈 "
+            "목록이거나 목록에 없는 일이어도 명령은 만들고, 할 수 있는지는 server가 정한다"
+        ),
+    )
 
 
 class PlanResponse(CamelModel):

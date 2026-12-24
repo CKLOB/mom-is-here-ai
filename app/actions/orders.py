@@ -267,6 +267,11 @@ _TO_ME = re.compile(
 _ALREADY = re.compile(r"[가-힣]{1,6}\s?(?:줘[서야도]|줬)\S*")
 
 
+def own_sentences(message: str) -> list[str]:
+    """옮긴 말과 이미 해 준 일을 뺀 문장들."""
+    return [_own(_ALREADY.sub(" ", s)) for s in _sentences(message)]
+
+
 def asks_now(message: str) -> bool:
     """이미 해 줘서 고맙다거나 해 줬는지 묻는 말을 빼고도 시킨 말이 있는지."""
     return asks(_ALREADY.sub(" ", _plain(message)))
@@ -282,8 +287,7 @@ def to_parent(message: str) -> bool:
 
 def asks_to_share(message: str) -> bool:
     """다른 사람에게 보일 것을 올리거나 고치거나 지우라고 분명히 시킨 말인지."""
-    for sentence in _sentences(message):
-        own = _own(_ALREADY.sub(" ", sentence))
+    for own in own_sentences(message):
         asking = own.rstrip().endswith("?") or _EN_QUESTION.search(own)
         if _is_order(own, clearly=True) or (
             _SHARE_EN.search(own) and (not asking or _POLITE.search(own))
@@ -404,6 +408,9 @@ _SAME_WORK = tuple(
             r"send|ask",
             r"送って|伝えて|聞いて",
         ),
+        # 폰이 하는 일 (#238)
+        (r"전화를 걸", r"(?:전화\s*)?(?:걸어|해)", r"call|dial", r"電話して|かけて"),
+        (r"담을까", r"담아", r"add", r"入れて"),
     )
 )
 _NO = (

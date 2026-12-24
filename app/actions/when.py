@@ -53,6 +53,24 @@ def _number(text: str) -> int:
     return (_DIGITS.get(tens, 1) * 10 if ten else 0) + _DIGITS.get(ones, 0)
 
 
+_ONES = {"하나": 1, "둘": 2, "셋": 3, "넷": 4}
+_COUNT = re.compile(
+    rf"(?P<one>{'|'.join(_ONES)})|(?:{_KO_NATIVE})(?!트)|\b(?:{_EN_NUMBER})\b|{_KANJI}|{_SINO}"
+)
+
+
+def count(text: str) -> int | None:
+    """ "두 마리", "2개", "하나"의 수. 없으면 None이다."""
+    text = _plain(text)
+    if digits := re.search(r"\d+", text):
+        return int(digits[0])
+    m = _COUNT.search(text)
+    try:
+        return (_ONES[m["one"]] if m["one"] else _number(m[0])) if m else None
+    except Unclear:
+        return None
+
+
 # 오늘부터 센 날. 긴 말부터 찾고, 찾은 말은 지워 "내일모레"의 "모레"를 다시 세지 않는다
 _RELATIVE: tuple[tuple[int, str], ...] = (
     (3, r"글피|明々後日|しあさって"),
@@ -285,6 +303,15 @@ def without_when(text: str) -> str:
     return rest
 
 
+# 때에 붙어 뜻이 없는 말
+_WHEN_ENDS = re.compile(r"(?:^|\s)(?:에|으로|로|쯤|정도|반)(?=\s|$)")
+
+
+def day_words(text: str) -> str:
+    """때와 거기 붙은 조사를 뺀 나머지 글."""
+    return _WHEN_ENDS.sub(" ", without_when(text))
+
+
 # 시각 바로 앞의 "아침", "매일 저녁에"와 바로 뒤의 "in the morning"
 HALF_DAY_BEFORE = re.compile(
     rf"(?:{'|'.join(p.pattern for p in (_AM, _PM, _NIGHT, _NOON))})"
@@ -359,6 +386,19 @@ def clock(text: str, *, part: str = "", hint: str = "", guess: str | None = None
     if 7 <= hour <= 11 and guess != f"{evening:%H:%M}":
         return spoken
     return evening
+
+
+def alarm_clock(text: str, *, part: str = "", hint: str = "") -> tuple[dt.time | None, bool]:
+    """알람 시각과, 오전인지 오후인지 말하지 않아 모르는지. 모르면 오전 시각을 준다 (#238).
+
+    일정과 달리 짐작하지 않는다. 틀리면 엉뚱한 때 울리거나 울리지 않는다.
+    """
+    morning, evening = (clock(text, part=part or half) for half in ("오전", "오후"))
+    if morning == evening or morning is None:
+        return morning, False
+    if _hinted(hint, morning.hour or 12):
+        return clock(text, hint=hint), False
+    return morning, True
 
 
 _SPAN = (
