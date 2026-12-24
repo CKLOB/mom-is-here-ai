@@ -14,6 +14,7 @@ from voyageai.client import Client
 from app.ai_hub import http_client, request_id
 from app.config import Settings, SettingsDep
 from app.errors import ProblemError
+from app.privacy import redact
 
 EmbedInput = Literal["document", "query"]
 Embed = Callable[[list[str], EmbedInput], list[list[float]]]
@@ -41,6 +42,12 @@ def voyage_embedder(settings: Settings) -> Embed:
 
 
 def get_embedder(settings: SettingsDep) -> Embed:
+    """개인정보를 가리고 임베딩한다 (#257). 저장하는 글은 그대로다."""
+    embed = _embedder(settings)
+    return lambda texts, input_type: embed([redact(t) for t in texts], input_type)
+
+
+def _embedder(settings: Settings) -> Embed:
     match settings.embedding_provider:
         case "ai_hub":
             return ai_hub_embedder(settings)
