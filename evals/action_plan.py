@@ -1589,8 +1589,9 @@ CORRECTED: tuple[Case, ...] = (
 
 
 _TUE_THU = ["TUESDAY", "THURSDAY"]
+_WED_SAT = ["WEDNESDAY", "SATURDAY"]
 _WEEKDAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
-# 반복의 요일, 시각, 장소 (#258). 말하지 않은 값이 있으면 틀린 것이다
+# 반복의 요일, 시각, 장소 (#258, #267). 말하지 않은 값이 있으면 틀린 것이다
 REPEAT: tuple[Case, ...] = (
     _o(
         "매주 화요일 목요일 저녁 8시에 분리수거 넣어줘",
@@ -1682,6 +1683,46 @@ REPEAT: tuple[Case, ...] = (
         _c("ADD_TASK", "ゴミ出し", weekdays=_TUE_THU, time="20:00"),
         language="ja",
     ),
+    # 요일 바꾸기, 빼고 말한 요일, 말하지 않은 날짜 (#267)
+    _o("분리수거 수요일 토요일로 바꿔줘", _c("UPDATE_TASK", "분리수거", weekdays=_WED_SAT)),
+    _o(
+        "매주 화요일 분리수거 수요일이랑 토요일로 바꿔줘",
+        _c("UPDATE_TASK", "분리수거", weekdays=_WED_SAT),
+    ),
+    _o(
+        "분리수거 할 일 매주 수요일 토요일 저녁 9시로 바꿔줘",
+        _c("UPDATE_TASK", "분리수거", weekdays=_WED_SAT, newTime="21:00"),
+    ),
+    _o("비타민 먹기 평일만 하는 걸로 바꿔줘", _c("UPDATE_TASK", "비타민", weekdays=_WEEKDAYS)),
+    _o(
+        "Change my trash task to Wednesday and Saturday",
+        _c("UPDATE_TASK", "trash", weekdays=_WED_SAT),
+        language="en",
+    ),
+    # 지금 요일을 몰라 weekdays를 내면 나머지 요일이 사라진다. 비우면 server가 어떻게 바꿀지 묻는다
+    _o("분리수거 토요일도 하게 바꿔줘", _c("UPDATE_TASK", "분리수거")),
+    _o(
+        "일요일 빼고 매일 저녁 8시에 운동 넣어줘",
+        _c("ADD_TASK", "운동", weekdays=[*_WEEKDAYS, "SATURDAY"], time="20:00"),
+    ),
+    _o(
+        "주말 빼고 매일 아침 7시에 영어 공부 할 일에 넣어줘",
+        _c("ADD_TASK", "영어 공부", weekdays=_WEEKDAYS, time="07:00"),
+    ),
+    _o("평일만 도시락 싸기 넣어줘", _c("ADD_TASK", "도시락", weekdays=_WEEKDAYS)),
+    _o(
+        "아니 4시로 바꿔줘",
+        _c("UPDATE_EVENT", "치과", newTime="16:00"),
+        either=(_c("UPDATE_EVENT", "치과", date="2026-12-24", newTime="16:00"),),
+        can_undo=True,
+        history=_ADDED,
+    ),
+    _o(
+        "내일 7시에 친구 집에서 영화 보는 약속 넣어줘",
+        _c("ADD_EVENT", "영화", date="2026-12-24", time="*", location="친구 집"),
+    ),
+    _n("분리수거 요일이 수요일 토요일로 바뀌었대"),
+    _n("일요일 빼고 매일 출근해서 너무 힘들어"),
     _n("매주 화요일 목요일마다 분리수거 하는 거 너무 귀찮아"),
     _n("분리수거는 무슨 요일에 해?"),
     _n("나 화요일마다 강남역에서 친구 만나"),
