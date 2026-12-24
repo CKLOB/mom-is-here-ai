@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import httpx
 
-from app.actions.results import ActionResult, agrees
+from app.actions.results import ActionResult, agrees, place_of
 from app.actions.schemas import ActionCommand
 from app.actions.when import (
     Unclear,
@@ -154,10 +154,6 @@ def readable(text: str) -> str:
     return _CLOCK.sub(spoken, text)
 
 
-# 따옴표 없이 적은 장소: "장소: 강남역"
-_PLACE = re.compile(r"장소(?:는|:)\s*([^(),.]+?)\s*(?:이에요|예요|[(),.]|$)")
-
-
 def _flat(text: str) -> str:
     return "".join(text.split()).casefold()
 
@@ -176,14 +172,13 @@ def tells(
         return False
     said = answer
     checked = [r for r in results if r.status in ("DONE", "NEEDS_CONFIRM")]
-    for name in (n for r in checked for n in names(r)):
+    # 이름과 장소에 든 요일과 시각은 견주지 않는다
+    for name in filter(None, (n for r in checked for n in (*names(r), place_of(r.text)))):
         if _flat(name) not in _flat(answer):
             return False
         said = said.replace(name, " ")
     for r in checked:
-        text = _NAME.sub(" ", r.text)
-        if any(_flat(place) not in _flat(answer) for place in _PLACE.findall(text)):
-            return False
+        text = _NAME.sub(" ", r.text.removesuffix(place_of(r.text)))
         weekly = frozenset().union(*weekly_runs(text))
         if not weekly <= named_days(said):
             return False

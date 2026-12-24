@@ -611,9 +611,9 @@ def named_days(text: str) -> frozenset[int]:
 
 
 def without_weekly(text: str) -> str:
-    """ "매주 화요일 목요일"을 뺀 나머지 글."""
+    """ "매주 화요일 목요일"과 "3일마다"를 뺀 나머지 글. 3일마다의 3일은 날짜가 아니다."""
     rest = _one_line(text)
-    for pattern in _WEEKLY_RUNS:
+    for pattern in (*_WEEKLY_RUNS, *_COUNTED):
         rest = pattern.sub(" ", rest)
     return rest
 

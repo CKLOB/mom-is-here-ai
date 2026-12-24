@@ -746,6 +746,15 @@ def _name(result: ActionResult) -> str:
     return " ".join([*(_QUOTED.findall(text) or [text]), *_choice_names(result)])
 
 
+# server는 장소를 따옴표 없이 글의 끝에 붙인다: "... 추가했어요. 장소: 1층 수거장"
+_PLACE = re.compile(r"\s장소: (.+)$")
+
+
+def place_of(text: str) -> str:
+    """결과 글의 장소. 없으면 빈 글자다."""
+    return m[1].strip() if (m := _PLACE.search(text)) else ""
+
+
 def _day_of(text: str, today: dt.date) -> dt.date | None:
     try:
         return day(text, today, "find")
@@ -759,11 +768,15 @@ def _numbers(text: str) -> set[int]:
 
 def _wrong_when(clause: str, done: Sequence[str], today: dt.date) -> bool:
     """했다고 한 말의 날짜, 요일, 숫자가 결과에 없는지. 결과에 없으면 견주지 않는다."""
-    days = [_day_of(without_weekly(t), today) for t in done]
-    said = _day_of(without_weekly(clause), today)
+    # "토요일 시장"의 토요일은 날짜가 아니다
+    texts, spoken = [_PLACE.sub("", t) for t in done], clause
+    for place in filter(None, map(place_of, done)):
+        spoken = spoken.replace(place, " ")
+    days = [_day_of(without_weekly(t), today) for t in texts]
+    said = _day_of(without_weekly(spoken), today)
     # "매주 화요일, 목요일"의 요일은 날짜가 아니다 (#258)
-    weekly = frozenset().union(*(run for t in done for run in weekly_runs(t)))
-    if weekly and not named_days(clause) <= weekly | {d.weekday() for d in days if d}:
+    weekly = frozenset().union(*(run for t in texts for run in weekly_runs(t)))
+    if weekly and not named_days(spoken) <= weekly | {d.weekday() for d in days if d}:
         return True
     if said and None not in days and said not in days:
         return True
