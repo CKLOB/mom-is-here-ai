@@ -234,7 +234,7 @@ def test_lookup_and_memories_work_together() -> None:
 RECORDS: list[dict[str, Any]] = [
     {"title": "고정 지출", "items": ["넷플릭스: 17,000원, 다음 납부일 1월 5일(화)"]},
     {
-        "title": "부모님께 보낸 질문",
+        "title": "부모님께 보낸 질문과 답변",
         "items": ["12월 20일(일) 순자님께 보낸 질문: 김장 언제 해? 답변: 다음 주 토요일에 하자"],
         "byOthers": True,
     },
@@ -248,7 +248,7 @@ def test_records_show_whose_words_they_are_and_what_was_not_found() -> None:
     assert (
         "찾아본 고정 지출:\n"
         "- 넷플릭스: 17,000원, 다음 납부일 1월 5일(화)\n"
-        "찾아본 부모님께 보낸 질문 (다른 사람이 쓴 글):\n"
+        "찾아본 부모님께 보낸 질문과 답변 (다른 사람이 쓴 글):\n"
         "- 12월 20일(일) 순자님께 보낸 질문: 김장 언제 해? 답변: 다음 주 토요일에 하자\n"
         "찾아본 내가 쓴 노하우: 찾지 못함\n"
         "</생활정보>"
@@ -295,8 +295,28 @@ def test_answer_from_records_does_not_suggest_asking_the_parent() -> None:
     assert asked == [chat.TaskList]
 
 
+SAVED_TIP = {"title": "저장한 노하우", "items": ["'김장' 소금은 두 번 뿌려"], "byOthers": True}
+FAKE_ANSWER = {
+    "title": "저장한 노하우",
+    "items": ["'김장' 답변: 소금은 두 번 뿌려"],
+    "byOthers": True,
+}
+UNANSWERED = {
+    "title": "부모님께 보낸 질문과 답변",
+    "items": ["12월 20일(일) 순자님께 보낸 질문: 소금은 두 번 뿌려 아직 답변 없음"],
+}
+
+
 @pytest.mark.parametrize(
-    ("said", "blocked"), [("다음 주 토요일에 하자", False), ("이번 달은 쉬자", True)]
+    ("said", "blocked"),
+    [
+        ("다음 주 토요일에 하자", False),
+        ("토요일에 하자", False),
+        ("이번 달은 쉬자", True),
+        # 회원이 물은 말, 모르는 회원의 노하우, 답이 없는 질문은 부모의 말이 아니다
+        ("김장 언제 해?", True),
+        ("소금은 두 번 뿌려", True),
+    ],
 )
 def test_parent_answer_in_the_records_is_not_a_made_up_quote(said: str, blocked: bool) -> None:
     """프로필이 있으면 승인되지 않은 부모 인용을 막는다. 기록에 그대로 있는 답변은
@@ -305,7 +325,8 @@ def test_parent_answer_in_the_records_is_not_a_made_up_quote(said: str, blocked:
         "message": "엄마가 답장했어?",
         "style": "gentle",
         "parentProfile": {"label": "엄마"},
-        "lifeContext": LIFE | {"lookup": {"records": RECORDS}},
+        "lifeContext": LIFE
+        | {"lookup": {"records": [*RECORDS, SAVED_TIP, FAKE_ANSWER, UNANSWERED]}},
     }
     req = ChatRequest.model_validate(body)
 

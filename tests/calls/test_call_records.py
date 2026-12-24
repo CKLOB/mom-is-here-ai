@@ -186,21 +186,26 @@ def test_telling_what_the_app_did_does_not_wait_for_records(
 # --- 답의 검사 ---
 
 
-def test_phone_number_in_the_records_can_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    tip = found("'보일러' 고장 나면 02-123-4567로 전화한다", title="내가 쓴 노하우")
+def test_only_phone_numbers_the_user_wrote_can_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """저장한 노하우는 모르는 회원의 글이다. 거기 적힌 번호를 읽어 주면 사기 번호를 권할 수 있다."""
+    text = "'보일러' 고장 나면 02-123-4567로 전화한다"
+    mine = found(text, title="내가 쓴 노하우")
+    others = found(text, title="저장한 노하우", others=True)
     reply = ["거기 번호는 02-123-4567이야."]
     said = [
         ask(monkeypatch, [(1.0, "보일러 어디다 전화해")], look_ups=[(0.0, x)], replies=[*reply])
-        for x in (tip, None)
+        for x in (mine, others, None)
     ]
-    assert "번호는" in said[0].spoken[1] and "번호는" not in said[1].spoken[1]
+    assert ["번호는" in r.spoken[1] for r in said] == [True, False, False]
 
 
 def test_parent_answer_in_the_records_can_be_quoted_only_for_that_question(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx = CallContext.model_validate({"style": "gentle", "parentProfile": {"label": "엄마"}})
-    sent = found("답변: 토요일에 하자", title="부모님께 보낸 질문", others=True)
+    sent = found(
+        "보낸 질문: 언제 해? 답변: 토요일에 하자", title="부모님께 보낸 질문과 답변", others=True
+    )
     quote = "엄마가 '토요일에 하자'라고 했어."
     r = ask(
         monkeypatch,

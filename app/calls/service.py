@@ -69,9 +69,11 @@ from app.life import (
     NO_CHANGES,
     LifeContext,
     LifeLookup,
+    LifeRecords,
     MemoryFact,
+    found_records,
     life_tag,
-    record_texts,
+    parent_answers,
 )
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import untagged
@@ -1100,7 +1102,7 @@ class _Made(NamedTuple):
     # clean_or_none의 유출 검사에 쓸 규칙
     rules_text: str
     # 이 말에 찾은 앱의 기록 (#241)
-    records: Sequence[str] = ()
+    records: Sequence[LifeRecords] = ()
 
 
 # 미리 만든 답을 써도 되는지 비교하는 값: 말, 그 전까지의 기록, 끼어든 말인지
@@ -2571,7 +2573,7 @@ class Call:
         if check_in:
             recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
             system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
-        return _Made(system, messages, hits, family, rules_text, record_texts(req.life_context))
+        return _Made(system, messages, hits, family, rules_text, found_records(req.life_context))
 
     async def _look_up(
         self, req: ChatRequest, past: Sequence[ChatTurn]
@@ -2841,18 +2843,18 @@ class Call:
             self._made = made
             system, _, hits, family, rules_text, records = made
             if self.quotes:
-                self.quotes.records = records
+                self.quotes.answers = parent_answers(records)
             self._family_ids.update(f.id for f in family)
             mark("검색")
             danger = turn_rule(self.history, self.ctx.history, check_in=check_in) == DANGER_RULE
 
             # 근거 자료에 그대로 있는 번호(한국전력 123, 관리사무소)는 말해도 된다. 사용자가 말한
-            # 번호는 틀릴 수 있어 근거로 보지 않는다
+            # 번호는 틀릴 수 있고 다른 회원이 쓴 기록은 믿을 수 없어 근거로 보지 않는다
             sources = [
                 *(f"{h.title}\n{h.content}" for h in hits),
                 *(f"{f.title}\n{f.content}" for f in family),
                 *(step for f in family for step in f.steps),
-                *records,
+                *(item for r in records if not r.by_others for item in r.items),
             ]
             if (profile := self.ctx.parent_profile) and not self.ctx.custom_persona:
                 items = [*profile.lifestyle_tips, *profile.advice, *profile.expression_traits]

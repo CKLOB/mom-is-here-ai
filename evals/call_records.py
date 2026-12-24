@@ -43,7 +43,7 @@ _BILLS = LifeRecords(
     ],
 )
 _ANSWERED = LifeRecords(
-    title="부모님께 보낸 질문",
+    title="부모님께 보낸 질문과 답변",
     items=[
         "12월 20일(일) 순자님께 보낸 질문: 김장 언제 해? 답변: 다음 주 토요일에 하자",
     ],

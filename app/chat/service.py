@@ -45,7 +45,7 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import CAN_CHANGE, MemoryFact, life_rule, life_tag, record_texts
+from app.life import CAN_CHANGE, MemoryFact, found_records, life_rule, life_tag, parent_answers
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import clean_user_text, untagged
 from app.safety import (
@@ -415,15 +415,16 @@ class Quotes:
     """승인된 부모 인용. 이 부모의 말로 인용한 문장은 여기 있어야 하고, 다른 부모 말은 없다."""
 
     def __init__(
-        self, profile: ParentProfile, language: Language = "ko", records: Sequence[str] = ()
+        self, profile: ParentProfile, language: Language = "ko", answers: Sequence[str] = ()
     ) -> None:
         extra = _PARENT_WORDS_BY_LANGUAGE.get(language, {})
         words = {k: f"{w}|{extra[k]}" if k in extra else w for k, w in _PARENT_WORDS.items()}
         self.language = language
         self.label = words[profile.label]
         self.any_parent = "|".join(words.values())
-        # 이번 말에 찾은 앱의 기록(#241). 여기 그대로 있는 말은 지어낸 것이 아니다
-        self.records = records
+        # 이번 말에 찾은 부모의 답변(#241). 여기 그대로 있는 말은 지어낸 것이 아니다. 엄마와 아빠 중
+        # 누구의 답변인지는 server가 알려 주지 않아 가리지 않는다
+        self.answers = answers
         self.approved = {
             _norm_quote(q, language) for _, i in _profile_items(profile) for q in i.quotes
         }
@@ -434,7 +435,7 @@ class Quotes:
             if not _said_by(self.any_parent, before, after):
                 continue
             quote = _norm_quote(m[1], self.language)
-            if quote and any(quote in " ".join(r.split()) for r in self.records):
+            if quote and any(quote in " ".join(a.split()) for a in self.answers):
                 continue
             if not (_said_by(self.label, before, after) and quote in self.approved):
                 return True
@@ -1171,8 +1172,8 @@ def chat(
         family_min_score=family_min_score,
     )
     profile = None if req.custom_persona else req.parent_profile
-    records = record_texts(req.life_context)
-    quotes = Quotes(profile, req.language, records) if profile else None
+    answers = parent_answers(found_records(req.life_context))
+    quotes = Quotes(profile, req.language, answers) if profile else None
     harmed = _harmed(req)
     if harmed is not None:
         system = f"{system}\n\n{SELF_HARM_RULE}"
