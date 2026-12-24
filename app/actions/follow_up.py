@@ -66,7 +66,7 @@ _KINDS: dict[str, tuple[ActionKind, ...]] = {
     ),
     "body": ("ADD_TIP", "ADD_FAMILY_RECIPE", "ADD_POST"),
     "recipe": ("ADD_FAMILY_RECIPE",),
-    "letter": ("ASK_PARENT", "ANSWER_PARENT"),
+    "letter": ("ASK_PARENT", "ANSWER_PARENT", "SEND_SMS"),
     "rewrite": ("UPDATE_TIP", "UPDATE_FAMILY_RECIPE", "UPDATE_POST"),
     "title": ("ADD_TIP", "ADD_FAMILY_RECIPE"),
     "ADD_GUIDE": ("ADD_GUIDE",),
@@ -74,9 +74,18 @@ _KINDS: dict[str, tuple[ActionKind, ...]] = {
     "amount": ("ADD_BILL",),
     "dayOfMonth": ("ADD_BILL",),
     "edit": ("UPDATE_BILL", "UPDATE_TASK", "UPDATE_SHOPPING", "UPDATE_PANTRY"),
+    "alarm": ("SET_ALARM",),
+    "half": ("SET_ALARM", "CANCEL_ALARM"),
+    "who": ("SEND_SMS", "CALL_CONTACT"),
+    "store": ("FILL_DELIVERY_CART",),
+    "menu": ("FILL_DELIVERY_CART",),
+    "place": ("OPEN_APP",),
+    "query": ("OPEN_APP",),
 }
 # 이름을 물은 것
 _NAMES = ("name", "title", *_ADD_KINDS, "ADD_GUIDE", "ADD_BILL")
+# 폰에서 찾을 이름을 물은 것. 명령의 title이 아니다
+_PHONE_NAMES = ("who", "store", "menu", "place", "query")
 # 글을 물은 것. 답이 길고 무엇이든 될 수 있다
 TEXTS = ("body", "recipe", "letter", "rewrite")
 # 합친 말의 상한. PlanRequest.message와 같다
@@ -150,7 +159,7 @@ def _is_when(message: str, order: str, asked: str) -> bool:
         return False
     rest = without_when(message)
     heard = rest != text
-    if not heard and asked == "time":
+    if not heard and asked in ("time", "alarm"):
         # "three", "3"
         bare = _FILLER.sub("", text, count=1).strip(" .!。")
         return clock(bare) is not None and len(bare) <= 10
@@ -184,7 +193,9 @@ def _answers(message: str, order: str, asked: str) -> bool:
     if asked in ("amount", "dayOfMonth"):
         value = won(message) if asked == "amount" else month_day(message)
         return value is not None and len(message) <= 30 and not tells_news(message)
-    if asked in _NAMES or asked == "edit":
+    if asked == "who" and plain(message).strip(" .!。") in ("엄마", "아빠", "mom", "dad"):
+        return True  # 인사로 보는 말이지만 여기서는 받을 사람이다
+    if asked in _NAMES or asked in _PHONE_NAMES or asked == "edit":
         return _is_name(message)
     return _is_when(message, order, asked)
 

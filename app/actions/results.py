@@ -10,7 +10,7 @@ import datetime as dt
 import re
 import unicodedata
 from collections.abc import Sequence
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field
 
@@ -63,7 +63,12 @@ MoreKind = Literal[
     "UPDATE_SHOPPING",
     "UPDATE_PANTRY",
 ]
-ActionKind = Literal[BaseKind, MoreKind]
+# 폰이 실행하는 일. 앱이 deviceCapabilities를 보냈을 때만 시킬 수 있다 (#238)
+DeviceKind = Literal[
+    "SET_ALARM", "CANCEL_ALARM", "SEND_SMS", "CALL_CONTACT", "OPEN_APP", "FILL_DELIVERY_CART"
+]
+ActionKind = Literal[BaseKind, MoreKind, DeviceKind]
+DEVICE = frozenset(get_args(DeviceKind))
 # 다른 사람에게 보이거나 전달되는 일
 SHARED = frozenset(
     k
@@ -77,11 +82,13 @@ _VERBATIM = frozenset(k for k in get_args(MoreKind) if not k.startswith("UPDATE_
     "UPDATE_FAMILY_RECIPE",
     "UPDATE_BILL",
     "UPDATE_POST",
+    *DEVICE,
 }
 # 결과의 뜻. 여기 없는 status와 모르는 kind는 하지 않은 것으로 다룬다
 _LABELS = {
     "DONE": "했음",
     "NEEDS_CONFIRM": "확인 필요",
+    "WAITING_DEVICE": "폰에 맡김: 아직 안 함",
     "AMBIGUOUS": "골라야 함",
     "NOT_FOUND": "안 함: 앱에서 찾지 못함",
     "INVALID": "안 함: 날짜나 시각이 빠졌거나 틀림",
@@ -99,7 +106,8 @@ class ActionResult(CamelModel):
         max_length=50,
         description=(
             "DONE, NEEDS_CONFIRM, AMBIGUOUS, NOT_FOUND, INVALID(날짜나 시각이 빠졌거나 틀림), "
-            "NOT_ALLOWED, FAILED. 모르는 값이면 하지 않은 것으로 본다"
+            "NOT_ALLOWED, FAILED, WAITING_DEVICE(폰에 맡겼고 아직 하지 않음). "
+            "모르는 값이면 하지 않은 것으로 본다"
         ),
     )
     text: str = Field(
@@ -108,11 +116,15 @@ class ActionResult(CamelModel):
         description="사실만 적은 짧은 한국어 글. 이름은 따옴표로 감싼다 (예: '우유'를 추가했어요)",
     )
     action_id: int | None = Field(
-        default=None, description="AI는 쓰지 않는다. 모델에도 보내지 않는다"
+        default=None, description="폰에 맡긴 일의 결과를 읽을 때만 쓴다. 모델에는 보내지 않는다"
     )
     undoable: bool = False
     candidates: list[Annotated[str, Field(max_length=500)]] = Field(
         default=[], max_length=5, description="AMBIGUOUS일 때 고를 이름들"
+    )
+    device: dict[str, Any] | None = Field(
+        default=None,
+        description="WAITING_DEVICE일 때 폰이 할 일. 통화에서 앱에 그대로 넘긴다",
     )
 
 
@@ -151,6 +163,11 @@ _MISSING = (
     ("내용을 알려 주세요.", "body"),
     ("금액을 알려 주세요.", "amount"),
     ("내는 날을 알려 주세요.", "dayOfMonth"),
+    ("오전인지 오후인지 알려 주세요.", "half"),
+    ("어느 가게인지 알려 주세요.", "store"),
+    ("담을 메뉴를 알려 주세요.", "menu"),
+    ("어디로 가는지 알려 주세요.", "place"),
+    ("무엇을 찾을지 알려 주세요.", "query"),
 )
 # 빠진 것을 되묻는 말. 다음 말을 풀 때(app.actions.follow_up) 대화에서 이 글자 그대로 찾는다. 말을
 # 바꾸면 바꾸는 순간에 이어지던 대화만 합쳐지지 않는다
@@ -252,6 +269,42 @@ _QUESTIONS: dict[str, dict[Language, str]] = {
         "en": "What should I change about it?",
         "ja": "それをどう変える？",
     },
+    # 여기부터는 폰이 실행하는 일이다 (#238)
+    "alarm": {
+        "ko": "알람 맞춰 줄게. 몇 시에 울리게 할까?",
+        "en": "I can set an alarm. What time should it go off?",
+        "ja": "アラームをかけるね。何時に鳴らす？",
+    },
+    "half": {
+        "ko": "알람 하나만 물어볼게. 오전이야, 오후야?",
+        "en": "One question about the alarm. Is that a.m. or p.m.?",
+        "ja": "アラームのことで一つだけ。午前？それとも午後？",
+    },
+    "who": {
+        "ko": "폰 연락처에서 찾을게. 누구한테 할까?",
+        "en": "I'll look in your phone's contacts. Who should it go to?",
+        "ja": "スマホの連絡先で探すね。誰にする？",
+    },
+    "store": {
+        "ko": "배달 앱에서 찾을게. 어느 가게야?",
+        "en": "I'll look in the delivery app. Which restaurant is it?",
+        "ja": "デリバリーアプリで探すね。どのお店？",
+    },
+    "menu": {
+        "ko": "배달 앱에서 찾을게. 어떤 메뉴 담을까?",
+        "en": "I'll look in the delivery app. What should I put in the cart?",
+        "ja": "デリバリーアプリで探すね。どのメニューを入れる？",
+    },
+    "place": {
+        "ko": "지도 앱에서 찾을게. 어디로 가?",
+        "en": "I'll look in the map app. Where are you going?",
+        "ja": "地図アプリで探すね。どこへ行く？",
+    },
+    "query": {
+        "ko": "폰에서 찾을게. 뭐를 찾을까?",
+        "en": "I'll look on your phone. What should I search for?",
+        "ja": "スマホで探すね。何を探す？",
+    },
 }
 _WRITTEN = ("UPDATE_TIP", "UPDATE_FAMILY_RECIPE", "UPDATE_POST")
 # 빠진 것이 여럿이거나 다른 것도 물어야 할 때. 짧은 답이 어느 것의 답인지 알 수 없어 묻지 않는다
@@ -264,10 +317,14 @@ _SAY_EACH: dict[Language, str] = {
 
 def missing(result: ActionResult) -> str | None:
     """말하지 않아 하지 못한 결과면 무엇을 물을지(_QUESTIONS의 키)."""
-    if not _known(result) or result.status != "INVALID":
+    if not _known(result) or result.status not in ("INVALID", "AMBIGUOUS"):
         return None
     key = next((k for end, k in _MISSING if result.text.strip().endswith(end)), None)
     kind = result.kind
+    if (key == "half") != (result.status == "AMBIGUOUS"):
+        return None
+    if kind in DEVICE:
+        return {"name": "who", "time": "alarm", "body": "letter"}.get(key or "", key)
     if key == "name":
         named = "title" if kind in ("ADD_TIP", "ADD_FAMILY_RECIPE") else kind
         return named if named in _QUESTIONS else key
@@ -309,10 +366,15 @@ def is_done(result: ActionResult) -> bool:
     return _known(result) and result.status == "DONE"
 
 
+def _is_phones(result: ActionResult) -> bool:
+    """폰이 하는 일의 결과인지. 폰에 맡긴 확인과 되돌리기도 그렇다."""
+    return result.kind in DEVICE or result.status == "WAITING_DEVICE"
+
+
 def _text(result: ActionResult) -> str:
     """보여 줄 글. 모르는 결과의 글은 했다고 적혀 있을 수 있어 쓰지 않는다."""
     # 남에게 보이는 일은 확인할 글을 자르지 않는다. 듣지 못한 내용에 "응"이라고 하게 된다
-    whole = result.kind in SHARED and result.status == "NEEDS_CONFIRM"
+    whole = result.kind in SHARED | DEVICE and result.status == "NEEDS_CONFIRM"
     text = clean_user_text(result.text, max_length=2000 if whole else 300) if _known(result) else ""
     return text.replace("[", "(").replace("]", ")")
 
@@ -354,6 +416,12 @@ _TRUNCATED_RULE = (
 )
 
 
+_DEVICE_RULE = (
+    " [폰에 맡김]은 폰이 이제 할 일이고 아직 하지 않았다. 하겠다고만 말하고 했다고 하지 않는다. "
+    "예매, 호출, 주문, 결제를 했다고 말하지 않는다."
+)
+
+
 def results_prompt(results: Sequence[ActionResult], *, truncated: bool = False) -> tuple[str, str]:
     """시스템 프롬프트의 끝에 붙일 규칙과 자료. truncated는 시킨 일이 많아 뒤의 것을 뺐는지다."""
     lines = []
@@ -365,6 +433,7 @@ def results_prompt(results: Sequence[ActionResult], *, truncated: bool = False) 
     if truncated:
         lines.append(f"{len(lines) + 1}. [안 함: 한 번에 5개까지]")
     rule = _RULE + (_TRUNCATED_RULE if truncated else "")
+    rule += _DEVICE_RULE if any(map(_is_phones, results)) else ""
     return rule, "\n".join(["<앱결과>", *lines, "</앱결과>"])
 
 
@@ -452,6 +521,9 @@ def _fixed_ko(result: ActionResult) -> str:
         text = _WHICH.sub("", text)
         asked = "" if text.endswith("?") else " 어느 거야?"
         return f"{text}{asked} {', '.join(_candidates(result))}"
+    if _known(result) and text and _is_phones(result):
+        # 하겠다는 말이거나, 왜 못 했는지와 어떻게 할지가 다 있는 글이다
+        return text
     return f"{text} 이건 아직 못 했어."
 
 
@@ -471,7 +543,65 @@ def _shared_question(result: ActionResult, language: Literal["en", "ja"]) -> str
     return " ".join([lead, text, *notes, ask])
 
 
+_PHONE_WORK: dict[str, tuple[str, str]] = {
+    "SET_ALARM": ("set the alarm", "アラームをかける"),
+    "CANCEL_ALARM": ("remove the alarm", "アラームを消す"),
+    "SEND_SMS": ("send the text", "メッセージを送る"),
+    "CALL_CONTACT": ("open the call screen", "電話の画面を開く"),
+    "OPEN_APP": ("open the app", "アプリを開く"),
+    "FILL_DELIVERY_CART": ("fill the delivery cart", "デリバリーのカートに入れる"),
+}
+# server의 글에 있는 이유나 할 일. 한국어라 영어와 일본어로 짧게 옮긴다
+_PHONE_NOTES = (
+    (r"설정에서 꺼져", "It's turned off in the app settings.", "アプリの設定でオフだよ。"),
+    (r"권한", "Please allow it in your phone's permissions.", "スマホで権限を許可してね。"),
+    (r"최신 버전", "Please update the app.", "アプリを最新にしてね。"),
+    (r"연락처에서 찾지", "I couldn't find the contact.", "連絡先で見つからなかったよ。"),
+    (r"번호로는|긴급번호", "I can't do that for this number.", "その番号にはできないよ。"),
+    (r"폰에서 취소", "It was canceled on the phone.", "スマホでキャンセルされたよ。"),
+    (r"지난 시각", "That time has already passed.", "その時刻はもう過ぎているよ。"),
+    (r"반복해서", "I can only set one-time alarms.", "一回だけのアラームしかかけられないよ。"),
+    (r"앱이 없", "The app isn't on your phone.", "スマホにそのアプリがないよ。"),
+    (r"주문과 결제는", "I don't order or pay.", "注文と支払いはしないよ。"),
+    (r"직접", "The rest is up to you in the app.", "その先はアプリで自分でやってね。"),
+)
+
+
+def _phone_line(result: ActionResult, language: Literal["en", "ja"]) -> str:
+    """폰이 하는 일을 영어와 일본어로. 이름과 때는 server의 글에서 옮긴다."""
+    n = 0 if language == "en" else 1
+    text = _text(result)
+    if result.status == "NEEDS_CONFIRM":
+        # 확인할 내용이 바뀌지 않게 server의 글을 그대로 넣는다
+        lead, ask = (
+            ("Not done yet.", "まだしていないよ。")[n],
+            ("Should I go ahead?", "このまま進めていい？")[n],
+        )
+        return f"{lead} {text} {ask}"
+    do = _PHONE_WORK.get(result.kind, ("do it", "する"))[n]
+    names = [*_QUOTED.findall(text), *re.findall(r"\d{1,2}:\d{2}", text)]
+    what = f" ({', '.join(names)})" if names else ""
+    notes = [note[n] for pattern, *note in _PHONE_NOTES if re.search(pattern, text)]
+    if "확인하지 못했" in text:
+        line = (
+            f"I don't know if your phone could {do}{what}. Please check your phone.",
+            f"スマホが{do}ことができたかわからないよ{what}。スマホで確認してね。",
+        )[n]
+    elif result.status == "WAITING_DEVICE":
+        line = (
+            f"Your phone will {do}{what}. It's not done yet.",
+            f"スマホで{do}ね{what}。まだしていないよ。",
+        )[n]
+    elif is_done(result):
+        line = (f"Your phone did it: {do}{what}.", f"スマホで{do}のができたよ{what}。")[n]
+    else:
+        line = (f"I couldn't {do}{what}.", f"{do}のはできなかったよ{what}。")[n]
+    return " ".join([line, *notes])
+
+
 def _fixed_en(result: ActionResult) -> str:
+    if _known(result) and _is_phones(result):
+        return _phone_line(result, "en")
     names = ", ".join(_QUOTED.findall(_text(result)))
     verb, _, noun = result.kind.partition("_")
     done, do, _ = _VERBS.get(verb, ("Done", "do", ""))
@@ -498,6 +628,8 @@ def _fixed_en(result: ActionResult) -> str:
 
 
 def _fixed_ja(result: ActionResult) -> str:
+    if _known(result) and _is_phones(result):
+        return _phone_line(result, "ja")
     names = "".join(f"「{n}」" for n in _QUOTED.findall(_text(result))) or "これ"
     verb, _, noun = result.kind.partition("_")
     do = _VERBS.get(verb, ("", "", "実行し"))[2]
@@ -534,7 +666,9 @@ def fixed_answer(
 ) -> str:
     """결과로 만든 고정 문장. 한국어는 server의 글을 그대로 쓴다."""
     fixed = {"ko": _fixed_ko, "en": _fixed_en, "ja": _fixed_ja}[language]
-    asks = any(_known(r) and r.status in ("NEEDS_CONFIRM", "AMBIGUOUS") for r in results)
+    asks = any(
+        _known(r) and r.status in ("NEEDS_CONFIRM", "AMBIGUOUS") and not missing(r) for r in results
+    )
     left = [key for r in results if (key := missing(r))]
     one = len(left) == 1 and not asks
     lines = [_SAY_EACH[language]] if left and not one else []
@@ -555,7 +689,7 @@ def direct_answer(
     모델이 바꾸지 못하게 한다. 남에게 보이거나 전달되는 일은 누가 무엇을 보게 되는지 듣고 확인해야
     하므로 server의 글 그대로다(#237). 답변 모델을 기다리는 시간도 없다.
     """
-    if any(r.kind == "UNDO" or r.kind in _VERBATIM or missing(r) for r in results):
+    if any(r.kind == "UNDO" or r.kind in _VERBATIM or _is_phones(r) or missing(r) for r in results):
         return fixed_answer(results, language, truncated=truncated)
     return None
 
