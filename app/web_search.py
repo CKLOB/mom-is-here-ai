@@ -303,14 +303,24 @@ _INSTRUCTIONS = (
 _UTM = re.compile(r"(?<=[?&])utm_source=openai&|[?&]utm_source=openai(?=$|#)")
 
 
-def _without_phones(text: str) -> str:
-    """웹의 전화번호를 뺀다. 사기 번호일 수 있어 채팅과 통화의 답변 모델에 보이지 않는다. 숫자로 쓴
-    번호는 그 자리만, 말로 풀어 쓴 번호와 1588 같은 번호는 그 문장을 뺀다."""
+# 1588-1234 같은 대표번호. find_pii는 개인정보가 아니라고 남긴다. "1592-1598년"은 아니다
+_REP_NUMBER = re.compile(r"(?<!\d)1[568]\d\d[\s.‐-―-]*(?!(?:1\d|20)\d\d\s?년)\d{4}(?!\d)")
+# 대표번호를 지운 뒤에 남은 "1994-1998년", "2024-2025 시즌"
+_YEARS = re.compile(r"(?<!\d)(?:1\d|20)\d\d[-~–](?:1\d|20)\d\d(?!\d)")
+
+
+def _web_text(text: str, max_length: int) -> str:
+    """답변 모델에 보일 웹의 글. 주소와 전화번호를 뺀다. 웹의 번호는 사기 번호일 수 있다. 숫자로 쓴
+    번호는 그 자리만, 말로 풀어 쓴 번호는 그 문장을 뺀다."""
+    # 안 보이는 글자나 줄바꿈이 번호를 가르면 놓치므로 먼저 정리한다
+    text = without_links(clean_user_text(text, max_length=10_000))
     for pii in reversed(find_pii(text, overseas=True)):
         if pii.type == "phone":
             text = text[: pii.start] + text[pii.end :]
-    sentences = re.split(r"(?<=[.!?。？！])(?=\s)|(?=\n)", text)
-    return "".join(s for s in sentences if vet_numbers(s) is not None)
+    sentences = re.split(r"(?<=[.!?。？！])(?=\s)", _REP_NUMBER.sub("", text))
+    return "".join(s for s in sentences if vet_numbers(_YEARS.sub("", s)) is not None).strip()[
+        :max_length
+    ]
 
 
 def _page(annotation: Any) -> WebPage | None:
@@ -326,9 +336,7 @@ def _page(annotation: Any) -> WebPage | None:
         return None
     if parts.scheme not in ("http", "https") or not host or parts.username is not None:
         return None
-    # 제목도 답변 모델이 본다
-    title = _without_phones(without_links(title)) if isinstance(title, str) else ""
-    name = clean_user_text(title, max_length=_MAX_TITLE)
+    name = _web_text(title, _MAX_TITLE) if isinstance(title, str) else ""
     return WebPage(title=name or host, url=_UTM.sub("", url))
 
 
@@ -350,9 +358,7 @@ def _read(body: Any) -> Found | None:
         for annotation in part.get("annotations") or []:
             if page := _page(annotation):
                 pages.setdefault(page.url, page)
-    facts = clean_user_text(
-        _without_phones(without_links(text)), max_length=_MAX_FACTS, multiline=True
-    )
+    facts = _web_text(text, _MAX_FACTS)
     if not pages or not facts or "NOT_FOUND" in facts:
         return None
     return Found(facts, [*pages.values()][:_MAX_SOURCES])
@@ -448,10 +454,12 @@ def web_prompt(found: Found | None, *, aloud: bool = False) -> str:
 
 
 _MD_LINK = r"\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)"
-# 끝 이름(.shop, .ly)을 다 적지 않고 소문자 두 글자 이상이면 주소로 본다. "11.The"는 아니다
+# 끝 이름(.shop, .ly)을 다 적지 않는다. "11.The"처럼 첫 글자만 크면
+# 뒤에 경로가 있을 때만 주소로 본다
 _ADDRESS = (
     r"(?:https?://|www\.)[^\s<>\]\"'가-힣ぁ-んァ-ヶ一-龥]+"
-    r"|(?<![\w@.-])(?:(?:[a-z0-9-]+\.)+(?:com|net|org|kr|jp|io|gov|edu|info|co|(?-i:[a-z]{2,24}))"
+    r"|(?<![\w@.-])(?:(?:[a-z0-9-]+\.)+(?:com|net|org|kr|jp|io|gov|edu|info|co|xn--[a-z0-9-]+"
+    r"|(?-i:[a-z]{2,24}|[A-Z]{2,24})|[a-z]{2,24}(?=[/:?#][^\s]))"
     r"(?![a-z0-9-])|(?:[a-z0-9가-힣-]+\.)+한국(?=[/\s).,?!]|에서|$))"
     r"(?::\d+)?(?:[/?#][^\s<>()가-힣]*)?"
 )

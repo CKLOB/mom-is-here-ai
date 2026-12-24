@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -259,17 +260,31 @@ def test_judge_gets_the_query_and_its_own_question(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize(
     "number",
-    ["010-1234-5678", "02-777-3456", "1588-1234", "+82 2 777 3456", "공일공 일이삼사 오육칠팔"],
+    [
+        "010-1234-5678",
+        "02-777-3456",
+        "1588-1234",
+        "+82 2 777 3456",
+        "공일공 일이삼사 오육칠팔",
+        "1588-\u200b1234",
+        "1588\n1234",
+        "010-12\u200b34-5678",
+        "02-777\n3456",
+        "TEL1588-1234",
+        "ARS1600 1234",
+    ],
 )
 def test_phone_numbers_on_the_web_do_not_reach_the_model(number: str) -> None:
     text = f"남산타워는 밤 11시까지 연다. 문의 전화는 {number}이다."
     found, _ = search(payload(text, cited(title=f"상담 전화 {number}")))
     assert "밤 11시까지 연다" in found.facts
-    assert number not in web_tag(found) and number not in found.sources[0].title
+    seen = web_tag(found) + found.sources[0].title
+    assert number not in seen and not re.search(r"1588|1600|5678|777", seen)
 
 
 def test_public_address_and_price_stay() -> None:
     text = "성심당은 대전 중구 대종로480번길 15에 있다. 튀김소보로는 1,700원이고 08:00에 연다."
+    text += " 임진왜란은 1592-1598년이다. 2024-2025 시즌이다."
     found, _ = search(payload(text, cited()))
     assert found.facts == text
 
@@ -293,6 +308,11 @@ def test_found_text_cannot_close_its_tag() -> None:
         ("a.xyz:8080/x?y=1 봐", "봐"),
         ("t.me?x=1 봐", "봐"),
         ("EVIL.COM 봐", "봐"),
+        ("EVIL.SHOP 봐", "봐"),
+        ("Evil.Shop/x 봐", "봐"),
+        ("bit.LY/abc 봐", "봐"),
+        ("evil.xn--p1ai 봐", "봐"),
+        ("It closes at five.The end", "It closes at five.The end"),
         ("서울.한국에서 봐", "봐"),
         ("It closes at 11.The tower is 236.7 m, open 10 a.m. to 11 p.m.",) * 2,
     ],
