@@ -152,7 +152,38 @@ plan은 p50 1.3초, p95 2.3초였고 4%가 2.5초를 넘었다. 시간을 줄이
 
 남은 29개는 날짜만 미룬 일정(server가 가린다), 완료나 구매로 본 보고(목록에 없으면 버린다), 가리키는 말의 이름을 채운 고치기 등이다.
 
+## 켜서 더하는 묶음 (#237)
+
+`ACTION_GROUPS`를 켜기 전에 그 묶음으로 잰다. 문항은 `evals/action_plan.py`의 `MORE`에 있다. 종류마다 시킨 말, 헷갈리는 이야기, 물음을 두었다. 명령 37개와 명령이 아닌 말 48개다.
+
+```bash
+# 규칙만. 키가 필요 없다
+uv run python - --rules --groups all --only more < evals/action_plan.py
+
+# 실제 모델. server가 준비된 묶음만 적는다. LLM 키가 필요하다
+docker compose exec -T ai python - --groups tip,recipe,guide --only more < evals/action_plan.py
+
+# 전부터 있던 문항이 묶음을 켠 뒤에도 그대로인지. 60초를 넘으면 order와 other로 나눈다
+docker compose exec -T ai python - --groups tip,recipe,guide --only other < evals/action_plan.py
+
+# 빠른 판단의 질문이 달라지므로 문턱값을 다시 본다. OPENGATEWAY_API_KEY가 필요하다
+docker compose exec -T ai python - --judge --groups tip,recipe,guide < evals/action_plan.py
+```
+
+규칙만 잰 결과(2026-12-24, 묶음을 모두 켬)는 아래와 같다. 규칙을 고치며 본 문항이라 실제보다 좋다.
+
+| 문항 | 놓친 명령 | 아낀 모델 호출 |
+|---|---|---|
+| 새 문항 85개 | 0 / 37 | 37 / 48 (77%) |
+| 전부터 있던 문항 147개 | 0 / 87 | 54 / 60 (90%). 끈 때와 같다 |
+
+명령이 아닌 새 문항 48개는 모델이 어떤 새 종류를 내도 코드가 모두 버린다(`tests/actions/test_groups.py`). 실제 모델이 낸 결과가 아니다.
+
+켤 순서: 1. server가 그 묶음을 실행하는지 확인한다. 2. 위 명령에서 시키지 않은 일이 0인지 본다. 3. `ACTION_GROUPS`에 적고 다시 시작한다. 끄려면 비우고 다시 시작한다.
+
 ## 아직 재지 않은 것
+
+- 켠 묶음의 실제 모델 정답률, 본문을 버리고 되묻는 비율, 긴 본문과 레시피의 응답 시간. 앱은 5초, 통화는 4초에 멈춘다.
 
 - 위 표를 고친 뒤 실제 모델의 정답률과 응답 시간. 앱은 5초에 멈추고, 넘어갈 모델이 있으면 2.5초까지만 기다린다.
 - "이어 말하기" 문항에서 앞 요청과 답을 합친 명령의 정답률. `--only order`로 잰다.
