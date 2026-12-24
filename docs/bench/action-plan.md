@@ -274,15 +274,15 @@ docker compose exec -T ai python - --only corrected < evals/action_plan.py
 
 모델 없이 정하면 호출 한 번(위에서 잰 중앙값 1.15~1.29초)이 준다. 실제 모델로는 아직 재지 않았다.
 
-## 반복의 요일, 시각, 장소 (#258)
+## 반복의 요일, 시각, 장소 (#258, #267)
 
-문항은 `evals/action_plan.py`의 `REPEAT`에 있다. 명령 23개와 명령이 아닌 말 4개다. 반복의 시각을 바꾸는 `UPDATE_TASK`가 있어 `edit` 묶음을 켜고 잰다. 요일, 시각, 장소가 정답과 다르거나 말하지 않은 값이 있으면 틀린 것이다.
+문항은 `evals/action_plan.py`의 `REPEAT`에 있다. 명령 34개와 명령이 아닌 말 6개다. 반복의 시각을 바꾸는 `UPDATE_TASK`가 있어 `edit` 묶음을 켜고 잰다. 요일, 시각, 장소가 정답과 다르거나 말하지 않은 값이 있으면 틀린 것이다.
 
 ```bash
 # 규칙만. 키가 필요 없다
 uv run python - --rules --only repeat < evals/action_plan.py
 
-# 실제 모델. LLM 키가 필요하다. 모델을 23번쯤 부른다
+# 실제 모델. LLM 키가 필요하다. 모델을 34번쯤 부른다
 docker compose exec -T ai python - --only repeat < evals/action_plan.py
 
 # 문구가 바뀌었으므로 전부터 있던 문항도 다시 잰다
@@ -290,7 +290,9 @@ docker compose exec -T ai python - --only order < evals/action_plan.py
 docker compose exec -T ai python - --only other < evals/action_plan.py
 ```
 
-규칙만 잰 결과(2026-12-24)는 놓친 명령 0 / 23, 아낀 모델 호출 4 / 4다. 전부터 있던 문항의 규칙 결과는 고치기 전과 같다. 실제 모델로는 아직 재지 않았다.
+규칙만 잰 결과(2026-12-24, #258)는 놓친 명령 0 / 23, 아낀 모델 호출 4 / 4다. 전부터 있던 문항의 규칙 결과는 고치기 전과 같다. 실제 모델로 잰 #258의 결과는 반복 26 / 27, 전부터 있던 명령 86 / 87이다. #267에서 문구를 바꾼 뒤로는 아직 재지 않았다.
+
+#267에서 요일 바꾸기, 빼고 말한 요일, 말하지 않은 날짜, 장소 문항 13개를 더했다. 더한 뒤 규칙만 잰 결과(2026-12-24)는 놓친 명령 0 / 34, 아낀 모델 호출 6 / 6이다. 전부터 있던 문항의 규칙 결과는 같다. "분리수거 토요일도 하게 바꿔줘"의 정답은 바꿀 값이 없는 `UPDATE_TASK`다. `weekdays`를 내면 나머지 요일이 사라지므로 틀린 것이다.
 
 "매주 월요일 분리수거"처럼 요일을 말한 문항 3개의 정답을 `repeatDays: 7`과 첫 날짜에서 `weekdays`로 바꿨다.
 
