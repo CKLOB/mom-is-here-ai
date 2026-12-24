@@ -133,6 +133,8 @@ def _is_name(message: str) -> bool:
 def _goes_on(message: str) -> bool:
     """물건만 더 말했는지."""
     text = plain(message).strip()
+    if len(text) > 60:  # 물건 몇 개보다 길다. 긴 입력에서 _MORE가 느려지는 것도 막는다
+        return False
     m = next((m for p in _MORE if (m := p.fullmatch(text))), None)
     if m is None or tells_news(message) or hesitates(message):
         return False
