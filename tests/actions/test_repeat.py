@@ -34,8 +34,10 @@ def made(
         for kind, title, slots in drafts
     ]
     req = PlanRequest.model_validate({"message": message, "now": NOW} | patch)
-    commands = plan(req, lambda *_: PlanDraft(commands=out), groups=frozenset({"edit"})).commands
-    return commands
+    # 규칙이 넘기지 않은 말도 모델까지 간다
+    return plan(
+        req, lambda *_: PlanDraft(commands=out), lambda _: True, frozenset({"edit"})
+    ).commands
 
 
 TUE_THU = ["TUESDAY", "THURSDAY"]
@@ -266,6 +268,68 @@ def test_habit_told_before_an_order_is_not_added() -> None:
 
     [c] = made("나 화요일마다 강남역에서 친구 만나. 할 일에 넣어줘", habit)
     assert c.weekdays == ["TUESDAY"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "COMPLETE_TASK",
+        "POSTPONE_TASK",
+        "DELETE_TASK",
+        "UPDATE_TASK",
+        "DELETE_EVENT",
+        "UPDATE_EVENT",
+    ],
+)
+def test_habit_that_is_only_told_changes_nothing(kind: str) -> None:
+    habit: tuple[str, str, dict[str, str]] = (kind, "헬스장 다녀", {})
+
+    assert made("일요일 빼고 매일 저녁에 헬스장 다녀", habit) == []
+
+    order = ("ADD_EVENT", "치과", {"date": "내일", "time": "3시"})
+    commands = made("나 매일 저녁에 헬스장 다녀. 내일 3시에 치과 넣어줘", habit, order)
+    assert [c.title for c in commands] == ["치과"]
+
+
+@pytest.mark.parametrize("kind", ["CHECK_SHOPPING", "DELETE_SHOPPING", "DELETE_PANTRY"])
+def test_food_that_is_bought_every_week_is_left_alone(kind: str) -> None:
+    assert made("나 매주 토요일에 우유 사", (kind, "우유", {})) == []
+
+
+@pytest.mark.parametrize(
+    ("message", "title"),
+    [
+        ("빨래 다 했어", "빨래"),
+        ("헬스장 다녀왔어", "헬스장"),
+        ("분리수거 했어", "분리수거"),
+        ("매일 하는 빨래 다 했어", "빨래"),
+        ("나 매일 저녁에 헬스장 다녀. 오늘도 갔다 왔어", "헬스장"),
+        ("I went to the gym", "gym"),
+    ],
+)
+def test_task_that_is_done_is_completed(message: str, title: str) -> None:
+    assert [c.title for c in made(message, ("COMPLETE_TASK", title, {}))] == [title]
+
+
+def test_only_the_done_task_is_completed() -> None:
+    commands = made(
+        "나 매일 저녁에 헬스장 다녀. 빨래 다 했어",
+        ("COMPLETE_TASK", "헬스장", {}),
+        ("COMPLETE_TASK", "빨래", {}),
+    )
+
+    assert [c.title for c in commands] == ["빨래"]
+
+
+def test_habit_told_as_an_answer_is_completed() -> None:
+    history = [
+        {"role": "user", "content": "할 일 완료로 해줘"},
+        {"role": "assistant", "content": "어떤 거 말하는 거야?"},
+    ]
+
+    [c] = made("매일 하는 운동이야", ("COMPLETE_TASK", "운동", {}), history=history)
+
+    assert (c.kind, c.title) == ("COMPLETE_TASK", "운동")
 
 
 def test_plan_told_as_an_answer_is_added() -> None:
