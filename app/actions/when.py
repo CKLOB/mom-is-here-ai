@@ -273,6 +273,18 @@ def clocks(text: str) -> list[str]:
     return [*found, *(m["h"] for m in _EN_BARE.finditer(rest))]
 
 
+def without_when(text: str) -> str:
+    """날짜와 시각, "저녁" 같은 때를 뺀 나머지 글. 뺀 것이 없으면 다듬은 글 그대로다."""
+    rest = _plain(text)
+    for pattern in (_SOON, *_IN_SENTENCE, _EN_BARE, *_COUNTED):
+        rest = pattern.sub(" ", rest)
+    for _, words in _RELATIVE:
+        rest = re.sub(words, " ", rest)
+    for pattern in (*(p for p, _ in _FINDERS), _AM, _PM, _NIGHT, _NOON):
+        rest = pattern.sub(" ", rest)
+    return rest
+
+
 # 시각 바로 앞의 "아침", "매일 저녁에"와 바로 뒤의 "in the morning"
 HALF_DAY_BEFORE = re.compile(
     rf"(?:{'|'.join(p.pattern for p in (_AM, _PM, _NIGHT, _NOON))})"

@@ -15,12 +15,14 @@ from typing import Literal, Self
 from zoneinfo import ZoneInfo
 
 from app import llm as llms
+from app.actions.follow_up import FollowUp, follow_up, is_asking
 from app.actions.judge import IsOrder, order_judge
 from app.actions.orders import (
     Change,
     asks_to_mark,
     hesitates,
     is_clear,
+    list_order,
     may_be_order,
     only_canceled,
     only_changed,
@@ -470,6 +472,11 @@ def by_rule(req: PlanRequest) -> list[ActionCommand] | None:
         if says_yes(req.message, req.pending):
             return [ActionCommand(kind="CONFIRM")]
         return None
+    if is_asking(req.history) and (undo or says_no(req.message)):
+        # 물어본 일을 그만두라는 말이다. 그 전에 한 일을 되돌리지 않는다
+        return []
+    if follow_up(req.message, req.history):
+        return None
     if undo == "just" or (undo and req.can_undo):
         return [ActionCommand(kind="UNDO")]
     if undo == "bare" or not may_be_order(req.message):
@@ -489,7 +496,7 @@ def is_unsure(req: PlanRequest) -> bool:
     )
 
 
-def _prompt(req: PlanRequest, now: dt.datetime) -> str:
+def _prompt(req: PlanRequest, now: dt.datetime, note: str = "") -> str:
     history = "\n".join(
         f"{'사용자' if t.role == 'user' else 'AI'}: {t.content[:500]}" for t in _recent(req)
     )
@@ -498,7 +505,7 @@ def _prompt(req: PlanRequest, now: dt.datetime) -> str:
         f"지금: {now:%Y-%m-%d %H:%M} {'월화수목금토일'[now.weekday()]}요일\n"
         f"<앞대화>\n{untagged(history)}\n</앞대화>\n"
         f"<확인대기>\n{pending}\n</확인대기>\n"
-        f"<이번말>\n{untagged(req.message)}\n</이번말>"
+        f"<이번말>\n{untagged(req.message)}\n</이번말>" + (f"\n{note}" if note else "")
     )
 
 
@@ -524,6 +531,32 @@ def _confirms_too(message: str, kinds: list[ActionKind]) -> bool:
     return yes == "also" or (yes == "yes" and all(k.startswith("ADD_") for k in kinds))
 
 
+def _of_follow_up(follow: FollowUp, commands: list[ActionCommand]) -> list[ActionCommand]:
+    """앞말에 이어진 말이 시킨 명령만 남긴다. 앞말에서 이미 한 일을 다시 하지 않는다."""
+    done = squeezed(follow.done)
+    left = [
+        c
+        for c in commands
+        if c.kind in follow.kinds
+        and not (c.title and squeezed(c.title) in done)
+        and not (follow.named and not mentions(c.title or "", follow.said))
+    ]
+    # 때를 하나만 답했는데 명령이 여럿이면 어느 것의 때인지 모른다
+    return left if follow.named or len(left) == 1 else []
+
+
+def _moved(draft: CommandDraft, said: str) -> CommandDraft:
+    """언제로 옮길지 물은 답의 날짜와 시각은 모델이 지금 때로 보았어도 옮길 때다."""
+    new: dict[str, Literal["newDate", "newTime"]] = {"date": "newDate", "time": "newTime"}
+    moved = [
+        s.model_copy(update={"slot": new[s.slot]})
+        if s.slot in new and squeezed(s.text) in squeezed(said)
+        else s
+        for s in draft.said
+    ]
+    return draft.model_copy(update={"said": moved})
+
+
 def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanResponse:
     """이번 말이 시킨 명령들. 시킨 일이 없으면 빈 목록이다. is_order가 None이면 규칙만 쓴다.
 
@@ -536,7 +569,11 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
     if decided is not None:
         return PlanResponse(commands=decided)
     now = req.now.astimezone(_KST)
-    out = llm(_SYSTEM, _prompt(req, now))
+    follow = None if req.pending else follow_up(req.message, req.history)
+    asking = not req.pending and is_asking(req.history)
+    if follow:
+        req = req.model_copy(update={"message": follow.message, "history": follow.history})
+    out = llm(_SYSTEM, _prompt(req, now, follow.note if follow else ""))
     if out is None:
         raise ProblemError(
             502, "UPSTREAM_INVALID_RESPONSE", "말을 명령으로 바꾸지 못했습니다.", retryable=True
@@ -544,6 +581,9 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
     if not out.commands and (change := plain_change(req.message)):
         found = _changed(change, req, now)
         return PlanResponse(commands=[found] if found.new_date or found.new_time else [])
+    if not out.commands and not follow and not req.pending and (kind := list_order(req.message)):
+        # 시킨 것은 분명한데 무엇인지 모른다. 이름 없이 보내면 server가 이름을 묻는 글을 준다
+        return PlanResponse(commands=[ActionCommand.model_validate({"kind": kind})])
     commands = []
     alone = sum(d.kind not in ("CONFIRM", "CANCEL") for d in out.commands) == 1
     timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK") for d in out.commands)
@@ -562,12 +602,19 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
             continue
         if draft.kind == "CONFIRM" and hesitates(req.message):
             continue
+        if asking and not follow and draft.title and not mentions(draft.title, req.message):
+            # 답이 아닌 말을 듣고 모델이 앞 요청을 되살린 것이다
+            continue
+        if follow and follow.moves:
+            draft = _moved(draft, follow.said)
         reader = _Reader(draft, req, now, only_when=timed < 2, alone=alone)
         # server는 할 일을 오늘 한 것으로만 표시한다
         past = draft.kind == "COMPLETE_TASK" and reader.was_done_before()
         if past and not asks_to_mark(req.message):
             continue
         commands.append(reader.command())
+    if follow:
+        commands = _of_follow_up(follow, commands)
     if any(c.kind == "CANCEL" for c in commands):
         commands = [c for c in commands if c.kind != "CONFIRM"]
     elif req.pending and _confirms_too(req.message, [c.kind for c in commands]):

@@ -257,14 +257,84 @@ def is_clear_order(message: str) -> bool:
     return any(_is_order(s, clearly=True) for s in _sentences(message))
 
 
+# 무엇을 바꾸라는 말인지 알 수 있는 목록 이름
+_LISTS = {
+    "SHOPPING": re.compile(
+        r"장보기|장\s*볼\s*[것거]|장바구니|살\s*[것거]|쇼핑\s*(?:목록|리스트)"
+        r"|\bshopping list\b|買い物"
+    ),
+    "TASK": re.compile(r"할\s*일|투두|\bto-?do(?:s| list)?\b|やること"),
+    "EVENT": re.compile(r"일정|캘린더|달력|\bcalendar\b|\bevent\b|予定|カレンダー"),
+    "PANTRY": re.compile(r"집에\s*있는\s*[것거]|\bpantry\b|家にある"),
+}
+_ADDS = re.compile(r"넣|적어|추가|등록|올려|담아|기록|\b(?:add|put)\b|入れ|追加|登録")
+_TAKES_OUT = re.compile(
+    r"지워|지우|빼|삭제|없애|취소|\b(?:delete|remove|cancel)\b|消し|削除|キャンセル"
+)
+
+
+def adds(message: str) -> bool:
+    """무엇을 더하라고 분명히 시킨 말인지."""
+    text = _plain(message)
+    return bool(is_clear_order(message) and _ADDS.search(text) and not _TAKES_OUT.search(text))
+
+
+def list_order(message: str) -> str | None:
+    """목록 이름을 말하며 넣거나 지우라고 분명히 시킨 말의 종류("ADD_SHOPPING"). 갈리면 None이다."""
+    found = {
+        f"{verb}_{name}"
+        for s in _sentences(message)
+        if _is_order(s, clearly=True)
+        for name, words in _LISTS.items()
+        for verb, verbs in (("ADD", _ADDS), ("DELETE", _TAKES_OUT))
+        if words.search(_own(s)) and verbs.search(_own(s))
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def tells_news(message: str) -> bool:
+    """기분이나 지난 일을 말하는지."""
+    text = _plain(message)
+    return (_FEELING.search(text) or _FINISHED.search(text)) is not None
+
+
 _YES = (
     r"응+|웅|어+|네+|넵|예|그래|좋아|맞아|ㅇㅇ|ㅇㅋ|오케이|ok(?:ay)?|당연하지|물론"
     r"|(?:그렇게\s*|그냥\s*)?(?:해|진행해|부탁해)(?:\s*(?:줘|주세요|요|도\s*돼))?"
     r"|yes|yeah|yep|yup|sure|please(?: do)?|go ahead|do it"
     r"|はい|うん|ええ|お願い(?:します)?|いいよ|そうして"
 )
-_YES_DELETE = (
-    r"(?:지워|삭제해)(?:\s*(?:줘|주세요|버려|요|도\s*돼))?|delete it|remove it|(?:消|削除)して"
+_IT = r"(?:(?:그거|그것|이거|이것)(?:를|을)?\s*)?(?:좀\s*)?"
+_KO_DO_IT = r"(?:\s*(?:줘|주세요|줄래|버려|요|도\s*돼))?"
+_JA_DO_IT = r"(?:ください|ね|いいよ)?"
+# 확인을 묻는 글의 낱말과, 대상 없이 그 일을 다시 시키는 말. "다 지워줘"는 다른 것까지 뜻할 수
+# 있어 뺀다
+_SAME_WORK = tuple(
+    (
+        re.compile(asked),
+        rf"{_IT}(?:{ko}){_KO_DO_IT}|(?:{en}) (?:it|that|them)|(?:それ[をも]?)?(?:{ja}){_JA_DO_IT}",
+    )
+    for asked, ko, en, ja in (
+        (
+            r"지[우울워]|삭제|delete|remove|消|削除",
+            r"지워|삭제해|빼|없애",
+            r"delete|remove",
+            r"(?:消|削除)して",
+        ),
+        (
+            r"바[꾸꿀]|update|変更",
+            r"바꿔|옮겨|변경해|수정해|고쳐",
+            r"change|move|update",
+            r"変更して|変えて",
+        ),
+        (r"미[루룰]|postpone|延期", r"미뤄|연기해", r"postpone|move", r"延期して"),
+        (
+            r"표시|complete|check|完了|チェック",
+            r"표시해|체크해|완료해",
+            r"mark|check",
+            r"完了にして|チェックして",
+        ),
+    )
 )
 _NO = (
     r"아니(?:야|요|에요)?|아냐|아뇨|노|됐어|(?:하|지우)지\s*마(?:세요|요)?|그만(?:둬|해)?|안\s*할래"
@@ -282,8 +352,8 @@ def _only(words: str) -> re.Pattern[str]:
 
 
 _ONLY_YES, _ONLY_NO = _only(_YES), _only(_NO)
-_ONLY_YES_DELETE = _only(f"{_YES}|{_YES_DELETE}")
-_DELETES = re.compile(r"지[우울워]|삭제|delete|remove|消|削除")
+# 묻는 글에 있는 이름. "지우개 사기"의 "지우"를 지우는 일로 보지 않는다
+_NAMED = re.compile(r"'[^']*'|「[^」]*」|: .*")
 # 확인으로 보면 안 되는 말. 모델이 CONFIRM이라고 해도 쓰지 않는다
 _HESITATES = re.compile(
     r"글쎄|잠깐|잠시|말까|말고|지\s*[마말]|아니|모르|뭐|\bnot?\b|don't|\bwait\b|what"
@@ -292,12 +362,14 @@ _HESITATES = re.compile(
 
 
 def says_yes(message: str, pending: str) -> bool:
-    words = _ONLY_YES_DELETE if _DELETES.search(_plain(pending)) else _ONLY_YES
-    return words.fullmatch(_plain(message)) is not None
+    """물어본 일을 하라는 말뿐인지. 대상을 말하지 않고 같은 일을 다시 시킨 말("빼 줘")도 그렇다."""
+    asked = _NAMED.sub(" ", _plain(pending))
+    again = [words for work, words in _SAME_WORK if work.search(asked)]
+    return _only("|".join([_YES, *again])).fullmatch(_plain(message)) is not None
 
 
 # 말을 고르며 내는 소리. "응"과 헷갈릴 수 있어 거절에서만 뗀다
-_WELL = re.compile(r"(?>(?:음+|흠+|아+|어+|에이|u+m+|h+m+|うーん|えっと)[\s,、.~]+)+")
+_WELL = re.compile(r"^(?>(?:음+|흠+|아+|어+|에이|u+m+|h+m+|うーん|えっと)[\s,、.~]+)+")
 
 
 def says_no(message: str) -> bool:
@@ -344,6 +416,13 @@ _SMALL_TALK = _only(
     r"|mom|dad|おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|ありがとう(?:ございます)?|ごめん(?:ね)?"
     r"|バイバイ|お母さん|お父さん"
 )
+
+
+def is_small_talk(message: str) -> bool:
+    """인사나 "응", "됐어"뿐인지."""
+    return _SMALL_TALK.fullmatch(_plain(message)) is not None
+
+
 _ASKS_WHAT = re.compile(
     r"뭐|뭘|뭔|무슨|무엇|왜|어떻게|어떡|언제|어디|누구|누가|얼마|몇|어느|\b(?:how|what|why|where|when|who|which)\b"
     r"|何|なに|なぜ|なんで|どう|いつ|どこ|誰|いくら"

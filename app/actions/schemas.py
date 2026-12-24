@@ -40,7 +40,10 @@ class PlanRequest(LanguageModel):
     history: list[ChatTurn] = Field(
         default=[],
         max_length=20,
-        description="최근 대화. 오래된 것부터. '그거' 같은 말을 풀 때만 마지막 6개를 쓴다",
+        description=(
+            "최근 대화. 오래된 것부터. '그거' 같은 말을 풀 때와, 빠진 것을 되물은 답이나 "
+            "'계란도'처럼 이어진 말을 앞 요청과 합칠 때만 마지막 6개를 쓴다"
+        ),
     )
     now: AwareDatetime = Field(description="지금 (시간대 포함). 날짜는 한국 시각으로 센다")
     pending: str | None = Field(
