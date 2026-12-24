@@ -2071,6 +2071,12 @@
             "description": "true면 사용자가 말로 시킨 일을 AI가 server에 실행해 달라고 한다. AI에 server 주소와 비밀값이 없으면 false와 같다",
             "title": "Canact",
             "type": "boolean"
+          },
+          "canLookup": {
+            "default": false,
+            "description": "true면 사용자가 말할 때마다 AI가 그 말에 필요한 기록을 server에서 찾는다. AI에 server 주소와 비밀값이 없으면 false와 같다",
+            "title": "Canlookup",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3340,7 +3346,7 @@
                 "type": "null"
               }
             ],
-            "description": "이번 메시지에 필요해 더 찾은 기록. 채팅에만 있고 통화에는 없다"
+            "description": "이번 메시지에 필요해 더 찾은 기록. 통화를 시작할 때는 넣지 않는다. AI가 말마다 server에서 찾는다"
           },
           "recentCalls": {
             "anyOf": [
@@ -3480,6 +3486,22 @@
             ],
             "title": "Recipes",
             "description": "이름이 맞는 가족 레시피의 본문"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LifeRecords"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records",
+            "description": "이번 메시지가 물은 앱의 다른 기록. 종류마다 하나"
           }
         },
         "type": "object",
@@ -3585,6 +3607,39 @@
           "title"
         ],
         "title": "LifeRecipe"
+      },
+      "LifeRecords": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Title",
+            "description": "기록의 종류 (예: 내가 쓴 노하우)"
+          },
+          "items": {
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Items",
+            "description": "기록 하나를 적은 한국어 글. 비어 있으면 찾았지만 없는 것"
+          },
+          "byOthers": {
+            "type": "boolean",
+            "title": "Byothers",
+            "description": "다른 사람이 쓴 글이 들어 있는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "items"
+        ],
+        "title": "LifeRecords",
+        "description": "이번 메시지가 물어 server가 찾은 앱의 기록 한 종류."
       },
       "LifeTask": {
         "properties": {

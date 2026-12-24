@@ -114,7 +114,8 @@ class Settings(BaseSettings):
     # 통화 티켓 HS256 서명 키. 서비스 토큰과 분리한다 (ADR 0002 §2). 없으면 통화를 모두 거부한다
     call_ticket_secret: SecretStr | None = None
     # 통화에서 말로 시킨 일을 실행해 달라고 부를 server의 안쪽 주소(예: http://app:8080)와 그 비밀값
-    # (#226). 하나라도 비었거나 티켓 canAct가 없으면 실행하지 않는다. server → AI 방향의
+    # (#226). 하나라도 비었거나 티켓 canAct가 없으면 실행하지 않는다. 앱의 기록을 찾을 때(#241, 티켓
+    # canLookup)도 같은 값을 쓴다. server → AI 방향의
     # service_token과 다른 값이다
     server_base_url: str = ""
     ai_action_token: SecretStr | None = None
