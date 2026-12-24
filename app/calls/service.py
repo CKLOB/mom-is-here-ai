@@ -48,6 +48,7 @@ from app.actions.results import (
 )
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.actions.service import corrected
+from app.calls import relation_persona
 from app.calls.act import NOT_DONE, Act, ReadResult, names, readable, tells
 from app.calls.lookup import LookUp
 from app.calls.memo import CallMemo, keep
@@ -882,6 +883,14 @@ def intro(
     if not custom_relation and persona in _FIRST_LINE_KO:
         line = _FIRST_LINE_KO[persona][_time_slot(_now().hour)]
         return f"{notice} {line}"
+    if custom_relation:
+        # 형오빠·누나언니·할머니·할아버지면 시간대에 맞는 인사로 받는다. 아니면 None이라
+        # 아래 일반 인사를 쓴다 (mom-is-here-server#303)
+        requested: Literal["mom", "dad"] = "dad" if persona == "dad" else "mom"
+        slot = _time_slot(_now().hour)
+        custom_line = relation_persona.first_line_ko(custom_relation, requested, slot)
+        if custom_line:
+            return f"{notice} {custom_line}"
     return f"{notice} 여보세요? {_vocative(relation)}!"
 
 
@@ -2740,6 +2749,12 @@ class Call:
         )
         if self.ticket.persona and not self._own_speech:
             persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
+        elif self.ctx.custom_persona and self.language == "ko":
+            # 형오빠·누나언니·할머니·할아버지면 그 말투 규칙을 더한다. 아니면 빈 문자열이라
+            # 지금처럼 사용자가 적은 특징에만 기댄다 (mom-is-here-server#303)
+            requested: Literal["mom", "dad"] = "dad" if self.ticket.persona == "dad" else "mom"
+            relation_label = self.ctx.custom_persona.relation_label
+            persona = relation_persona.tone_rule_ko(relation_label, requested)
         else:
             persona = ""
         # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다

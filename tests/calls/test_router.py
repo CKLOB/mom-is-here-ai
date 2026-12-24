@@ -692,7 +692,7 @@ def test_persona_rule_uses_short_role_block_without_dialogue_examples() -> None:
 @pytest.mark.parametrize(
     ("persona", "custom_relation", "expected_vocative"),
     [
-        (None, "할머니", "할머니야"),
+        (None, "이모", "이모야"),
         (None, "삼촌", "삼촌아"),
         ("mom", "삼촌", "삼촌아"),  # 커스텀 페르소나가 시간대 표보다 우선한다
     ],
