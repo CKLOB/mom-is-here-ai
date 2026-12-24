@@ -142,3 +142,8 @@ def test_check_in_claim_defaults_to_false() -> None:
 def test_can_act_claim_defaults_to_false() -> None:
     assert ticket.verify(make_token(), SECRET, NOW).can_act is False
     assert ticket.verify(make_token({"canAct": True}), SECRET, NOW).can_act is True
+
+
+def test_can_lookup_claim_defaults_to_false() -> None:
+    assert ticket.verify(make_token(), SECRET, NOW).can_lookup is False
+    assert ticket.verify(make_token({"canLookup": True}), SECRET, NOW).can_lookup is True

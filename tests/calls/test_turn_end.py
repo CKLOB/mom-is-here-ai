@@ -28,6 +28,7 @@ from app.chat.service import prompt
 from app.config import Settings
 from app.errors import ProblemError
 from app.language import Language
+from app.life import LifeLookup
 from app.voice.service import Heard
 
 
@@ -78,6 +79,8 @@ class Talk:
     planned: list[tuple[float, PlanRequest]] = field(default_factory=list)
     acted: list[tuple[float, list[str]]] = field(default_factory=list)
     settled: list[float] = field(default_factory=list)
+    # 기록을 찾아 달라고 한 시각, 이번 말, 앞말 (#241)
+    looked: list[tuple[float, str, str | None]] = field(default_factory=list)
     call: Any = field(default=None, compare=False)
 
     @property
@@ -120,6 +123,8 @@ def talk(
     acts: list[tuple[float, list[ActionResult] | None]] | None = None,
     can_act: bool = True,
     tasks: list[str] | None = None,
+    look_ups: list[tuple[float, LifeLookup | None]] | None = None,
+    can_lookup: bool = True,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
@@ -128,11 +133,12 @@ def talk(
     failures는 재시도 가능한 오류로 실패할 답변 생성의 차례(0부터)이고, tail_seconds는 답을 다 준 뒤
     스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다.
     plan은 말을 명령으로 바꾸는 함수이고, acts는 server가 명령을 받을 때마다 (걸리는 초, 결과)다.
-    tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다."""
+    tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다.
+    look_ups는 server가 기록을 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        if search_seconds and func is prompt:
+        if search_seconds and func is (retrieve if looks else prompt):
             await asyncio.sleep(search_seconds)
         if func is planner:
             result.planned.append((now(), args[0]))
@@ -147,6 +153,7 @@ def talk(
         return round(asyncio.get_running_loop().time() - began, 2)
 
     began = 0.0
+    looks = look_ups is not None and can_lookup
 
     async def main() -> None:
         nonlocal began
@@ -158,6 +165,7 @@ def talk(
         answers = iter(replies or [])
         cut_in_verdicts = iter(cut_ins or [])
         outcomes = iter(acts or [])
+        lookups = iter(look_ups or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -218,6 +226,12 @@ def talk(
             result.settled.append(now())
             return outcome
 
+        async def look_up(sid: str, question: str, previous: str | None) -> LifeLookup | None:
+            result.looked.append((now(), question, previous))
+            seconds, found = next(lookups)
+            await asyncio.sleep(seconds)
+            return found
+
         def summarize(system: str, prompt: str) -> CallSummary:
             result.summarized.append(prompt)
             found = [TaskCandidate(title=t) for t in tasks or []]
@@ -254,6 +268,7 @@ def talk(
                 language=language,
                 check_in=check_in,
                 can_act=can_act and plan is not None,
+                can_lookup=can_lookup and look_ups is not None,
             ),
             CallDeps(
                 transcribe=transcribe,
@@ -267,6 +282,7 @@ def talk(
                 cuts_in=None if cut_ins is None else cuts_in,
                 plan=planner if plan else None,
                 act=act if plan else None,
+                look_up=None if look_ups is None else look_up,
             ),
             max_seconds,
         )

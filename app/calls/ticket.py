@@ -67,6 +67,13 @@ class CallTicket(LanguageModel):
             "비밀값이 없으면 false와 같다"
         ),
     )
+    can_lookup: bool = Field(
+        default=False,
+        description=(
+            "true면 사용자가 말할 때마다 AI가 그 말에 필요한 기록을 server에서 찾는다. AI에 server "
+            "주소와 비밀값이 없으면 false와 같다"
+        ),
+    )
 
     @property
     def cloned_voice(self) -> bool:

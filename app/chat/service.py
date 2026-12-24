@@ -46,7 +46,7 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import MemoryFact, life_rule, life_tag
+from app.life import MemoryFact, found_records, life_rule, life_tag, parent_answers
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import clean_user_text, untagged
 from app.safety import (
@@ -415,12 +415,17 @@ def _norm_quote(text: str, language: Language = "ko") -> str:
 class Quotes:
     """승인된 부모 인용. 이 부모의 말로 인용한 문장은 여기 있어야 하고, 다른 부모 말은 없다."""
 
-    def __init__(self, profile: ParentProfile, language: Language = "ko") -> None:
+    def __init__(
+        self, profile: ParentProfile, language: Language = "ko", answers: Sequence[str] = ()
+    ) -> None:
         extra = _PARENT_WORDS_BY_LANGUAGE.get(language, {})
         words = {k: f"{w}|{extra[k]}" if k in extra else w for k, w in _PARENT_WORDS.items()}
         self.language = language
         self.label = words[profile.label]
         self.any_parent = "|".join(words.values())
+        # 이번 말에 찾은 부모의 답변(#241). 여기 그대로 있는 말은 지어낸 것이 아니다. 엄마와 아빠 중
+        # 누구의 답변인지는 server가 알려 주지 않아 가리지 않는다
+        self.answers = answers
         self.approved = {
             _norm_quote(q, language) for _, i in _profile_items(profile) for q in i.quotes
         }
@@ -431,6 +436,8 @@ class Quotes:
             if not _said_by(self.any_parent, before, after):
                 continue
             quote = _norm_quote(m[1], self.language)
+            if quote and any(quote in " ".join(a.split()) for a in self.answers):
+                continue
             if not (_said_by(self.label, before, after) and quote in self.approved):
                 return True
         return False
@@ -1167,7 +1174,8 @@ def chat(
         family_min_score=family_min_score,
     )
     profile = None if req.custom_persona else req.parent_profile
-    quotes = Quotes(profile, req.language) if profile else None
+    answers = parent_answers(found_records(req.life_context))
+    quotes = Quotes(profile, req.language, answers) if profile else None
     harmed = _harmed(req)
     if harmed is not None:
         system = f"{system}\n\n{SELF_HARM_RULE}"
@@ -1191,9 +1199,11 @@ def chat(
     # 부모 질문 제안은 규칙으로 정한다. 부모 연결이 있고 하한 이상 가족 지식이 없을 때만 묻는다.
     # 제안은 "가족 지식에 없다"고 말하므로 찾아보지 못했으면 하지 않는다
     connected = req.family_id is not None or profile is not None
-    # server가 가족 레시피를 찾아 넘겼으면 가족 지식에 있는 것이다
+    # server가 가족 레시피를 찾아 넘겼으면 가족 지식에 있는 것이고, 앱의 기록을 물은 말은 부모에게
+    # 넘길 질문이 아니다
     lookup = req.life_context.lookup if req.life_context else None
-    can_ask = connected and searched and not family and not (lookup and lookup.recipes)
+    looked = lookup and (lookup.recipes or lookup.records)
+    can_ask = connected and searched and not family and not looked
     message = ChatTurn(role="user", content=req.message)
     facts = own_facts([message], req.history) if req.remember else []
     tasks, ids, question, foods = _extract(req, answer, profile, can_ask, extract, facts)
