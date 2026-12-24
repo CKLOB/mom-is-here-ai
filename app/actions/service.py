@@ -9,7 +9,7 @@
 import datetime as dt
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, Self, get_args
@@ -58,6 +58,7 @@ from app.actions.orders import (
     only_changed,
     only_duty,
     only_reported,
+    only_tells,
     plain_change,
     says_no,
     says_yes,
@@ -100,6 +101,7 @@ from app.actions.when import (
     soon,
     span,
     weekdays,
+    weekdays_beside,
     weekly_runs,
     without_repeat,
     without_when,
@@ -435,11 +437,14 @@ class _Reader:
         *,
         only_when: bool,
         alone: bool,
+        titles: Sequence[str] = (),
     ) -> None:
         # 때가 있는 새 일이 이것 하나인지. 여럿이면 말에서 찾은 때가 누구의 것인지 모른다
         self._only_when = only_when
         # 이번 말에 다른 명령이 없는지
         self._alone = alone
+        # 이번 말의 모든 명령의 이름
+        self._titles = titles
         self._draft = _Draft.of(draft)
         self._message = req.message
         self._pending = req.pending
@@ -767,6 +772,14 @@ class _Reader:
             return title, None
         return clean_user_text(f"{found.said} {title}", max_length=100), None
 
+    def _weekdays(self, repeat: str) -> list[int]:
+        """매주 하는 요일. 모델이 여러 일의 요일을 한 칸에 모으기도 해 이름 옆의 요일만 남긴다."""
+        days = weekdays(repeat, self._message)
+        if len(self._titles) > 1 and (days or every(repeat) == 7):
+            beside = weekdays_beside(self._draft.title, self._titles, self._message)
+            return sorted(beside.intersection(days) or beside) or days
+        return days
+
     def _new_weekdays(self, repeat: str) -> list[int]:
         """반복을 바꿀 요일 전체 (#267). 모델은 요일을 새 날짜 칸에 넣기도 한다."""
         moved = self._said(self._draft.new_date_text)
@@ -797,7 +810,7 @@ class _Reader:
         if kind in DEVICE and squeezed(title or "") in _JUST_ALARM:
             title = None
         repeat = self._said(draft.repeat_text) if "repeat_days" in fields else ""
-        days = weekdays(repeat, self._message) if repeat and kind == "ADD_TASK" else []
+        days = self._weekdays(repeat) if repeat and kind == "ADD_TASK" else []
         if kind == "UPDATE_TASK" and not named_days(draft.new_title):
             days = self._new_weekdays(repeat)
         repeat_days = None if days else every(repeat)
@@ -1063,6 +1076,9 @@ def _repeating(draft: CommandDraft, message: str) -> CommandDraft:
     return draft
 
 
+_ADDS = ("ADD_EVENT", "ADD_TASK", "ADD_SHOPPING", "ADD_PANTRY")
+
+
 def _is_unasked(kind: ActionKind, req: PlanRequest) -> bool:
     """모델이 냈지만 이번 말이 시키지 않은 명령인지."""
     message = req.message
@@ -1134,6 +1150,7 @@ def plan(
     timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK", "SET_ALARM") for d in out.commands)
     shared = bool(groups) and asks_shared(req.pending) or waiting(req.pending) is not None
     again = follow.again if follow else asked_again(req.message, req.pending)
+    titles = [without_repeat(d.title) for d in out.commands if d.title]
     for draft in out.commands:
         if (kind := right_kind(draft.kind, req.message, req.pending, groups)) != draft.kind:
             draft = draft.model_copy(update={"kind": kind})
@@ -1159,13 +1176,19 @@ def plan(
         answers = follow is not None and again is not None and draft.kind == again.kind
         if not answers and _is_unasked(draft.kind, req):
             continue
+        # 물은 말에 답한 것("3시에 가")과 확인을 기다리는 일을 고친 것은 시킨 말이다
+        if draft.kind in _ADDS and not (follow or again or asking):
+            others = [t for t in titles if t != without_repeat(draft.title)]
+            habit = draft.kind in ("ADD_SHOPPING", "ADD_PANTRY")
+            if only_tells(req.message, draft.title, others, habit=habit):
+                continue
         if drafted == "CONFIRM" and shared and yes_then(req.message) != "also":
             continue
         if revives and draft.title and not mentions(draft.title, req.message):
             continue
         if follow and follow.moves:
             draft = _moved(draft, follow.said)
-        reader = _Reader(draft, req, now, only_when=timed < 2, alone=alone)
+        reader = _Reader(draft, req, now, only_when=timed < 2, alone=alone, titles=titles)
         # server는 할 일을 오늘 한 것으로만 표시한다
         past = draft.kind == "COMPLETE_TASK" and reader.was_done_before()
         if past and not asks_to_mark(req.message):

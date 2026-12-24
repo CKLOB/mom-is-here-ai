@@ -222,6 +222,12 @@ def test_weekday_of_a_weekly_task(message: str, repeat: str) -> None:
         ("오늘 회의가 취소됐어", {"kind": "DELETE_EVENT", "title": "회의", "dateText": "오늘"}),
         ("The meeting got cancelled", {"kind": "DELETE_EVENT", "title": "meeting"}),
         ("掃除しなくちゃ", {"kind": "ADD_TASK", "title": "掃除"}),
+        (
+            "나 화요일마다 강남역에서 친구 만나",
+            {"kind": "ADD_TASK", "title": "친구 만나", "repeatText": "화요일마다"},
+        ),
+        ("나 내일 강남역에서 친구 만나", {"kind": "ADD_EVENT", "title": "친구 만나"}),
+        ("나 매주 토요일에 장 봐", {"kind": "ADD_SHOPPING", "title": "장"}),
     ],
 )
 def test_news_and_duties_are_not_orders_even_if_the_model_says_so(

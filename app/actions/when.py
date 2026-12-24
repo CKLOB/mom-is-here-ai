@@ -9,7 +9,7 @@ ponytail: 흔한 말만 안다. 명절이나 "월말"은 None이라 모델이 �
 import datetime as dt
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 # 무엇에 쓸 날짜인지. 추가할 날과 옮길 날은 앞으로 올 날이고, 찾을 날은 오늘이나 지난 날일 수 있다
@@ -680,6 +680,34 @@ def weekdays(repeat: str, message: str) -> list[int]:
         near = [run for run in runs if run & days]
         days = days | near[0] if len(near) == 1 else days
     return sorted(days)
+
+
+def weekdays_beside(title: str, titles: Sequence[str], message: str) -> frozenset[int]:
+    """여러 일을 시킨 말에서 이 일의 이름 옆에 말한 요일 (#267). 모르면 비어 있다.
+
+    "화요일엔 분리수거, 금요일엔 빨래"처럼 요일을 먼저 말했으면 이름 앞에서, "분리수거는 화요일,
+    빨래는 금요일"처럼 이름을 먼저 말했으면 이름 뒤에서 가장 가까운 요일을 본다.
+    """
+    line = _one_line(message)
+    spans = []
+    for name in (title, *titles):
+        letters = r"\s?".join(re.escape(c) for c in _one_line(name) if not c.isspace())
+        m = re.search(letters, line) if letters else None
+        spans.append(m.span() if m else None)
+    day_said = _DAYS_SAID.search(line)
+    if (own := spans[0]) is None or day_said is None:
+        return frozenset()
+    names = sorted({s for s in spans if s})
+    before = line[: names[0][0]]
+    if day_said.start() < names[0][0]:
+        ends = [0, *(e for _, e in names if e <= own[0])]
+        parts = [line[i:j] for i, j in zip(ends, [*ends[1:], own[0]], strict=True)][::-1]
+    elif every(before) is not None:
+        return frozenset()  # "매주 청소, 금요일에 빨래"의 금요일은 청소의 요일이 아니다
+    else:
+        starts = [*(i for i, _ in names if i >= own[1]), len(line)]
+        parts = [line[i:j] for i, j in zip([own[1], *starts], starts, strict=False)]
+    return next((days for part in parts if (days := named_days(part))), frozenset())
 
 
 # 바꿀 요일에 붙는 말: "수요일 토요일로", "평일만 하게", "수요일 토요일 저녁 9시로"

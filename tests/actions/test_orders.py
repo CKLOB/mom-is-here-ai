@@ -8,6 +8,7 @@ from app.actions.orders import (
     only_changed,
     only_duty,
     only_reported,
+    only_tells,
     plain_change,
     says_no,
     yes_then,
@@ -86,3 +87,68 @@ def test_long_repeated_words_are_checked_quickly(word: str) -> None:
     beside("3시", text)
 
     assert time.process_time() - started < 0.5
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # 습관
+        "나 화요일마다 강남역에서 친구 만나",
+        "나 매주 수요일에 수영장에서 운동해",
+        "매주 금요일에 엄마 집에 가",
+        "나 매일 아침 커피 마셔.",
+        "3일마다 머리 감아",
+        "나 평일마다 도시락 싸",
+        "매주 토요일은 늦잠 자요",
+        "나는 매일 저녁에 영어 공부 하거든",
+        "일요일 빼고 매일 헬스장 다녀",
+        "매주 월요일이 쉬는 날이야",
+        "매일 아침 7시에 일어나는데 너무 졸려",
+        "나 매일 샤워한다",
+        "I meet a friend at Gangnam every Tuesday",
+        "We go swimming every Wednesday",
+        "Every Friday I have dinner with my mom",
+        "毎週火曜に友達と会ってる",
+        "毎日ジムに行くよ",
+        "3日ごとに髪を洗います",
+        # 한 번만 있는 일
+        "나 내일 강남역에서 친구 만나",
+        "내일 3시에 치과 가",
+        "나 토요일에 친구 결혼식 있어",
+        "I'm meeting a friend tomorrow",
+        "明日友達と会うんだ",
+    ],
+)
+def test_habits_and_plans_that_are_only_told(message: str) -> None:
+    assert only_tells(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "내일 3시 치과",
+        "화요일마다 분리수거",
+        "매일 영어",
+        "화요일마다 요가",
+        "매일 샤워",
+        "매주 토요일 이사",
+        "매일 육아",
+        "매일 8시에 약 먹으라고 알려줘",
+        "내일 8시에 약 알려줘",
+        "화요일마다 분리수거 하는 거 할 일에 넣어줘",
+        "나 화요일마다 친구 만나 일정에 넣어줘",
+        "나 화요일마다 친구 만나니까 적어 둬",
+        "엄마 생신 1월 5일이야 까먹지 않게",
+        "병원 예약 잡혔어 모레 두 시",
+        "다음주 수요일 열한시 반 미용실 잡아죠",
+        "우유 떨어졌어",
+        "Lunch with Sam, Saturday noon",
+        "Could use a reminder about the rent tomorrow",
+        "I want you to remind me every Tuesday",
+        "土曜の昼に友だちとランチ",
+        "牛乳もお願いね",
+        "毎日8時に薬って教えて",
+    ],
+)
+def test_short_or_indirect_orders_are_not_only_told(message: str) -> None:
+    assert not only_tells(message)

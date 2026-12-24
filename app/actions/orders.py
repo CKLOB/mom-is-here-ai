@@ -9,7 +9,10 @@ ponytail: 낱말 목록이라 "우유도"처럼 돌려 말한 것은 놓친다. 
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Literal, NamedTuple
+
+from app.actions.results import mentions
 
 # 시키는 말. 무엇을 시켰는지는 모델이 고르므로 부탁하는 모양이면 넓게 잡는다. 앱의 일이 아닌 부탁
 # (_TELL_ME)은 먼저 지운다
@@ -220,6 +223,71 @@ def only_duty(message: str) -> bool:
     """해야 한다거나 아직 하지 않았다는 말만 있고 적어 두라는 말은 없는지."""
     text = _plain(message)
     return (_DUTY.search(text) or _LEFT.search(text)) is not None and not asks(message)
+
+
+# 매주, 매일처럼 되풀이한다는 말
+_ALWAYS = re.compile(
+    r"마다|매[일주달월년]|늘\s|항상|\b(?:every|always|usually|often)\b|毎|ごと|いつも"
+)
+_I_AM = re.compile(r"(?<![가-힣])(?:나|난|나는|내가|저|전|저는|제가|우리|우린)\s|私|僕|俺")
+_NIEUN = "".join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28 == 4)
+# 지금 하거나 할 일을 알리며 끝나는 말. 한 글자 낱말은 이름의 끝("요가")일 수 있어 통째로 본다
+_TELLS_KO = re.compile(
+    r"(?:가|와|봐|사|타|자|써|싸|해|(?:나|들어|올라|내려|돌아|걸어|놀러|다녀|데리러)가"
+    r"|(?:나|사|다녀|놀러)와|만나|일어나|떠나|끝나|모여|보여|다녀"
+    r"|[가-힣]+(?:해|어|아|려|셔|워|져|쳐|켜|겨|봐|써|돼|데|거든|더라)"
+    rf"|[가-힣]*(?:(?:니|있|[{_NIEUN}])다|[하가있]네))요?"
+)
+# 동사로 끝난 것처럼 보이는 이름
+_NOUN_KO = re.compile(
+    r"(?:영|국|한국|일본|중국|외국|독일|고등|연|문|장)어|샤워|육아|올해|새해|가운데"
+)
+_IS_KO = re.compile(r"[가-힣\d]+(?:이야|거야|이에요|예요)")
+_PAST_END = re.compile(rf"(?!있)[{_PAST_KO}](?:어|다|거든|는데|습니다)요?$")
+# "나 매일 청소기 돌려". 앞에 "나"가 없으면 시킨 말일 수 있다
+_I_DO = re.compile(r"(?:써|만들어|돌려|비워|담아|고쳐)요?")
+_TELLS_EN = re.compile(
+    r"(?:(?:oh|so|well|and|but|hey|yeah),?\s)*(?:i|we)(?:'m|'re|'ll)?\s(?!(?:need|want|would)\b)\w"
+)
+_I_EN = re.compile(r"\b(?:i|we)\s(?!(?:need|want|would)\b)\w")
+_TELLS_JA = re.compile(r"(?:[うくぐすつぬぶむる]|ます)(?:ん(?:だ|です))?(?:よ|ね|の|けど)*$")
+_IS_JA = re.compile(r"(?:だ|です)(?:よ|ね|けど)*$")
+
+
+def _tells(sentence: str) -> bool:
+    """습관이나 할 일을 말하기만 한 문장인지."""
+    text = " ".join(sentence.strip(" .!~。").split())
+    habit, mine = _ALWAYS.search(text) is not None, _I_AM.search(text) is not None
+    last = text.rpartition(" ")[2]
+    if habit and mine and _I_DO.fullmatch(last):
+        return not asks(text.removesuffix(last))
+    if not text or asks(sentence) or _POLITE.search(sentence) or re.search(r"お願い|頼", text):
+        return False
+    if _TELLS_EN.match(text) or habit and _I_EN.search(text) or _TELLS_JA.search(text):
+        return True
+    if _IS_JA.search(text) or _IS_KO.fullmatch(last):
+        # "엄마 생신 1월 5일이야"는 적어 달라는 말일 수 있다
+        return habit or mine
+    if _NOUN_KO.fullmatch(last) or not _TELLS_KO.fullmatch(last):
+        return False
+    return habit or not _PAST_END.search(last)
+
+
+def only_tells(
+    message: str, title: str = "", others: Iterable[str] = (), *, habit: bool = False
+) -> bool:
+    """습관이나 약속을 말하기만 하고 넣어 달라고는 하지 않았는지 (#267). title이 있으면 그 이름을
+    말한 문장만 보고, others는 함께 낸 다른 일의 이름이다. habit이면 되풀이한다는 말도 있어야 한다.
+
+    "내일 3시 치과"처럼 이름으로 끝난 말과 "예약 잡혔어"처럼 지난 일은 시킨 말일 수 있어 아니다.
+    """
+    sentences = [s for s in _sentences(message) if s.strip(" .!~。")]
+    told = [s for s in sentences if title and mentions(title, s)] or sentences
+    if not told or not all(map(_tells, told)) or habit and not any(map(_ALWAYS.search, told)):
+        return False
+    # "나 화요일마다 친구 만나. 할 일에 넣어줘"는 시킨 말이다. 넣으라는 것이 다른 일이면 아니다
+    orders = [s for s in sentences if s not in told and (asks(s) or _POLITE.search(s))]
+    return all(any(mentions(o, s) for o in others) for s in orders)
 
 
 def _sentences(message: str) -> list[str]:

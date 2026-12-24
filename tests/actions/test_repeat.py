@@ -154,6 +154,138 @@ def test_each_task_keeps_its_own_weekdays() -> None:
     assert (second.weekdays, second.time) == (["THURSDAY"], "09:00")
 
 
+_TWO = "매주 화요일엔 분리수거, 금요일엔 이불 빨래 할 일에 넣어줘"
+
+
+@pytest.mark.parametrize("message", [_TWO, "분리수거는 매주 화요일, 이불 빨래는 금요일에 넣어줘"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("매주 화요일", "매주 금요일"),
+        ("화요일", "금요일"),
+        ("매주 화요일 금요일", "매주 화요일 금요일"),
+        ("매주 화요일, 금요일", "매주 화요일, 금요일"),
+        ("화요일 금요일", "화요일 금요일"),
+        ("매주 화요일", "매주"),
+        ("매주", "매주"),
+    ],
+)
+def test_weekdays_of_two_tasks_are_not_mixed(message: str, first: str, second: str) -> None:
+    trash, laundry = made(
+        message,
+        ("ADD_TASK", "분리수거", {"repeat": first}),
+        ("ADD_TASK", "이불 빨래", {"repeat": second}),
+    )
+
+    assert (trash.weekdays, laundry.weekdays) == (["TUESDAY"], ["FRIDAY"])
+    assert (trash.repeat_days, laundry.repeat_days) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("message", "tasks"),
+    [
+        (_TWO, [("분리수거", "매주 화요일엔", ["TUESDAY"]), ("이불 빨래", "금요일엔", ["FRIDAY"])]),
+        (
+            "매주 화요일엔 분리수거랑 설거지, 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 금요일", ["TUESDAY"]),
+                ("설거지", "매주 화요일 금요일", ["TUESDAY"]),
+                ("이불 빨래", "매주 화요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "분리수거랑 설거지는 매주 화요일, 이불 빨래는 금요일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 금요일", ["TUESDAY"]),
+                ("설거지", "매주 화요일 금요일", ["TUESDAY"]),
+                ("이불 빨래", "매주 화요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "매주 화요일 목요일엔 분리수거, 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                ("분리수거", "매주 화요일 목요일 금요일", TUE_THU),
+                ("이불 빨래", "매주 화요일 목요일 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "일요일 빼고 매일 운동, 매주 금요일엔 이불 빨래 할 일에 넣어줘",
+            [
+                (
+                    "운동",
+                    "일요일 빼고 매일",
+                    ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
+                ),
+                ("이불 빨래", "매주 금요일", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "매주 청소, 금요일에 이불 빨래 할 일에 넣어줘",
+            [("청소", "매주", None), ("이불 빨래", None, None)],
+        ),
+        (
+            "Add trash every Tuesday and laundry every Friday to my tasks",
+            [
+                ("trash", "every Tuesday and Friday", ["TUESDAY"]),
+                ("laundry", "every Friday", ["FRIDAY"]),
+            ],
+        ),
+        (
+            "毎週火曜はゴミ出し、金曜は洗濯をやることに追加して",
+            [("ゴミ出し", "毎週火曜", ["TUESDAY"]), ("洗濯", "金曜", ["FRIDAY"])],
+        ),
+    ],
+)
+def test_each_task_keeps_the_weekdays_beside_its_name(
+    message: str, tasks: list[tuple[str, str | None, list[str] | None]]
+) -> None:
+    drafts = [
+        ("ADD_TASK", title, {"repeat": repeat} if repeat else {}) for title, repeat, _ in tasks
+    ]
+
+    assert [c.weekdays for c in made(message, *drafts)] == [days for _, _, days in tasks]
+
+
+def test_tasks_on_the_same_weekdays_keep_them() -> None:
+    draft = {"repeat": "매주 화요일 목요일"}
+    commands = made(
+        "매주 화요일 목요일에 분리수거랑 이불 빨래 넣어줘",
+        ("ADD_TASK", "분리수거", draft),
+        ("ADD_TASK", "이불 빨래", draft),
+    )
+
+    assert [c.weekdays for c in commands] == [TUE_THU, TUE_THU]
+
+
+def test_habit_told_before_an_order_is_not_added() -> None:
+    habit = ("ADD_TASK", "친구 만나", {"repeat": "화요일마다", "location": "강남역에서"})
+    order = ("ADD_EVENT", "치과", {"date": "내일", "time": "3시"})
+
+    [c] = made("나 화요일마다 강남역에서 친구 만나. 내일 3시에 치과 넣어줘", habit, order)
+    assert c.title == "치과"
+
+    [c] = made("나 화요일마다 강남역에서 친구 만나. 할 일에 넣어줘", habit)
+    assert c.weekdays == ["TUESDAY"]
+
+
+def test_plan_told_as_an_answer_is_added() -> None:
+    draft = CommandDraft(kind="ADD_EVENT", title="미용실")
+    asked = [
+        {"role": "user", "content": "내일 미용실 일정 넣어줘"},
+        {"role": "assistant", "content": "몇 시로 넣을까?"},
+    ]
+
+    def kinds(history: list[dict[str, str]]) -> list[str]:
+        req = PlanRequest.model_validate(
+            {"message": "미용실 내일 3시에 가", "now": NOW, "history": history}
+        )
+        out = plan(req, lambda *_: PlanDraft(commands=[draft]), lambda _: True)
+        return [c.kind for c in out.commands]
+
+    assert kinds(asked) == ["ADD_EVENT"]
+    assert kinds([]) == []
+
+
 @pytest.mark.parametrize(
     ("message", "repeat", "days", "every"),
     [
