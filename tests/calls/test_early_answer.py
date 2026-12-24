@@ -98,7 +98,8 @@ def test_pause_of_one_second_is_not_answered_halfway(
     monkeypatch: pytest.MonkeyPatch, barge_in: bool
 ) -> None:
     """0.6초에 말을 멈추고 1.6초에 이었는데 뒷말의 첫 부분 전사가 0.75초 늦게 온다. 침묵 상한
-    (2.1초)에 답이 준비돼 있어도 앞부분에 답하지 않고, 소리 없이 멈춘 뒤 합쳐서 답한다."""
+    (2.1초)에 답이 준비돼 있어도 앞부분에 답하지 않고, 소리 없이 멈춘 뒤 합쳐서 답한다. 끼어들기를
+    켜면 상한에 답을 시작하지만, 합성하는 0.3초 사이에 뒷말이 들려 소리를 내지 않는다."""
     script = [(1.0, "우유랑"), (2.35, "…계란은"), (2.9, "계란은 어디 둬")]
     r = talk(
         monkeypatch,
@@ -110,12 +111,12 @@ def test_pause_of_one_second_is_not_answered_halfway(
         cut_ins=[] if barge_in else None,
         retrieve=_family,
         replies=["우유는 냉장고에 넣어.", "둘 다 냉장고에 둬."],
+        tts_seconds=0.3,
     )
     asked = "우유랑 계란은 어디 둬"
-    assert r.spoken[1:] == ["둘 다 냉장고에 둬."]
-    assert r.spoken_at[1:] == [3.8]
-    # 앞부분에 답하려던 흔적이 앱, 기록, 통화 상태에 없다
-    assert [m["type"] for m in r.sent].count("interrupt") == 0
+    assert r.heard_at[1:] == [4.1]
+    # 앞부분에 답하려던 흔적이 기록과 통화 상태에 없다
+    assert [m["type"] for m in r.sent].count("interrupt") == barge_in
     assert [t.content for t in r.call.history] == [asked, "둘 다 냉장고에 둬."]
     assert r.call._family_ids == {asked}
     assert (r.call._was_cut, r.call._owed, len(r.latencies)) == (False, set(), 1)
@@ -401,14 +402,15 @@ def test_cutting_in_throws_away_the_answer_being_made(
         [(0.1, True), (0.3, True)],
         early=True,
         barge_in=True,
-        cut_ins=[(0.1, True)],
+        cut_ins=[(0.1, True)] * 2,
         replies=[LONG, "계란도 냉장고에 넣어. "],
         sentence_seconds=5.0,
         tail_seconds=9.0,
         end=20,
     )
-    cut = 3.1 if final else 2.8
-    assert r.interrupted == [cut] and r.closed[0] == cut and r.most_streams == 1
+    # 부분 전사에 멈췄으면 잘못 멈춘 것이 아닌지 확정될 때까지 둔다
+    assert r.interrupted == [3.1 if final else 2.9]
+    assert r.closed[0] == (3.1 if final else 3.5) and r.most_streams == 1
     # 끼어든 말이 확정돼야 만들기 시작하고, 말이 끝났다고 한 뒤에 소리를 낸다
     made = 3.1 if final else 3.5
     assert r.answered == [(1.0, ASK), (made, NEW)]

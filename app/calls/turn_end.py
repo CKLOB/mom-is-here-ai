@@ -65,9 +65,10 @@ CUTS_IN = Question(
     "The user is only reacting while listening, talking to themselves, or talking to someone "
     "else nearby",
 )
-# 가로챘다고 볼 최소 확률. 올리면 덜 멈추고, 놓친 말은 AI의 말이 끝난 뒤 답한다
+# 가로챘다고 볼 최소 확률. 올리면 덜 멈추고, 놓친 말은 AI의 말이 끝난 뒤 답한다. 놓치는 것보다
+# 잘못 멈추는 것을 더 줄이려고 0.6에서 올렸다 (#236)
 # 지어낸 말로 골랐다. 실제 전사로는 재지 않았다 (docs/bench/barge-in.md, 2026-12-23)
-CUT_IN_THRESHOLD = 0.6
+CUT_IN_THRESHOLD = 0.8
 
 # 판단을 기다리는 상한. 넘으면 덜 끝난 것으로 본다
 _WAIT_SECONDS = 0.4

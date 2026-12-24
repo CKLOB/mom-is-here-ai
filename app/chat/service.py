@@ -45,7 +45,7 @@ from app.errors import ProblemError
 from app.fragments import remove_fragments_from_stream
 from app.knowledge.schemas import FamilyKnowledgeHit, KnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import MemoryFact, life_rule, life_tag
+from app.life import CAN_CHANGE, MemoryFact, life_rule, life_tag
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import clean_user_text, untagged
 from app.safety import (
@@ -1151,10 +1151,12 @@ def chat(
     *,
     knowledge_min_score: float = KNOWLEDGE_MIN_SCORE,
     family_min_score: float = FAMILY_MIN_SCORE,
+    can_change: bool = False,
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거, 작업 후보, 부모 질문 전달 제안을 담은 ChatDone으로 끝난다.
 
-    금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas).
+    금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas). can_change는 말로 앱을 바꿀 수
+    있는지다.
     """
     system, messages, hits, family, searched = prompt(
         req,
@@ -1168,7 +1170,11 @@ def chat(
     if harmed is not None:
         system = f"{system}\n\n{SELF_HARM_RULE}"
     results = req.action_results or []
-    told = results_prompt(results, truncated=req.actions_truncated) if results else ()
+    told: Sequence[str] = ()
+    if results:
+        told = results_prompt(results, truncated=req.actions_truncated)
+    elif can_change:
+        told = (CAN_CHANGE,)
     system = "\n\n".join([system, *_chat_rules(req), *told])
     chunks = stream(system, messages)
     if req.language == "ko":

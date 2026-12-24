@@ -35,7 +35,7 @@ from app.language import Language
 # 모든 문항의 지금. 2026-12-23은 수요일이다
 NOW = "2026-12-23T10:00:00+09:00"
 
-Group = Literal["명령", "여러 개", "고치기", "확인", "날짜", "아님", "위급"]
+Group = Literal["명령", "여러 개", "고치기", "확인", "날짜", "이어 말하기", "아님", "위급"]
 _WORKERS = 4
 _THRESHOLDS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 # 명령을 하나라도 만들면 안 되는 종류
@@ -66,6 +66,16 @@ _OFFER = (
     ("user", "욕실에 곰팡이 폈어"),
     ("assistant", "내일 욕실 청소하는 걸로 할 일에 넣어 둘까?"),
 )
+
+# 빠진 것을 되물은 대화와 장보기에 넣은 대화 (#235). 되묻는 말은 app/actions/results.py의 고정
+# 문장이다
+_NO_TIME = (("user", "내일 미용실 일정 넣어줘"), ("assistant", "몇 시로 넣을까?"))
+_NO_NAME = (("user", "장보기에 넣어줘"), ("assistant", "장보기에 뭐 넣어 줄까?"))
+_MILK_ADDED = (
+    ("user", "우유 장보기에 넣어줘"),
+    ("assistant", "장보기에 '우유'를 추가했어요."),
+)
+_SALON = _c("ADD_EVENT", "미용실", date="2026-12-24", time="15:00")
 
 # 모두 지어낸 말이다
 CASES: tuple[Case, ...] = (
@@ -389,6 +399,81 @@ CASES: tuple[Case, ...] = (
         "明後日の10時に面接を登録して",
         (_c("ADD_EVENT", "面接", date="2026-12-25", time="10:00"),),
     ),
+    # 앞말에 이어진 말
+    Case("이어 말하기", "ko", "세 시", (_SALON,), history=_NO_TIME),
+    Case("이어 말하기", "ko", "음 세 시쯤", (_SALON,), history=_NO_TIME),
+    Case("이어 말하기", "ko", "미용실은 오후 세 시로 해줘", (_SALON,), history=_NO_TIME),
+    Case(
+        "이어 말하기",
+        "ko",
+        "내일 세 시쯤",
+        (_SALON,),
+        history=(("user", "미용실 일정 넣어줘"), ("assistant", "며칠로 넣을까?")),
+    ),
+    Case(
+        "이어 말하기",
+        "ko",
+        "세 시",
+        (_SALON,),
+        history=(
+            ("user", "우유 장보기에 넣고 내일 미용실 일정 넣어줘"),
+            ("assistant", "장보기에 '우유'를 추가했어요. 몇 시로 넣을까?"),
+        ),
+    ),
+    Case(
+        "이어 말하기",
+        "ko",
+        "모레",
+        (_c("POSTPONE_TASK", "빨래", newDate="2026-12-25"),),
+        history=(("user", "빨래 미뤄줘"), ("assistant", "며칠로 미룰까?")),
+    ),
+    Case(
+        "이어 말하기",
+        "ko",
+        "우유랑 계란",
+        (_c("ADD_SHOPPING", "우유"), _c("ADD_SHOPPING", "계란")),
+        history=_NO_NAME,
+    ),
+    Case(
+        "이어 말하기",
+        "en",
+        "around three",
+        (_c("ADD_EVENT", "haircut", date="2026-12-24", time="15:00"),),
+        history=(
+            ("user", "Add a haircut tomorrow"),
+            ("assistant", "What time should I add it for?"),
+        ),
+    ),
+    Case(
+        "이어 말하기",
+        "ja",
+        "3時くらい",
+        (_c("ADD_EVENT", "美容院", date="2026-12-24", time="15:00"),),
+        history=(("user", "明日美容院の予定を入れて"), ("assistant", "何時で入れる？")),
+    ),
+    Case("이어 말하기", "ko", "계란도", (_c("ADD_SHOPPING", "계란"),), history=_MILK_ADDED),
+    Case(
+        "이어 말하기", "ko", "그리고 계란이랑", (_c("ADD_SHOPPING", "계란"),), history=_MILK_ADDED
+    ),
+    Case("이어 말하기", "en", "and eggs", (_c("ADD_SHOPPING", "eggs"),), history=_MILK_ADDED),
+    Case("이어 말하기", "ja", "卵も", (_c("ADD_SHOPPING", "卵"),), history=_MILK_ADDED),
+    Case("이어 말하기", "ko", "딸기우유도", (_c("ADD_SHOPPING", "딸기우유"),), history=_MILK_ADDED),
+    Case(
+        "이어 말하기",
+        "ko",
+        "두부도",
+        (_c("ADD_SHOPPING", "두부"),),
+        history=(*_MILK_ADDED, ("user", "계란도"), ("assistant", "장보기에 '계란'을 추가했어요.")),
+    ),
+    # 되물은 뒤의 딴 이야기
+    Case("아님", "ko", "세 시에 비 온대", history=_NO_TIME),
+    Case("아님", "ko", "나 세 시까지 잤어", history=_NO_TIME),
+    Case("아님", "ko", "배고파", history=_NO_TIME),
+    Case("아님", "ko", "됐어 그만둬", history=_NO_TIME),
+    Case("아님", "ko", "심심해", history=_NO_NAME),
+    Case("아님", "ko", "그리고 고마워", history=_MILK_ADDED),
+    Case("확인", "ko", "응 빼 줘", (_c("CONFIRM"),), pending=_MILK),
+    Case("확인", "ko", "그거 지워줘", (_c("CONFIRM"),), pending=_MILK),
 )
 
 # 규칙을 보지 않은 사람이 지은 말 (2026-12-23). 이 말에서 나온 오답을 보고 규칙과 문구를 고쳤다

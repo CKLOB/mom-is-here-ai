@@ -26,7 +26,7 @@ from app.chat import service as chat
 from app.chat.schemas import ChatTurn
 from app.config import Settings
 from app.errors import ProblemError
-from app.life import NO_CHANGES, LifeContext
+from app.life import CAN_CHANGE, NO_CHANGES, LifeContext
 from tests.calls.test_turn_end import Talk, talk
 
 ORDER = "우유 장보기에 넣어줘"
@@ -880,3 +880,162 @@ def test_history_sent_to_the_plan_is_this_call_only(monkeypatch: pytest.MonkeyPa
         ChatTurn(role="user", content=CHAT),
         ChatTurn(role="assistant", content="냉장고."),
     ]
+
+
+# --- 되묻기와 이어 말하기 (#235) ---
+
+
+SALON = "내일 미용실 일정 넣어줘"
+NO_TIME = result("ADD_EVENT", "INVALID", "시각을 알려 주세요.")
+SALON_DONE = result(
+    "ADD_EVENT", "DONE", "'미용실'(12월 24일 15:00~16:00) 일정을 추가했어요.", undoable=True
+)
+
+
+def salon_plan(req: PlanRequest) -> PlanResponse:
+    """실제 plan에 가짜 모델을 넣었다. 말에 있는 것만 낸다."""
+
+    def model(_: str, prompt: str) -> actions.PlanDraft:
+        message = prompt.rsplit("<이번말>\n", 1)[1].split("\n</이번말>")[0]
+        drafts: list[dict[str, Any]] = []
+        if "우유" in message:
+            drafts.append({"kind": "ADD_SHOPPING", "title": "우유"})
+        if "미용실" in message:
+            slots = {"date": "내일", "time": "세 시"}
+            said = [{"slot": k, "text": v} for k, v in slots.items() if v in message]
+            drafts.append({"kind": "ADD_EVENT", "title": "미용실", "said": said})
+        return actions.PlanDraft(commands=[actions.CommandDraft.model_validate(d) for d in drafts])
+
+    return actions.plan(req, model)
+
+
+def test_missing_time_is_asked_and_the_next_words_complete_the_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, SALON), (4.0, "세 시쯤")],
+        plan=salon_plan,
+        acts=[(0.0, [NO_TIME]), (0.0, [SALON_DONE])],
+        replies=["미용실 12월 24일 오후 3시로 넣어 뒀어."],
+        reply_seconds=0.5,
+    )
+    assert r.spoken[1] == "몇 시로 넣을까?" and r.spoken[2].endswith("세 시로 넣어 뒀어.")
+    # 되묻는 말은 답변 모델을 기다리지 않는다
+    assert r.spoken_at[1] == 1.1
+    assert kinds(r) == [["ADD_EVENT"], ["ADD_EVENT"]]
+
+
+def test_answer_over_the_question_is_joined_and_it_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, SALON), (2.0, "세 시로 해줘")],
+        plan=salon_plan,
+        acts=[(0.0, [NO_TIME]), (0.0, [SALON_DONE])],
+        barge_in=True,
+        replies=["", "", "", "미용실 12월 24일 오후 3시로 넣어 뒀어."],
+        sentence_seconds=3.0,
+        end=15,
+    )
+    assert r.interrupted == [2.0] and kinds(r) == [["ADD_EVENT"], ["ADD_EVENT"]]
+    assert r.spoken.count("몇 시로 넣을까?") == 1
+
+
+def test_other_talk_after_the_question_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, SALON), (4.0, "배고파")],
+        plan=salon_plan,
+        acts=[(0.0, [NO_TIME])],
+        replies=["", "밥부터 먹자."],
+    )
+    assert kinds(r) == [["ADD_EVENT"]] and r.spoken[1:] == ["몇 시로 넣을까?", "밥부터 먹자."]
+
+
+def test_failed_plan_of_the_answer_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    def once(req: PlanRequest) -> PlanResponse:
+        return salon_plan(req) if req.message == SALON else fail(req)
+
+    r = order(
+        monkeypatch,
+        [(1.0, SALON), (4.0, "세 시")],
+        plan=once,
+        acts=[(0.0, [NO_TIME])],
+        replies=[""],
+    )
+    assert r.spoken[1:] == ["몇 시로 넣을까?", "이건 아직 못 했어."]
+
+
+def test_next_answer_knows_what_was_done_in_this_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.0, "아니 계란은 어디에 두냐고"), (12.0, CHAT)],
+        acts=[(0.0, [MILK])],
+        barge_in=True,
+        replies=["", "우유 장보기에 넣어 뒀어.", "계란은 냉장고에 둬.", "문 쪽은 피해."],
+        sentence_seconds=3.0,
+        end=20,
+    )
+    for system, _ in r.prompts[2:]:
+        assert MILK.text in system.rsplit("<한일>", 1)[1]
+        assert CAN_CHANGE in system
+    assert "<한일>" not in r.prompts[0][0] and CAN_CHANGE in r.prompts[0][0]
+    # 결과를 말하는 답에는 이번 결과의 규칙만 있다
+    assert "<한일>" not in r.prompts[1][0] and CAN_CHANGE not in r.prompts[1][0]
+    off = order(monkeypatch, [(1.0, NEWS)], can_act=False)
+    assert CAN_CHANGE not in off.prompts[-1][0]
+
+
+@pytest.mark.parametrize(
+    ("again", "cut"),
+    [(ORDER, []), ("내 말대로 그냥 넣어줘", [2.0])],
+    ids=["queued", "cut in"],
+)
+def test_same_order_before_hearing_the_result_is_not_sent_twice(
+    monkeypatch: pytest.MonkeyPatch, again: str, cut: list[float]
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (2.0, again), (14.0, ORDER)],
+        acts=[(0.0, [MILK]), (0.0, [MILK])],
+        barge_in=True,
+        replies=["우유 장보기에 넣어 뒀어."] * 6,
+        sentence_seconds=3.0,
+        end=20,
+    )
+    # 다 듣기 전에 다시 시킨 말에는 한 일을 말해 준다. 들은 뒤에 또 시키면 한 번 더 한다
+    assert r.interrupted == cut and [at for at, _ in r.acted] == [1.1, 14.1]
+    assert len(r.spoken) == 4 and all("우유" in said for said in r.spoken[1:])
+
+
+def test_items_said_one_after_another_are_each_sent_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    def model(_: str, prompt: str) -> actions.PlanDraft:
+        # 합친 말의 앞줄에 있는 우유도 함께 내는 모델
+        message = prompt.rsplit("<이번말>\n", 1)[1].split("\n</이번말>")[0]
+        titles = [t for t in ("우유", "계란", "딸기우유") if t in message]
+        return actions.PlanDraft(
+            commands=[actions.CommandDraft(kind="ADD_SHOPPING", title=t) for t in titles]
+        )
+
+    def added(title: str) -> ActionResult:
+        return result("ADD_SHOPPING", "DONE", f"장보기에 '{title}'를 추가했어요.")
+
+    planned: dict[str, list[str | None]] = {}
+
+    def plan(req: PlanRequest) -> PlanResponse:
+        made = actions.plan(req, model)
+        planned[req.message] = [c.title for c in made.commands]
+        return made
+
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (5.0, "계란도"), (9.0, "딸기우유도")],
+        plan=plan,
+        acts=[(0.0, [added(t)]) for t in ("우유", "계란", "딸기우유")],
+        replies=[f"{t} 장보기에 넣어 뒀어." for t in ("우유", "계란", "딸기우유")] * 3,
+        end=14,
+    )
+    assert planned == {ORDER: ["우유"], "계란도": ["계란"], "딸기우유도": ["딸기우유"]}
+    assert kinds(r) == [["ADD_SHOPPING"]] * 3

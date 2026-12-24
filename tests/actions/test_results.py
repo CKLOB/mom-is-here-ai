@@ -72,6 +72,8 @@ def test_answers_that_match_the_results(results: list[ActionResult], answer: str
         # 한 일을 못 했다고 한다
         ([MILK], "우유는 내가 대신 추가할 수 없어."),
         ([MILK], "미안, 추가하지 못했어."),
+        ([MILK], "우유구나. 근데 장보기는 내가 못 해."),
+        ([MILK], "우유 말이지? 장보기는 내가 해 줄 수 없어."),
         # 시각과 날짜가 결과와 다르다
         ([ADDED], "내일 4시에 치과 넣어 뒀어."),
         ([ADDED], "모레 3시에 치과 넣어 뒀어."),
