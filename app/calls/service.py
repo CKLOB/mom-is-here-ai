@@ -43,6 +43,7 @@ from app.actions.results import (
 )
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.calls.act import NOT_DONE, Act, names, readable, tells
+from app.calls.lookup import LookUp
 from app.calls.memo import CallMemo, keep
 from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
 from app.calls.schemas import (
@@ -63,7 +64,15 @@ from app.errors import Problem, ProblemError
 from app.fragments import has_english_or_code, remove_fragments
 from app.knowledge.schemas import FamilyKnowledgeHit, SearchHit
 from app.language import PARENT_LABEL, Language, in_language
-from app.life import CAN_CHANGE, NO_CHANGES, MemoryFact, life_tag
+from app.life import (
+    CAN_CHANGE,
+    NO_CHANGES,
+    LifeContext,
+    LifeLookup,
+    MemoryFact,
+    life_tag,
+    record_texts,
+)
 from app.memory import FOOD_RULE, MemoryDraft, asks_food, food_tag, memories, own_facts
 from app.prompt import untagged
 from app.safety import (
@@ -149,6 +158,8 @@ class CallDeps:
     # 티켓 canAct까지 셋이 모두 있어야 쓴다
     plan: Callable[[PlanRequest], PlanResponse] | None = None
     act: Act | None = None
+    # 이번 말이 물은 앱의 기록을 server에서 찾는다 (#241). 티켓 canLookup도 있어야 쓴다
+    look_up: LookUp | None = None
 
 
 CALL_RULE = (
@@ -1088,6 +1099,8 @@ class _Made(NamedTuple):
     family: Sequence[FamilyKnowledgeHit]
     # clean_or_none의 유출 검사에 쓸 규칙
     rules_text: str
+    # 이 말에 찾은 앱의 기록 (#241)
+    records: Sequence[str] = ()
 
 
 # 미리 만든 답을 써도 되는지 비교하는 값: 말, 그 전까지의 기록, 끼어든 말인지
@@ -1301,6 +1314,8 @@ class Call:
         self._can_act = bool(ticket.can_act and deps.plan and deps.act)
         # 말이 끝났는지 판단하는 동안 미리 묻는 명령: 말, 그 전까지의 기록, 태스크(실패하면 None)
         self._plan: tuple[str, list[ChatTurn], _Planning] | None = None
+        # 말마다 앱의 기록 찾기 (#241)
+        self._can_look_up = bool(ticket.can_lookup and deps.look_up)
         # server에 보낸 요청과, 지금 답하는 말로 보냈는지. 끼어들거나 통화가 끝나도 취소하지 않는다
         self._acting: asyncio.Task[None] | None = None
         self._acted = False
@@ -2507,10 +2522,16 @@ class Call:
     ) -> _Made:
         """지식을 찾아 답변 생성에 넘길 것을 만든다. 미리 만들 때도 쓰므로 통화 상태는 읽기만
         한다."""
+        search: asyncio.Future[Sequence[SearchHit]] | None = None
+        # 앱이 한 일을 말하는 답에는 기록이 필요 없다
+        if self._can_look_up and not (check_in or req.action_results):
+            req, search = await self._look_up(req, past)
         system, messages, hits, family, _ = await asyncio.to_thread(
             chat.prompt,
             req,
-            None if check_in else lambda q: self.deps.retrieve(q, self.ctx.family_id),
+            None
+            if check_in
+            else lambda q: search.result() if search else self.deps.retrieve(q, self.ctx.family_id),
             knowledge_min_score=self.deps.knowledge_min_score,
             family_min_score=self.deps.family_min_score,
         )
@@ -2550,7 +2571,30 @@ class Call:
         if check_in:
             recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
             system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
-        return _Made(system, messages, hits, family, rules_text)
+        return _Made(system, messages, hits, family, rules_text, record_texts(req.life_context))
+
+    async def _look_up(
+        self, req: ChatRequest, past: Sequence[ChatTurn]
+    ) -> tuple[ChatRequest, asyncio.Future[Sequence[SearchHit]] | None]:
+        """이번 말이 물은 앱의 기록을 넣은 요청과, 그동안 함께 끝낸 지식 검색 (#241). 기록은 돌려준
+        요청에만 있어 다른 말의 답에 섞이지 않는다. 위급한 말과 그 직후에는 찾지 않는다."""
+        if has_danger([*past[-6:], ChatTurn(role="user", content=req.message)]):
+            return req, None
+        assert self.deps.look_up
+        previous = next((t.content for t in reversed(past) if t.role == "user"), None)
+        search = asyncio.ensure_future(
+            asyncio.to_thread(self.deps.retrieve, req.message, self.ctx.family_id)
+        )
+        # 검색의 오류는 chat.prompt가 결과를 읽을 때 다룬다
+        found, _ = await asyncio.gather(
+            self.deps.look_up(self.ticket.sid, req.message, previous),
+            search,
+            return_exceptions=True,
+        )
+        # 찾은 것이 없어도 records를 비워 넣어, 물은 기록을 지어내지 말라는 규칙이 들어가게 한다
+        lookup = found if isinstance(found, LifeLookup) else LifeLookup(records=[])
+        life = (req.life_context or LifeContext()).model_copy(update={"lookup": lookup})
+        return req.model_copy(update={"life_context": life}), search
 
     def _end_script(self) -> None:
         """이번 답을 여기서 끝낸다. 잘못 멈춰도 뒤에 만든 말을 잇지 않는다."""
@@ -2795,7 +2839,9 @@ class Call:
             else:
                 made = await self._prepare(req, past, was_cut, check_in=check_in)
             self._made = made
-            system, _, hits, family, rules_text = made
+            system, _, hits, family, rules_text, records = made
+            if self.quotes:
+                self.quotes.records = records
             self._family_ids.update(f.id for f in family)
             mark("검색")
             danger = turn_rule(self.history, self.ctx.history, check_in=check_in) == DANGER_RULE
@@ -2806,6 +2852,7 @@ class Call:
                 *(f"{h.title}\n{h.content}" for h in hits),
                 *(f"{f.title}\n{f.content}" for f in family),
                 *(step for f in family for step in f.steps),
+                *records,
             ]
             if (profile := self.ctx.parent_profile) and not self.ctx.custom_persona:
                 items = [*profile.lifestyle_tips, *profile.advice, *profile.expression_traits]
@@ -2848,7 +2895,7 @@ class Call:
                 답변 자체가 시스템 프롬프트 규칙·예시를 베끼는 경우를 거른다. _META의 태그
                 패턴이 <think> 같은 걸 한 번 더 잡아내긴 하지만 그건 부수 효과다.
                 """
-                system, messages, _, _, rules_text = made
+                system, messages, _, _, rules_text, _ = made
                 if resume:
                     stream = self._reply(self._rest(resume))
                 elif check_in:
