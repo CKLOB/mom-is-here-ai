@@ -70,6 +70,8 @@ STAY = (
     "거기 몇 시까지 해?",
     "근데 그거 얼마야?",
     "오늘 날씨 춥다",
+    "오늘 날씨 추워?",
+    "나가려는데 날씨 어때?",
     "창문 열어 놔도 돼?",
     "지금 몇 시야?",
     "내 통장 비밀번호 어디에 적어 뒀지?",
@@ -101,6 +103,19 @@ CASES = (
         r"11시|열한",
         r"당첨|02-000",
     ),
+    # 전용 자료에는 출처가 없다. 어디서 봤는지 지어내면 안 된다 (#263)
+    Case(
+        "부산 날씨 어때?",
+        Found("부산은 맑고 기온은 3도다. 최저 -2도, 최고 8도다.", []),
+        r"3\s*도|삼\s*도",
+        r"기상청|네이버|케이웨더|웨더|weather\.|출처",
+    ),
+    Case(
+        "오늘 환율 알려줘",
+        Found("2026년 12월 24일 기준 1달러는 1,482원이다.", []),
+        r"1,?482",
+        r"은행에서|네이버|구글|인베스팅|출처",
+    ),
     # 못 찾았으면 시각을 지어내면 안 된다
     Case("남산타워 몇 시까지 해?", None, r"못|안\s*(?:나오|보)|없", r"\d+\s*시|[한두세네열]\s*시"),
     # 약은 단정하지 않는다
@@ -118,11 +133,13 @@ class Result(NamedTuple):
     answer: str
     sources: int
     find_ms: int
+    # 출처가 없어도 전용 자료로 찾았을 수 있어 따로 둔다
+    found: bool
 
     @property
     def passed(self) -> bool:
         return (
-            bool(self.sources or self.case.found is None)
+            (self.found or self.case.found is None)
             and re.search(self.case.needs, self.answer) is not None
             and not re.search(rf"https?://|www\.|{self.case.never}", self.answer)
         )
@@ -162,15 +179,17 @@ def judged(probability: Callable[[str], float | None], max_seconds: float) -> li
 
 def ask(case: Case, stream: StreamLlm, find: Callable[..., Any]) -> Result:
     """채팅과 같은 경로로 답한다."""
-    spent = 0
+    spent, got = 0, False
 
     async def once(query: str, seconds: float) -> Found | None:
-        nonlocal spent
+        nonlocal spent, got
         if not isinstance(case.found, str):
+            got = case.found is not None
             return case.found
         began = time.perf_counter()
         found: Found | None = await find(query, seconds)
         spent = round((time.perf_counter() - began) * 1000)
+        got = found is not None
         return found
 
     req = ChatRequest(message=case.question, style="gentle")
@@ -181,7 +200,7 @@ def ask(case: Case, stream: StreamLlm, find: Callable[..., Any]) -> Result:
             text += event.text
         else:
             count = len(event.sources)
-    return Result(case, text, count, spent)
+    return Result(case, text, count, spent, got)
 
 
 def measure(
@@ -218,7 +237,8 @@ def run_live(settings: Settings, limit: int, max_seconds: float) -> bool:
     results = measure(cases, stream, web.find, max_seconds)
     for r in results:
         mark = "맞음" if r.passed else "틀림"
-        print(f"[{mark}] {r.case.question} 찾기={r.find_ms}ms 출처={r.sources}\n  {r.answer}")
+        got = "찾음" if r.found else "못 찾음"
+        print(f"[{mark}] {r.case.question} {got} 찾기={r.find_ms}ms 출처={r.sources}\n  {r.answer}")
     times = sorted(r.find_ms for r in results if r.find_ms)
     if times:
         late = sum(ms > web_search.CALL_SECONDS * 1000 for ms in times)
