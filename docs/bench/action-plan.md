@@ -191,8 +191,49 @@ docker compose exec -T ai python - --judge --groups tip,recipe,guide < evals/act
 
 켤 순서: 1. server가 그 묶음을 실행하는지 확인한다. 2. 위 명령에서 시키지 않은 일이 0인지 본다. 3. `ACTION_GROUPS`에 적고 다시 시작한다. 끄려면 비우고 다시 시작한다.
 
+## 폰이 실행하는 일 (#238)
+
+앱이 `deviceCapabilities`를 보냈을 때만 켜지는 일이라 `ACTION_GROUPS`가 아니라 `--device`로 켠다. 문항은 `evals/action_plan.py`의 `DEVICE`에 있다. 명령 47개와 명령이 아닌 말 51개다.
+
+| 묶음 | 재는 것 | 문항 (명령) |
+|---|---|---|
+| `alarm` | 알람 맞추기와 지우기. 일정·할 일과 섞는지, 오전·오후를 짐작하는지 | 30 (16) |
+| `message` | 문자와 전화. 부모님께 보내는 질문과 섞는지, 하지 않은 말을 문자에 넣는지 | 28 (13) |
+| `app` | 지도, 택시, 기차, 영상, 쇼핑 앱 열기 | 23 (11) |
+| `delivery` | 배달 장바구니. 장보기와 섞는지 | 17 (7) |
+
+```bash
+# 규칙만. 키가 필요 없다
+uv run python - --rules --device all --only more < evals/action_plan.py
+
+# 실제 모델. LLM 키가 필요하다. 한 번이 60초 안에 끝나게 둘씩 나눈다. 60초에 멈추면 하나씩 잰다
+docker compose exec -T ai python - --device alarm,message --only more < evals/action_plan.py
+docker compose exec -T ai python - --device app,delivery --only more < evals/action_plan.py
+
+# "엄마한테 물어봐 줘"(ASK_PARENT)와 "엄마한테 문자 보내 줘"(SEND_SMS)를 함께 켜고
+docker compose exec -T ai python - --groups parent --device message --only more < evals/action_plan.py
+
+# 전부터 있던 문항이 폰의 일을 켠 뒤에도 그대로인지
+docker compose exec -T ai python - --device all --only other < evals/action_plan.py
+docker compose exec -T ai python - --device all --only order < evals/action_plan.py
+
+# 빠른 판단의 질문이 달라지므로 문턱값을 다시 본다. OPENGATEWAY_API_KEY가 필요하다
+docker compose exec -T ai python - --judge --device all < evals/action_plan.py
+```
+
+시키지 않은 일은 반드시 0이어야 한다. 폰의 일은 되돌릴 수 없는 것이 많다.
+
+규칙만 잰 결과(2026-12-24)는 아래와 같다. 규칙을 고치며 본 문항이라 실제보다 좋다.
+
+| 문항 | 놓친 명령 | 아낀 모델 호출 |
+|---|---|---|
+| 새 문항 98개 | 0 / 47 | 31 / 51 (61%) |
+
+명령이 아닌 새 문항 51개는 모델이 어떤 종류를 내도 코드가 모두 버린다. 전부터 있던 문항과 `MORE`의 문항에서 폰의 명령을 만든 말은 없다(`tests/actions/test_device.py`). 실제 모델이 낸 결과가 아니다.
+
 ## 아직 재지 않은 것
 
+- 폰이 실행하는 일의 실제 모델 정답률과 응답 시간, 문자 내용을 버리고 되묻는 비율.
 - 위 표를 고친 뒤 켠 묶음의 실제 모델 정답률, 본문을 버리고 되묻는 비율, 긴 본문과 레시피의 응답 시간. 앱은 5초, 통화는 4초에 멈춘다.
 
 - 위 표를 고친 뒤 실제 모델의 정답률과 응답 시간. 앱은 5초에 멈추고, 넘어갈 모델이 있으면 2.5초까지만 기다린다.
