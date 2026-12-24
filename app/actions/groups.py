@@ -109,7 +109,8 @@ GROUPS: dict[GroupName, _Group] = {
         "할 일의 이름과 반복, 살 것과 집에 있는 것의 이름과 수량",
         "names, repeats, and amounts of to-dos and items",
         {
-            "UPDATE_TASK": "할 일의 이름이나 반복, 반복하는 시각 고치기. 새 시각은 newTime이다. "
+            "UPDATE_TASK": "할 일의 이름이나 반복, 반복하는 요일과 시각 고치기. '수요일 "
+            "토요일로'처럼 바꿀 요일은 repeat, 새 시각은 newTime이다. "
             "날짜를 미루는 것은 POSTPONE_TASK다",
             "UPDATE_SHOPPING": "살 것의 이름이나 수량 고치기. quantity는 바꿀 수량이다",
             "UPDATE_PANTRY": "집에 있는 것의 이름이나 수량 고치기. quantity는 바꿀 수량이다",

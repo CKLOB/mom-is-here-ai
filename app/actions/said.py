@@ -384,10 +384,33 @@ class Place(NamedTuple):
         return " ".join(re.sub(rf"{front}|{back}", "", title, flags=re.IGNORECASE).split())
 
 
+# 장소가 아니라 사람이나 물건에 붙는 말: "민수랑 강남역에서"
+_JOINS = re.compile(r"(?:랑|하고|[와과을를은는이가에로의]|에게|한테|께)$")
+
+
+def place_in(title: str) -> str:
+    """모델이 이름에만 둔 장소 (#267). "엄마 집에서 저녁 먹는 일정"의 "엄마 집"이다.
+
+    "쿠팡에서 주문한 책", "회사에서 할 발표"처럼 뒤의 말을 꾸미거나 어디까지가 장소인지 모르면 빈
+    글자다. 장소는 이름에 그대로 남는다.
+    """
+    m = re.match(r"(?P<place>\S+?(?:\s\S+?){0,2}?)에서\s+(?P<what>\S+)(?P<more>.*)", title.strip())
+    if m is None:
+        return ""
+    *front, _ = m["place"].split()
+    last = m["what"][-1]
+    # 받침이 ㄴ이거나 "할", "볼"이면 뒤의 말을 꾸민다
+    describes = "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 == 4 or last in "할볼쓸을"
+    only_verb = m["what"].endswith("기") and not m["more"].strip()
+    if describes or any(map(_JOINS.search, front)) or (front and only_verb):
+        return ""
+    return m["place"]
+
+
 def place_said(text: str, spoken: str) -> Place | None:
     """사용자가 말한 장소 (#258). 말하지 않은 낱말이 있거나 시각이면 None이다."""
     name = re.sub(r"^(?:at|in)\s+|^the\s+", "", text.strip(), flags=re.IGNORECASE)
-    name = re.sub(r"^the\s+|(?<=\S\S)(?:에서|にて|で)$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"^the\s+|(?<=\S)(?:에서|にて)$|(?<=\S\S)で$", "", name, flags=re.IGNORECASE)
     name = clean_user_text(name, max_length=100)
     if not name or clocks(name) or half_day(name) or own_name(name, spoken) is None:
         return None
