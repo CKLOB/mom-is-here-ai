@@ -680,3 +680,39 @@ def test_model_is_told_that_a_text_to_a_parent_is_a_text() -> None:
     assert "text" in line and "엄마나 아빠에게" in line
     off = system_prompt(frozenset({"parent"}))
     assert "SEND_SMS" not in off and "엄마나 아빠에게" not in off
+
+
+def by_rules(message: str, groups: Groups = ON, **rest: Any) -> list[str] | None:
+    req = PlanRequest.model_validate({"message": message, "now": NOW} | rest)
+    decided = by_rule(req, groups)
+    return None if decided is None else [c.model_dump_json(exclude_defaults=True) for c in decided]
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["문자 하나 보내 줘", "문자 보내줘.", "저기, 문자 좀 보내 줄래?", "문자 한 통만 보내 주세요"]
+    + ["문자 해 줘", "SMS 보내 줘", "send a text", "Please send a text message.", "Send an SMS"]
+    + ["SMS送って", "SMSを送ってください。", "ショートメール送って"],
+)
+def test_text_without_a_name_or_words_needs_no_model(message: str) -> None:
+    """운영 모델이 세 번에 두 번 넘게 비웠다. 누구에게 무엇을 보낼지는 server가 묻는다."""
+    assert by_rules(message) == ['{"kind":"SEND_SMS"}']
+    assert by_rules(message, WITH_PARENT) == ['{"kind":"SEND_SMS"}']
+    # 폰의 일을 껐으면 전과 같다
+    assert by_rules(message, NO_GROUPS) != ['{"kind":"SEND_SMS"}']
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["문자 왔어", "문자 보내 줄까?", "문자 보내 줘서 고마워", "문자 보내 줬어", "문자 보내지 마"]
+    + ["문자 보내 줄 수 있어?", "문자 보내 줘?", "동생이 문자 보내 달래", "문자 보내", "문자"]
+    + ["민수한테 문자 보내 줘", "문자 보내 줘 늦는다고", "문자 하나 보내 줘라고 했어"]
+    + ["I got a text", "Should I send a text?", "Can you send a text?", "Don't send a text"]
+    + ["Send a text to Mom", "SMS送ってくれてありがとう", "SMS送ってもいい？", "SMS来た"],
+)
+def test_other_words_about_a_text_are_not_decided_by_the_rule(message: str) -> None:
+    assert by_rules(message) in (None, [])
+
+
+def test_text_said_while_something_is_asked_is_left_to_the_model() -> None:
+    assert by_rules("문자 하나 보내 줘", pending=SMS_ASK) is None

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from pydantic import create_model
 
 from app import llm as llms
-from app.actions.device import asked_app, only_app_name, replaces
+from app.actions.device import asked_app, only_app_name, only_asks_sms, replaces
 from app.actions.follow_up import FollowUp, follow_up, is_asking
 from app.actions.groups import (
     NO_GROUPS,
@@ -817,6 +817,8 @@ def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand]
         return []
     if _follow_up(req, groups):
         return None
+    if "device" in groups and only_asks_sms(req.message):
+        return [ActionCommand(kind="SEND_SMS")]  # 모델은 빠진 것이 많아 자주 비운다
     if undo == "just" or (undo and req.can_undo):
         return [ActionCommand(kind="UNDO")]
     if undo == "bare" or not (may_be_order(req.message) or may_be_more(req.message, groups)):
