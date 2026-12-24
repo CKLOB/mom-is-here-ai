@@ -10,7 +10,16 @@ from app.calls.act import readable
 from app.calls.speech_text import to_speech
 from app.chat import service as chat
 from tests.calls.test_barge_in import ASK, NEW, SPOKEN, cut
-from tests.calls.test_call_actions import MILK, ORDER, order
+from tests.calls.test_call_actions import (
+    MILK,
+    NO_TIME,
+    ORDER,
+    SALON,
+    SALON_DONE,
+    kinds,
+    order,
+    salon_plan,
+)
 from tests.calls.test_turn_end import Talk, talk
 
 ONE, TWO, THREE = service.split_sentences(SPOKEN["ko"] + " ", "ko")[0]
@@ -344,3 +353,67 @@ def test_blocked_result_line_does_not_throw_away_the_answer(
         end=30,
     )
     assert r.spoken[-1] == "찬물에 살살 주물러."
+
+
+# --- 되묻기와 이어 말하기 (#235) ---
+
+
+@pytest.mark.parametrize(
+    ("first", "results", "at"),
+    # 둘째는 한 일을 다 듣고 되묻는 말을 듣다가 멈춘다
+    [(SALON, [NO_TIME], 2.0), (f"우유 장보기에 넣고 {SALON}", [MILK, NO_TIME], 6.0)],
+    ids=["question", "done and question"],
+)
+def test_question_is_asked_again_after_a_wrong_stop_and_answered_once(
+    monkeypatch: pytest.MonkeyPatch, first: str, results: list[Any], at: float
+) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, first), *stopped(at, ""), (18.0, "세 시")],
+        plan=salon_plan,
+        acts=[(0.0, results), (0.0, [SALON_DONE])],
+        barge_in=True,
+        cut_ins=YES,
+        sentence_seconds=4.0,
+        end=30,
+    )
+    assert len(r.interrupted) == 1 and len(r.acted) == 2
+    assert kinds(r)[1] == ["ADD_EVENT"]
+    assert sum("몇 시로 넣을까?" in t for t in r.spoken) == 2
+    assert "미용실" in r.spoken[-1]
+    # 한 일은 한 번만 적히고, 다 들려줬으면 남지 않는다
+    assert len(r.call._done) == len(results)
+    assert r.call._untold == [] and r.call._unheard == []
+
+
+def test_answer_during_a_stop_is_joined_with_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = order(
+        monkeypatch,
+        [(1.0, SALON), *stopped(2.0, "세 시로 해줘")],
+        plan=salon_plan,
+        acts=[(0.0, [NO_TIME]), (0.0, [SALON_DONE])],
+        barge_in=True,
+        cut_ins=YES,
+        sentence_seconds=4.0,
+        end=20,
+    )
+    assert kinds(r) == [["ADD_EVENT"], ["ADD_EVENT"]]
+    assert r.spoken.count("몇 시로 넣을까?") == 1 and r.call._untold == []
+
+
+@pytest.mark.parametrize(("again", "sent"), [(4.0, 1), (12.0, 2)], ids=["before", "after"])
+def test_same_order_around_a_retold_result(
+    monkeypatch: pytest.MonkeyPatch, again: float, sent: int
+) -> None:
+    """다시 말하는 결과를 다 듣기 전이면 두 번 넣지 않는다. 들은 뒤면 새로 시킨 것이다."""
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), *stopped(2.0, ""), (again, ORDER)],
+        acts=[(0.0, [MILK]), (0.0, [MILK])],
+        barge_in=True,
+        cut_ins=YES,
+        sentence_seconds=4.0,
+        end=30,
+    )
+    assert len(r.acted) == len(r.call._done) == sent
+    assert r.call._untold == [] and r.call._unheard == []

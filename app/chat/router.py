@@ -95,5 +95,8 @@ def create_chat(
         extract,
         knowledge_min_score=settings.knowledge_min_score,
         family_min_score=settings.family_min_score,
+        # ponytail: 요청에는 앱을 바꿀 수 있는지가 없어 통화와 같은 설정으로 본다. server가 채팅만
+        # 끄는 일이 생기면 요청에 canAct를 더한다
+        can_change=bool(settings.server_base_url and settings.ai_action_token),
     )
     yield from sse_events(with_crisis_line(body, events), ChatDelta, request)

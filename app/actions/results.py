@@ -97,6 +97,101 @@ def mentions(name: str, source: str) -> bool:
     return any(p in said for p in _pieces(name))
 
 
+# server의 INVALID 가운데 말하지 않은 것이 있다는 글. INVALID는 저장되지 않고 이 글만 온다. 날짜가
+# 틀렸거나 할 수 없는 일이라는 글은 여기 없어 되묻지 않는다
+_MISSING = (
+    ("이름을 알려 주세요.", "name"),
+    ("언제로 미룰지 날짜를 알려 주세요.", "postpone"),
+    ("날짜를 알려 주세요.", "date"),
+    ("시각을 알려 주세요.", "time"),
+    ("무엇을 어떻게 바꿀지 알려 주세요.", "change"),
+)
+# 빠진 것을 되묻는 말. 다음 말을 풀 때(app.actions.follow_up) 대화에서 이 글자 그대로 찾는다. 말을
+# 바꾸면 바꾸는 순간에 이어지던 대화만 합쳐지지 않는다
+_QUESTIONS: dict[str, dict[Language, str]] = {
+    "ADD_SHOPPING": {
+        "ko": "장보기에 뭐 넣어 줄까?",
+        "en": "What should I add to your shopping list?",
+        "ja": "買い物リストに何を入れる？",
+    },
+    "ADD_TASK": {
+        "ko": "할 일에 뭐 넣어 줄까?",
+        "en": "What should I add to your to-do list?",
+        "ja": "やることに何を入れる？",
+    },
+    "ADD_EVENT": {
+        "ko": "무슨 일정 넣어 줄까?",
+        "en": "What event should I add?",
+        "ja": "何の予定を入れる？",
+    },
+    "ADD_PANTRY": {
+        "ko": "집에 있는 거에 뭐 넣어 줄까?",
+        "en": "What should I add to your items at home?",
+        "ja": "家にあるものに何を入れる？",
+    },
+    "name": {
+        "ko": "어떤 거 말하는 거야?",
+        "en": "Which one do you mean?",
+        "ja": "どれのこと？",
+    },
+    "date": {
+        "ko": "며칠로 넣을까?",
+        "en": "What day should I add it for?",
+        "ja": "何日で入れる？",
+    },
+    "time": {
+        "ko": "몇 시로 넣을까?",
+        "en": "What time should I add it for?",
+        "ja": "何時で入れる？",
+    },
+    "postpone": {
+        "ko": "며칠로 미룰까?",
+        "en": "What day should I postpone it to?",
+        "ja": "何日に延期する？",
+    },
+    "change": {
+        "ko": "날짜나 시각을 언제로 바꿀까?",
+        "en": "What day or time should I change it to?",
+        "ja": "いつに変更する？",
+    },
+}
+# 빠진 것이 여럿이거나 다른 것도 물어야 할 때. 짧은 답이 어느 것의 답인지 알 수 없어 묻지 않는다
+_SAY_EACH: dict[Language, str] = {
+    "ko": "이름이나 날짜, 시각이 빠진 건 아직 안 넣었어. 하나씩 다 말해 줘.",
+    "en": "Some are missing a name, day, or time, so tell me those again one at a time.",
+    "ja": "名前や日にち、時間が抜けているものは、一つずつもう一度言ってね。",
+}
+
+
+def missing(result: ActionResult) -> str | None:
+    """말하지 않아 하지 못한 결과면 무엇을 물을지(_QUESTIONS의 키)."""
+    if not _known(result) or result.status != "INVALID":
+        return None
+    key = next((k for end, k in _MISSING if result.text.strip().endswith(end)), None)
+    return result.kind if key == "name" and result.kind in _QUESTIONS else key
+
+
+def asked_question(answer: str) -> str | None:
+    """답이 빠진 것을 되묻는 말로 끝나면 무엇을 물었는지."""
+    return next(
+        (k for k, said in _QUESTIONS.items() if any(_ends(answer, q) for q in said.values())), None
+    )
+
+
+def _ends(answer: str, question: str) -> bool:
+    before = answer.strip().removesuffix(question)
+    return before != answer.strip() and (not before.strip() or before.strip()[-1] in ".!?。！？")
+
+
+def without_question(answer: str) -> str:
+    """되묻는 말을 뺀 앞부분. 한 일만 남는다."""
+    key = asked_question(answer)
+    questions = _QUESTIONS[key].values() if key else ()
+    return next(
+        (answer.strip().removesuffix(q) for q in questions if _ends(answer, q)), answer
+    ).strip()
+
+
 def _known(result: ActionResult) -> bool:
     return result.kind in get_args(ActionKind) and result.status in _LABELS
 
@@ -277,8 +372,15 @@ def fixed_answer(
 ) -> str:
     """결과로 만든 고정 문장. 한국어는 server의 글을 그대로 쓴다."""
     fixed = {"ko": _fixed_ko, "en": _fixed_en, "ja": _fixed_ja}[language]
-    lines = [fixed(r).strip() for r in results]
-    return " ".join([*lines, _TRUNCATED_LINE[language]] if truncated else lines)
+    asks = any(_known(r) and r.status in ("NEEDS_CONFIRM", "AMBIGUOUS") for r in results)
+    left = [key for r in results if (key := missing(r))]
+    one = len(left) == 1 and not asks
+    lines = [_SAY_EACH[language]] if left and not one else []
+    lines += [fixed(r).strip() for r in results if not missing(r)]
+    if truncated:
+        lines.append(_TRUNCATED_LINE[language])
+    # 되묻는 말은 끝에 하나만 둔다
+    return " ".join([*lines, *([_QUESTIONS[left[0]][language]] if one else [])])
 
 
 def direct_answer(
@@ -287,9 +389,10 @@ def direct_answer(
     """모델에 맡기지 않고 바로 보낼 답. 맡겨도 되면 None이다. 채팅과 통화가 함께 쓴다.
 
     되돌린 일은 모델이 반대로 말하기 쉽다("삭제를 되돌렸다"를 "지웠다"로). 두 말 모두 결과에 있는
-    낱말이라 agrees가 가리지 못한다.
+    낱말이라 agrees가 가리지 못한다. 빠진 것을 되묻는 말은 다음 말을 풀 때 그대로 찾아야 해서
+    모델이 바꾸지 못하게 한다. 답변 모델을 기다리는 시간도 없다.
     """
-    if any(r.kind == "UNDO" for r in results):
+    if any(r.kind == "UNDO" or missing(r) for r in results):
         return fixed_answer(results, language, truncated=truncated)
     return None
 
@@ -321,12 +424,14 @@ _CLAIMS = (
 # 한 일을 못 했다고 하는 말. "내일은 못 먹어"처럼 다른 이야기의 부정은 보지 않는다
 _DENIES = re.compile(
     rf"(?:(?:{_DO_KO})\S{{0,2}}|넣|적|지우|빼|옮기|미루|바꾸|고치|되돌리)(?:하|할|지|을)?\S{{0,2}}\s*"
-    r"(?:못|수(?:는|가)?\s*없|안\s*[됐돼])|못\s*(?:했|넣|지웠|뺐|옮|바꿨|고쳤|미뤘)|실패했"
+    r"(?:못|수(?:는|가)?\s*없|안\s*[됐돼])|못\s*(?:했|해|하|넣|지웠|뺐|옮|바꿨|고쳤|미뤘)|실패했"
+    r"|(?:장보기|일정|할\s*일|목록|앱)[^\s.!?]{0,3}\s*(?:[^\s.!?]{1,8}\s){0,3}(?:못|안\s*[돼되]|\S*\s?수\s?(?:는|가)?\s?없)"
     r"|(?:can't|cannot|can not|couldn't|could not|unable to|didn't|failed to|not able to)\s+"
     r"(?:\w+\s+)?(?:add|delete|remove|cancel|move|change|update|mark|check|complete|schedule|save"
     r"|postpone|undo|do)\b"
     r"|(?:追加|登録|削除|完了|変更|修正|キャンセル|入れ|消|書|移|変え|直|外|戻)\S{0,3}"
     r"(?:できな|られな|せな)"
+    r"|(?:買い物|予定|やること|リスト)\S{0,8}(?:できな|できませ)"
 )
 # 하지 않은 일을 알리거나 되묻는 말
 _NOT_DONE_CUE = re.compile(
