@@ -16,6 +16,7 @@ from app.calls.schemas import (
     Interrupt,
     Latency,
     Listening,
+    WebSourcesMessage,
 )
 from app.calls.ticket import CallTicket
 from app.main import app
@@ -26,14 +27,22 @@ PATH = Path(__file__).resolve().parent.parent / "openapi.json"
 # FastAPI는 WebSocket 경로를 OpenAPI에 넣지 않는다. 메시지 스키마를 components.schemas에 두고
 # 태그 설명에서 참조한다 (ADR 0002 §5). 앱 → AI는 검증, AI → 앱은 직렬화 모양이다
 _CALL_IN: list[type[BaseModel]] = [CallTicket, CallContext, CallControl]
-_CALL_OUT: list[type[BaseModel]] = [Listening, Interrupt, Latency, CallSummaryMessage, CallError]
+_CALL_OUT: list[type[BaseModel]] = [
+    Listening,
+    Interrupt,
+    Latency,
+    WebSourcesMessage,
+    CallSummaryMessage,
+    CallError,
+]
 _CALLS_TAG = {
     "name": "calls",
     "description": (
         "AI-06 실시간 통화 WebSocket `/v1/calls` (OpenAPI 경로 없음). 흐름은 "
         "`docs/api/calls-websocket.md`. 티켓 클레임 `CallTicket`, "
         "앱 → AI 텍스트 메시지 `CallContext`(첫 메시지)·`CallControl`, "
-        "AI → 앱 텍스트 메시지 `Listening`·`Interrupt`·`Latency`·`CallSummaryMessage`·`CallError`."
+        "AI → 앱 텍스트 메시지 `Listening`·`Interrupt`·`Latency`·`WebSourcesMessage`·"
+        "`CallSummaryMessage`·`CallError`."
     ),
 }
 
