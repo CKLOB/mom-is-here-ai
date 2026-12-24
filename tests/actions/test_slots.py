@@ -619,3 +619,35 @@ def test_past_day_is_found_without_a_title() -> None:
 )
 def test_done_now_is_kept(message: str, date: str) -> None:
     assert only(message, CLEANED | {"dateText": date}).kind == "COMPLETE_TASK"
+
+
+_DENTIST = [
+    {"role": "user", "content": "내일 3시에 치과 넣어줘"},
+    {"role": "assistant", "content": "내일 오후 3시에 치과 넣어 뒀어."},
+]
+
+
+@pytest.mark.parametrize(
+    "text", ["4시", "4시로", "오늘 4시", "오늘", "2026-12-23", "치과", "아니 4시로 바꿔줘", ""]
+)
+@pytest.mark.parametrize("slot", ["date", "newDate"])
+def test_date_that_was_not_said_is_dropped(slot: str, text: str) -> None:
+    """날짜가 아닌 글자에 모델이 계산한 오늘이 붙으면 다른 날의 일정을 찾지 못한다 (#267)."""
+    draft = UPDATE | {"title": "치과", "newTimeText": "4시"}
+    draft |= {f"{slot}Text": text, slot: "2026-12-23"}
+
+    assert when("아니 4시로 바꿔줘", draft, history=_DENTIST) == (None, None, None, "16:00")
+
+
+@pytest.mark.parametrize(
+    ("message", "text", "expected"),
+    [
+        ("아니 4시로 바꿔줘", "내일", "2026-12-24"),
+        ("크리스마스 회식 4시로 바꿔줘", "크리스마스", "2026-12-25"),
+        ("크리스마스에 있는 회식 4시로 바꿔줘", "크리스마스에", "2026-12-25"),
+    ],
+)
+def test_date_that_was_said_is_kept(message: str, text: str, expected: str) -> None:
+    draft = UPDATE | {"title": "회식", "dateText": text, "date": "2026-12-25", "newTimeText": "4시"}
+
+    assert when(message, draft, history=_DENTIST)[0] == expected

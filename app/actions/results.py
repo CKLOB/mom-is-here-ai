@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field
 
-from app.actions.when import Unclear, day, named_days, weekly_runs, without_weekly
+from app.actions.when import Unclear, day, every, named_days, weekly_runs, without_weekly
 from app.language import Language
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
@@ -736,7 +736,10 @@ _NOT_DONE_CUE = re.compile(
     r"|ない|なかった|ません|いつ|何時"
 )
 _CANCELED = re.compile(r"취소|cancel|キャンセル|取り消")
-_CLAUSE = re.compile(r"[.!?…~。、,\n]+|(?<=고)\s|(?<=는데)\s|(?<=지만)\s|\bbut\b|\band\b|けど")
+_CLAUSE = re.compile(
+    r"[.!?…~。、,\n]+|(?<=고)(?<![일말] 빼고)(?<![일말][은만] 빼고)\s"
+    r"|(?<=는데)\s|(?<=지만)\s|\bbut\b|\band\b|けど"
+)
 _QUOTED = re.compile(r"['\"‘“「『]([^'\"‘’“”「」『』]+)['\"’”」』]")
 
 
@@ -777,6 +780,8 @@ def _wrong_when(clause: str, done: Sequence[str], today: dt.date) -> bool:
     # "매주 화요일, 목요일"의 요일은 날짜가 아니다 (#258)
     weekly = frozenset().union(*(run for t in texts for run in weekly_runs(t)))
     if weekly and not named_days(spoken) <= weekly | {d.weekday() for d in days if d}:
+        return True
+    if 0 < len(weekly) < 7 and every(without_weekly(spoken)) == 1:
         return True
     if said and None not in days and said not in days:
         return True

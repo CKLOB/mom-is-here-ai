@@ -1417,7 +1417,7 @@
               }
             ],
             "title": "Repeatdays",
-            "description": "며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7). weekdays가 있으면 없다"
+            "description": "며칠마다 반복하는지. ADD_TASK와 UPDATE_TASK에서 반복을 말했을 때만 있다 (매주는 7). weekdays가 있으면 없다"
           },
           "weekdays": {
             "anyOf": [
@@ -1441,7 +1441,7 @@
               }
             ],
             "title": "Weekdays",
-            "description": "매주 반복하는 요일. 월요일부터 차례대로다. ADD_TASK에서 요일을 말한 반복이면 있다. 이때 date는 언제부터인지 따로 말했을 때만 있고 이 요일 가운데 하나다"
+            "description": "매주 반복하는 요일. 월요일부터 차례대로다. ADD_TASK에서 요일을 말한 반복이면 있다. 이때 date는 언제부터인지 따로 말했을 때만 있고 이 요일 가운데 하나다. UPDATE_TASK에서는 바꾼 뒤의 요일 전체다. 일부만 더하거나 빼는 말이면 없다"
           },
           "location": {
             "anyOf": [
