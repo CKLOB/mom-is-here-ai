@@ -25,6 +25,7 @@ from app.actions.device import device_kind
 from app.actions.orders import may_be_order, names_list, tells_news
 from app.actions.results import mentions
 from app.calls import turn_end
+from app.calls.phone import vet_numbers
 from app.chat.schemas import CustomPersona
 from app.config import Settings
 from app.life import LifeContext
@@ -130,7 +131,10 @@ _SOMEWHERE = re.compile(
     r"|\b(?:near|nearby|nearest|around here|over there)\b|近く|(?:こ|そ|あそ)こ"
 )
 # 웹에 적힌 번호는 사기 번호일 수 있다
-_PHONE = re.compile(r"전화\s?번호|연락처|\bphone number\b|電話番号")
+_PHONE = re.compile(
+    r"전화\s?번호|연락처|(?:대표|고객\s?센터|상담|문의)\s?(?:전화|번호)"
+    r"|\b(?:phone|telephone|contact) number\b|\bhotline\b|\bcall cent(?:er|re)\b|電話番号|連絡先"
+)
 _YOU = re.compile(r"(?<![가-힣])(?:너|넌|네가|니가)(?![가-힣])|\bare you\b|あなた|お前")
 # 이 낱말들만 남으면 무엇을 찾을지 알 수 없다
 _NOT_TOPIC = re.compile(
@@ -204,7 +208,7 @@ def plan_search(message: str, names: Sequence[str] = ()) -> Query | None:
     ponytail: "민수 남산타워 몇 시까지 해?"처럼 아무 표시 없이 부른 처음 보는 이름은 남는다. 이름
     사전을 두지 않으면 "성심당"과 가를 수 없다.
     """
-    if _PHONE.search(message) or device_kind(message):
+    if _PHONE.search(message.casefold()) or device_kind(message):
         return None
     # 마디로 나누면 주소와 번호가 잘려 알아보지 못하므로 먼저 뺀다
     clauses = [c for c in _CLAUSE.split(_without_contacts(message)) if c.strip()]
@@ -299,6 +303,16 @@ _INSTRUCTIONS = (
 _UTM = re.compile(r"(?<=[?&])utm_source=openai&|[?&]utm_source=openai(?=$|#)")
 
 
+def _without_phones(text: str) -> str:
+    """웹의 전화번호를 뺀다. 사기 번호일 수 있어 채팅과 통화의 답변 모델에 보이지 않는다. 숫자로 쓴
+    번호는 그 자리만, 말로 풀어 쓴 번호와 1588 같은 번호는 그 문장을 뺀다."""
+    for pii in reversed(find_pii(text, overseas=True)):
+        if pii.type == "phone":
+            text = text[: pii.start] + text[pii.end :]
+    sentences = re.split(r"(?<=[.!?。？！])(?=\s)|(?=\n)", text)
+    return "".join(s for s in sentences if vet_numbers(s) is not None)
+
+
 def _page(annotation: Any) -> WebPage | None:
     if not isinstance(annotation, dict) or annotation.get("type") != "url_citation":
         return None
@@ -312,7 +326,9 @@ def _page(annotation: Any) -> WebPage | None:
         return None
     if parts.scheme not in ("http", "https") or not host or parts.username is not None:
         return None
-    name = clean_user_text(title, max_length=_MAX_TITLE) if isinstance(title, str) else ""
+    # 제목도 답변 모델이 본다
+    title = _without_phones(without_links(title)) if isinstance(title, str) else ""
+    name = clean_user_text(title, max_length=_MAX_TITLE)
     return WebPage(title=name or host, url=_UTM.sub("", url))
 
 
@@ -334,7 +350,9 @@ def _read(body: Any) -> Found | None:
         for annotation in part.get("annotations") or []:
             if page := _page(annotation):
                 pages.setdefault(page.url, page)
-    facts = clean_user_text(without_links(text), max_length=_MAX_FACTS, multiline=True)
+    facts = clean_user_text(
+        _without_phones(without_links(text)), max_length=_MAX_FACTS, multiline=True
+    )
     if not pages or not facts or "NOT_FOUND" in facts:
         return None
     return Found(facts, [*pages.values()][:_MAX_SOURCES])
@@ -430,9 +448,12 @@ def web_prompt(found: Found | None, *, aloud: bool = False) -> str:
 
 
 _MD_LINK = r"\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)"
+# 끝 이름(.shop, .ly)을 다 적지 않고 소문자 두 글자 이상이면 주소로 본다. "11.The"는 아니다
 _ADDRESS = (
     r"(?:https?://|www\.)[^\s<>\]\"'가-힣ぁ-んァ-ヶ一-龥]+"
-    r"|(?<![\w@.])(?:[a-z0-9-]+\.)+(?:com|net|org|kr|jp|io|gov|edu|info|co)(?:/[^\s<>()가-힣]*)?(?![a-z0-9])"
+    r"|(?<![\w@.-])(?:(?:[a-z0-9-]+\.)+(?:com|net|org|kr|jp|io|gov|edu|info|co|(?-i:[a-z]{2,24}))"
+    r"(?![a-z0-9-])|(?:[a-z0-9가-힣-]+\.)+한국(?=[/\s).,?!]|에서|$))"
+    r"(?::\d+)?(?:[/?#][^\s<>()가-힣]*)?"
 )
 # "([a.kr](https://a.kr), [b.kr](https://b.kr))"
 _CITED = re.compile(rf"\s*\((?:{_MD_LINK}[,;\s]*)+\)")
