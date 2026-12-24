@@ -1076,7 +1076,8 @@ def _repeating(draft: CommandDraft, message: str) -> CommandDraft:
     return draft
 
 
-_ADDS = ("ADD_EVENT", "ADD_TASK", "ADD_SHOPPING", "ADD_PANTRY")
+# 습관을 말하기만 했으면 바꾸지 않는 목록. 나머지 종류는 asked_for가 시킨 말인지 본다
+_LISTS = ("_EVENT", "_TASK", "_SHOPPING", "_PANTRY")
 
 
 def _is_unasked(kind: ActionKind, req: PlanRequest) -> bool:
@@ -1177,10 +1178,12 @@ def plan(
         if not answers and _is_unasked(draft.kind, req):
             continue
         # 물은 말에 답한 것("3시에 가")과 확인을 기다리는 일을 고친 것은 시킨 말이다
-        if draft.kind in _ADDS and not (follow or again or asking):
+        if draft.kind.endswith(_LISTS) and not (follow or again or asking):
             others = [t for t in titles if t != without_repeat(draft.title)]
-            habit = draft.kind in ("ADD_SHOPPING", "ADD_PANTRY")
-            if only_tells(req.message, draft.title, others, habit=habit):
+            # "우유 사", "설거지 방금 다 햇어"는 시키거나 알린 말일 수 있다. 되풀이할 때만 막는다
+            habit = draft.kind not in ("ADD_EVENT", "ADD_TASK")
+            done = draft.kind in ("COMPLETE_TASK", "CHECK_SHOPPING")
+            if only_tells(req.message, draft.title, others, habit=habit, done=done):
                 continue
         if drafted == "CONFIRM" and shared and yes_then(req.message) != "also":
             continue
