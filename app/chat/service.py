@@ -1193,6 +1193,8 @@ def chat(
     pages: list[WebPage] = []
     if web and query and not results and harmed is None and (query.sure or web.needed(query.text)):
         # 스레드에서 도는 동기 함수라 여기서 이벤트 루프를 따로 돌린다. 그래야 전체 시간이 지켜진다
+        # ponytail: DNS 조회가 멈추면 asyncio.run이 그 스레드를 기다려 8초를 넘을 수 있다. 로그에
+        # 보이면 따로 둔 스레드의 result(timeout)으로 바꾼다
         found = asyncio.run(web.find(query.text, CHAT_SECONDS))
         pages = found.sources if found else []
         told = (*told, web_prompt(found))
