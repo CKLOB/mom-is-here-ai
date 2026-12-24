@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import httpx
 
 from app.config import Settings
+from app.privacy import redact
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ def _post(key: str, text: str, question: Question) -> dict[str, Any]:
     return {
         "url": URL,
         "headers": {"Authorization": f"Bearer {key}"},
-        "json": {"model": MODEL, **decision({"user_so_far": text}, question)},
+        "json": {"model": MODEL, **decision({"user_so_far": redact(text)}, question)},
     }
 
 
