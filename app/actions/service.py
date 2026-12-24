@@ -538,7 +538,7 @@ def _of_follow_up(follow: FollowUp, commands: list[ActionCommand]) -> list[Actio
         c
         for c in commands
         if c.kind in follow.kinds
-        and not (c.title and squeezed(c.title) in done)
+        and not (c.title and squeezed(c.title) in done and squeezed(c.title) not in follow.items)
         and not (follow.named and not mentions(c.title or "", follow.said))
     ]
     # 때를 하나만 답했는데 명령이 여럿이면 어느 것의 때인지 모른다
@@ -574,6 +574,12 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
     if follow:
         req = req.model_copy(update={"message": follow.message, "history": follow.history})
     out = llm(_SYSTEM, _prompt(req, now, follow.note if follow else ""))
+    # 모델이 딴 이야기를 듣고 앞 요청을 되살리거나 이미 한 일을 다시 내면 이번 말에 그 이름이 없다
+    revives = asking and not follow
+    if follow and follow.own != follow.message:
+        revives = True
+        # 이미 한 일의 수량과 때가 새 일에 붙지 않게 이번 말에서만 찾는다
+        req = req.model_copy(update={"message": follow.own, "history": []})
     if out is None:
         raise ProblemError(
             502, "UPSTREAM_INVALID_RESPONSE", "말을 명령으로 바꾸지 못했습니다.", retryable=True
@@ -602,8 +608,7 @@ def plan(req: PlanRequest, llm: Llm, is_order: IsOrder | None = None) -> PlanRes
             continue
         if draft.kind == "CONFIRM" and hesitates(req.message):
             continue
-        if asking and not follow and draft.title and not mentions(draft.title, req.message):
-            # 답이 아닌 말을 듣고 모델이 앞 요청을 되살린 것이다
+        if revives and draft.title and not mentions(draft.title, req.message):
             continue
         if follow and follow.moves:
             draft = _moved(draft, follow.said)

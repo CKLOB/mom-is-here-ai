@@ -457,6 +457,14 @@ CASES: tuple[Case, ...] = (
     ),
     Case("이어 말하기", "en", "and eggs", (_c("ADD_SHOPPING", "eggs"),), history=_MILK_ADDED),
     Case("이어 말하기", "ja", "卵も", (_c("ADD_SHOPPING", "卵"),), history=_MILK_ADDED),
+    Case("이어 말하기", "ko", "딸기우유도", (_c("ADD_SHOPPING", "딸기우유"),), history=_MILK_ADDED),
+    Case(
+        "이어 말하기",
+        "ko",
+        "두부도",
+        (_c("ADD_SHOPPING", "두부"),),
+        history=(*_MILK_ADDED, ("user", "계란도"), ("assistant", "장보기에 '계란'을 추가했어요.")),
+    ),
     # 되물은 뒤의 딴 이야기
     Case("아님", "ko", "세 시에 비 온대", history=_NO_TIME),
     Case("아님", "ko", "나 세 시까지 잤어", history=_NO_TIME),

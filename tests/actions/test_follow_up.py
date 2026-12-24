@@ -365,3 +365,77 @@ def test_plan_request_is_unchanged_without_a_question() -> None:
     model = Model()
     plan(PlanRequest.model_validate(req("우유 추가해줘").model_dump()), model)
     assert "빠진 것" not in model.calls[0][1]
+
+
+# --- 여러 번 이어 말하기 ---
+
+
+ADD_MILK = "우유 장보기에 넣어줘"
+DONE = "장보기에 넣어 뒀어."
+
+
+def shopping(*titles: str, **said: str) -> list[dict[str, Any]]:
+    return [{"kind": "ADD_SHOPPING", "title": t} | said for t in titles]
+
+
+def test_the_model_sees_the_first_order_and_the_last_words_together() -> None:
+    model = Model(*shopping("우유", "두부"))
+    before = talk("안녕", "안녕!", ADD_MILK, DONE, "계란도", DONE)
+
+    [command] = plan(req("두부도", history=before), model).commands
+
+    prompt = model.calls[-1][1]
+    # 이미 한 우유는 모델이 다시 내도 버린다
+    assert command.title == "두부"
+    assert f"<이번말>\n{ADD_MILK}\n두부도\n</이번말>" in prompt
+    assert "사용자: 안녕" in prompt and "계란도" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("order", "message", "new"),
+    [
+        (ADD_MILK, "딸기우유도", "딸기우유"),
+        ("딸기우유 장보기에 넣어줘", "우유도", "우유"),
+        (ADD_MILK, "그리고 저지방 우유", "저지방 우유"),
+        ("Add milk to my shopping list", "oat milk too", "oat milk"),
+        ("牛乳を買い物リストに入れて", "豆乳も", "豆乳"),
+        ("卵を買い物リストに入れて", "卵豆腐も", "卵豆腐"),
+    ],
+)
+def test_only_the_new_item_is_left_when_names_overlap(order: str, message: str, new: str) -> None:
+    old = next(t for t in ("딸기우유", "우유", "milk", "牛乳", "卵") if t in order)
+
+    for drafts in (shopping(old, new), shopping(new), shopping(old)):
+        titles = [c.title for c in follow(message, talk(order, DONE), *drafts)]
+        assert titles == [d["title"] for d in drafts if d["title"] == new]
+
+
+def test_items_go_on_after_an_answered_question() -> None:
+    no_name = asked(invalid("이름을 알려 주세요.", "ADD_SHOPPING"))
+    history = talk("장보기에 넣어줘", no_name, "우유", DONE, "계란도", DONE)
+
+    assert [c.title for c in follow("두부도", history, *shopping("우유", "계란", "두부"))] == [
+        "두부"
+    ]
+
+
+def test_values_of_the_first_order_are_not_given_to_the_new_one() -> None:
+    history = talk("우유 두 개 장보기에 넣어줘", DONE)
+    [eggs] = follow("계란도", history, *shopping("계란", quantity="두 개"))
+    assert (eggs.title, eggs.quantity) == ("계란", None)
+
+    history = talk("내일 세 시에 미용실 일정 넣어줘", "넣어 뒀어.")
+    dentist = {"kind": "ADD_EVENT", "title": "치과", "dateText": "내일", "timeText": "세 시"}
+    [event] = follow("치과도", history, SALON_AT, dentist)
+    assert (event.title, event.date, event.time) == ("치과", None, None)
+
+    # 그러면 server가 묻고, 답은 새 일의 것이다
+    history += talk("치과도", asked(NO_DATE), "모레", asked(NO_TIME))
+    dentist |= {"dateText": "모레", "timeText": "네 시"}
+    [event] = follow("네 시", history, SALON_AT, dentist)
+    assert (event.title, str(event.date), event.time) == ("치과", "2026-12-25", "16:00")
+
+
+def test_duty_and_reported_words_are_not_more_items() -> None:
+    for message in ("그리고 계란 사야돼", "그리고 엄마가 계란 사오래"):
+        assert follow(message, talk(ADD_MILK, DONE), *shopping("우유", "계란")) == []

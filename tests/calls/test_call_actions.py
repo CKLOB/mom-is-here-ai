@@ -1009,3 +1009,34 @@ def test_same_order_before_hearing_the_result_is_not_sent_twice(
     # 다 듣기 전에 다시 시킨 말에는 한 일을 말해 준다. 들은 뒤에 또 시키면 한 번 더 한다
     assert r.interrupted == cut and [at for at, _ in r.acted] == [1.1, 14.1]
     assert len(r.spoken) == 4 and all("우유" in said for said in r.spoken[1:])
+
+
+def test_items_said_one_after_another_are_each_sent_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    def model(_: str, prompt: str) -> actions.PlanDraft:
+        # 합친 말의 앞줄에 있는 우유도 함께 내는 모델
+        message = prompt.rsplit("<이번말>\n", 1)[1].split("\n</이번말>")[0]
+        titles = [t for t in ("우유", "계란", "딸기우유") if t in message]
+        return actions.PlanDraft(
+            commands=[actions.CommandDraft(kind="ADD_SHOPPING", title=t) for t in titles]
+        )
+
+    def added(title: str) -> ActionResult:
+        return result("ADD_SHOPPING", "DONE", f"장보기에 '{title}'를 추가했어요.")
+
+    planned: dict[str, list[str | None]] = {}
+
+    def plan(req: PlanRequest) -> PlanResponse:
+        made = actions.plan(req, model)
+        planned[req.message] = [c.title for c in made.commands]
+        return made
+
+    r = order(
+        monkeypatch,
+        [(1.0, ORDER), (5.0, "계란도"), (9.0, "딸기우유도")],
+        plan=plan,
+        acts=[(0.0, [added(t)]) for t in ("우유", "계란", "딸기우유")],
+        replies=[f"{t} 장보기에 넣어 뒀어." for t in ("우유", "계란", "딸기우유")] * 3,
+        end=14,
+    )
+    assert planned == {ORDER: ["우유"], "계란도": ["계란"], "딸기우유도": ["딸기우유"]}
+    assert kinds(r) == [["ADD_SHOPPING"]] * 3
