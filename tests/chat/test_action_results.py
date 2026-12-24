@@ -9,6 +9,7 @@ from app.chat import service
 from app.chat.schemas import ChatDelta, ChatDone, ChatRequest
 from app.chat.service import TaskList
 from app.errors import ProblemError
+from app.life import CAN_CHANGE
 from app.safety import SELF_HARM_RULE
 
 ADDED = {"kind": "ADD_SHOPPING", "status": "DONE", "text": "장보기에 '우유'를 추가했어요"}
@@ -208,3 +209,23 @@ def test_undo_answer_keeps_the_emergency_notice() -> None:
     text, _ = chat.ask(undone, message="방금 거 취소해줘. 가스 냄새가 심하게 나")
 
     assert "119" in text
+
+
+def test_missing_time_is_asked_without_the_model() -> None:
+    no_time = {"kind": "ADD_EVENT", "status": "INVALID", "text": "시각을 알려 주세요."}
+    chat = Chat("일정은 못 넣어.")
+
+    assert chat.ask(no_time, message="내일 미용실 넣어줘")[0] == "몇 시로 넣을까?"
+    assert chat.system == ""
+
+
+def test_chat_that_can_change_the_app_does_not_say_it_cannot() -> None:
+    chat = Chat("응.")
+    body = ChatRequest.model_validate({"message": "우유 넣었어?", "style": "gentle"})
+
+    list(service.chat(body, lambda q: [], chat.stream, chat.extract, can_change=True))
+    assert CAN_CHANGE in chat.system
+    list(service.chat(body, lambda q: [], chat.stream, chat.extract))
+    assert CAN_CHANGE not in chat.system
+    chat.ask(ADDED)
+    assert CAN_CHANGE not in chat.system
