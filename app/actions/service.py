@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from pydantic import create_model
 
 from app import llm as llms
-from app.actions.device import asked_app, replaces
+from app.actions.device import asked_app, only_app_name, replaces
 from app.actions.follow_up import FollowUp, follow_up, is_asking
 from app.actions.groups import (
     NO_GROUPS,
@@ -55,7 +55,18 @@ from app.actions.orders import (
     yes_then,
 )
 from app.actions.results import DEVICE, SHARED, ActionKind, BaseKind, mentions, squeezed
-from app.actions.said import month_day, own_item, own_name, own_text, own_title, own_words, won
+from app.actions.said import (
+    ja_quote,
+    month_day,
+    own_item,
+    own_name,
+    own_quote,
+    own_text,
+    own_title,
+    own_words,
+    same_name,
+    won,
+)
 from app.actions.schemas import ActionCommand, ActionDevice, PlanRequest, PlanResponse
 from app.actions.slots import Slot, Split, Spoken, beside, heard, is_that_time, split
 from app.actions.when import (
@@ -510,15 +521,20 @@ class _Reader:
 
     def _who(self) -> str | None:
         name = re.sub(r"(?:한테|에게|께)$", "", self._draft.person.strip())
+        if name.endswith("に") and not own_name(f"{name}に", self._spoken):
+            # "ミカに"의 조사다. "くにに"라고 했으면 "くに"가 이름이다
+            name = name.removesuffix("に")
         if _SOMEONE.fullmatch(name.casefold()) or _PHONE_NUMBER.search(re.sub(r"[\s-]", "", name)):
             return None
         return own_name(name, self._spoken)
 
-    def _sms(self) -> str | None:
+    def _sms(self, name: str | None) -> str | None:
         """보낼 문자. 사용자가 하지 않은 말이 있으면 비워 server가 다시 묻게 한다."""
         body = self._draft.body
         if asked_for("SEND_SMS", body):
             return None
+        if name and (quote := ja_quote(name, self._spoken)):
+            return own_quote(body, quote)
         spoken = _CORRECTS.sub("", self._spoken)
         return own_text(body, spoken) or own_text(body, _FOR_ME.sub("줘라고", spoken))
 
@@ -540,6 +556,8 @@ class _Reader:
         d = self._draft
         for text, much, options in d.menus or (((d.title, d.quantity, ()),) if d.title else ()):
             made = own_item(text, much, self._spoken)
+            if made and same_name(made[0], d.store):
+                continue  # 모델이 "할매집에서 배달 시켜 줘"의 가게를 메뉴로도 냈다
             if made and (name := own_words(made[0], self._spoken)):
                 said = [o for o in (own_words(o, self._spoken) for o in options) if o]
                 items.append(
@@ -558,7 +576,8 @@ class _Reader:
         if d.kind in ("SET_ALARM", "CANCEL_ALARM"):
             values = {"am_pm_unclear": unclear or None}
         elif d.kind in ("SEND_SMS", "CALL_CONTACT"):
-            values = {"name": self._who(), "body": self._sms() if d.kind == "SEND_SMS" else None}
+            name = self._who()
+            values = {"name": name, "body": self._sms(name) if d.kind == "SEND_SMS" else None}
         elif d.kind == "OPEN_APP":
             app = asked_app(d.app, self._message)
             values = {"app": app}
@@ -568,7 +587,8 @@ class _Reader:
                 train = self._train()
                 values["train"] = train if any(train.values()) else None
             else:
-                values["query"] = own_words(d.query or d.title, spoken)
+                query = d.query or d.title
+                values["query"] = None if only_app_name(query, app) else own_words(query, spoken)
         elif d.kind == "FILL_DELIVERY_CART":
             values = {"store": own_words(d.store, spoken), "items": self._items() or None}
         return values if any(values.values()) else None

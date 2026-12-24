@@ -560,3 +560,98 @@ def test_long_words_do_not_hang() -> None:
         for kind in kinds_of(ON):
             service._is_unasked(kind, req)
     assert time.monotonic() - started < 3
+
+
+# --- 운영 모델이 실제로 낸 것 (2026-12-24) ---
+
+
+def device(message: str, draft: dict[str, Any], **rest: Any) -> Any:
+    [command] = run(message, draft, **rest)
+    return command.get("device")
+
+
+@pytest.mark.parametrize(
+    ("menus", "items"),
+    [
+        ("할매집", None),
+        ("할매 집", None),
+        (["할매집", "김치찌개"], [{"name": "김치찌개"}]),
+        ("할매집 김치찌개", [{"name": "할매집 김치찌개"}]),
+    ],
+)
+def test_store_is_not_a_menu(menus: Any, items: Any) -> None:
+    """가게를 메뉴로 담지 않고, 비워서 메뉴를 묻게 한다."""
+    said = "할매집에서 배달 시켜 줘" if items is None else "할매집에서 할매집 김치찌개 시켜 줘"
+    got = device(said, {"kind": "FILL_DELIVERY_CART", "store": "할매집", "menu": menus})
+    assert got == {"store": "할매집"} | ({"items": items} if items else {})
+
+
+@pytest.mark.parametrize(
+    ("message", "app", "query", "kept"),
+    [
+        ("유튜브 틀어 줘", "VIDEO", "유튜브", None),
+        ("유튜브 앱 열어 줘", "VIDEO", "유튜브 앱", None),
+        ("유튜브를 틀어 줘", "VIDEO", "유튜브를", None),
+        ("쿠팡에서 뭐 좀 찾아 줘", "SHOPPING", "쿠팡에서", None),
+        ("ユーチューブを開いて", "VIDEO", "ユーチューブを", None),
+        ("Open YouTube", "VIDEO", "YouTube", None),
+        ("ユーチューブを開いて", "VIDEO", "ユーチューブ", None),
+        ("쿠팡 열어 줘", "SHOPPING", "쿠팡", None),
+        ("지도 열어 줘", "MAP_SEARCH", "지도", None),
+        ("네이버 지도 열어 줘", "MAP_SEARCH", "네이버 지도", None),
+        ("지도에서 약국 찾아 줘", "MAP_SEARCH", "약국", "약국"),
+        ("유튜브에서 김치찌개 영상 찾아 줘", "VIDEO", "김치찌개 영상", "김치찌개 영상"),
+        # 다른 앱의 이름은 찾을 말이다
+        ("쿠팡에서 지도 찾아 줘", "SHOPPING", "지도", "지도"),
+        ("유튜브에서 쿠팡 찾아 줘", "VIDEO", "쿠팡", "쿠팡"),
+    ],
+)
+def test_name_of_the_app_is_not_something_to_find(
+    message: str, app: str, query: str, kept: str | None
+) -> None:
+    expected = {"app": app} | ({"query": kept} if kept else {})
+    assert device(message, {"kind": "OPEN_APP", "app": (query, app), "query": query}) == expected
+    # 모델이 이름 칸에 넣어도 같다
+    assert device(message, {"kind": "OPEN_APP", "app": (query, app), "title": query}) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "body", "kept"),
+    [
+        ("ミカに遅れるってSMS送って", "遅れる", "遅れる"),
+        ("ミカに遅れるってSMS送って", "遅れるって", "遅れる"),
+        ("ミカに遅れるってSMS送って", "遅れる。", "遅れる。"),
+        ("ミカに今日は遅れるってメッセージ送って", "今日は遅れる", "今日は遅れる"),
+        ("ミカにSMSで遅れるって送って", "遅れる", "遅れる"),
+        ("遅れるってミカにSMS送って", "遅れる", "遅れる"),
+        # 뜻이 바뀌거나 빠진 글
+        ("ミカに遅れるってSMS送って", "遅れない", None),
+        ("ミカに遅れるってSMS送って", "遅れた", None),
+        ("ミカに遅れるってSMS送って", "遅れる？", None),
+        ("ミカに遅れるってSMS送って", "ごめん、遅れる", None),
+        ("ミカに遅れないってSMS送って", "遅れる", None),
+        ("ミカに今日は遅れるってSMS送って", "遅れる", None),
+        ("ミカに遅れるかもってSMS送って", "遅れる", None),
+        ("ミカに行けないかもしれないってSMS送って", "行けない", None),
+    ],
+)
+@pytest.mark.parametrize("person", ["ミカ", "ミカに"])
+def test_japanese_text_is_only_what_was_said(
+    message: str, body: str, kept: str | None, person: str
+) -> None:
+    got = device(message, {"kind": "SEND_SMS", "person": person, "body": body})
+    assert got == {"name": "ミカ"} | ({"body": kept} if kept else {})
+
+
+def test_name_that_ends_like_a_particle_is_kept() -> None:
+    draft = {"kind": "SEND_SMS", "person": "くに", "body": "遅れる"}
+    got = device("くにに遅れるってSMS送って", draft)
+    assert got == {"name": "くに", "body": "遅れる"}
+
+
+@pytest.mark.parametrize("kind", ["SEND_SMS", "ASK_PARENT", "ANSWER_PARENT", "ADD_TASK"])
+def test_english_text_to_mom_is_never_dropped_by_the_code(kind: str) -> None:
+    """운영 모델로 세 번 가운데 한 번 비었다. 모델이 무엇이든 냈으면 문자가 된다."""
+    draft = {"kind": kind, "person": "Mom", "body": "I'll be late"}
+    [got] = run("Text Mom that I'll be late", draft, groups=WITH_PARENT)
+    assert (got["kind"], got["device"]) == ("SEND_SMS", {"name": "Mom", "body": "I'll be late"})

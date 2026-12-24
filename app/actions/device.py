@@ -122,6 +122,13 @@ _APPS: dict[str, re.Pattern[str]] = {
         rf"|(?:地図|近く).{{0,40}}(?:探し|検索し|調べ|開い|見せ){_JA}"
     ),
 }
+# 찾을 말이 아니라 여는 앱을 부른 말. 앱마다 달라 "쿠팡에서 지도 찾아 줘"의 "지도"는 남는다
+_APP_NAMES = {
+    "VIDEO": r"유튜브|동영상|영상|youtube|videos?|ユーチューブ|動画",
+    "SHOPPING": r"네이버|쿠팡|쇼핑|11번가|지마켓|옥션|아마존|amazon|shopping"
+    r"|アマゾン|ショッピング|通販",
+    "MAP_SEARCH": r"네이버|카카오|구글|google|지도|맵|maps?|地図|グーグル|マップ",
+}
 # 다른 사람이 늘 하는 일을 말했다: "엄마가 아침마다 깨워 줘". "아프다고"처럼 옮길 말의 앞은 아니다
 _THEY_DO = re.compile(
     r"(?<![가-힣])(?:엄마|아빠|친구|동생|언니|오빠|누나|형|남편|아내|할머니|할아버지|룸메|선배|후배|이모|삼촌)"
@@ -186,6 +193,16 @@ def asked_app(app: str, message: str) -> str | None:
     """열 앱. 모델이 고른 app이 말과 맞지 않으면 말에서 찾는다."""
     said = [a for s in _sentences(message) for a in _apps_in(s)]
     return app if app in said else next(iter(said), None)
+
+
+def only_app_name(text: str, app: str | None) -> bool:
+    """찾을 말 자리에 앱의 이름만 있는지."""
+    names = _APP_NAMES.get(app or "")
+    return bool(names) and bool(
+        re.fullmatch(
+            rf"(?:\s*(?:{names}|앱|어플|apps?|アプリ))+(?:을|를|에서|を|で)?\s*", plain(text)
+        )
+    )
 
 
 def device_kind(message: str) -> DeviceKind | None:

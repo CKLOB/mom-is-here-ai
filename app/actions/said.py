@@ -234,6 +234,37 @@ def own_words(text: str, spoken: str) -> str | None:
     return text if text and all(own_name(w, spoken) for w in text.split()) else None
 
 
+_SMS_JA = r"(?:sms|ショートメール|メッセージ|メール)"
+
+
+def ja_quote(name: str, spoken: str) -> str | None:
+    """ "ミカに遅れるってSMS送って"에서 옮겨 달라고 한 말("遅れる"). 그런 말이 아니면 None이다.
+
+    일본어는 띄어 쓰지 않아 own_text가 받는 사람과 보낼 글을 나누지 못한다.
+    """
+    to = rf"{re.escape(_plain(name))}(?:さん|ちゃん|くん|君|様)?(?:に|へ)[、,\s]*"
+    said = rf"(?:って|と)[、,\s]*(?:{_SMS_JA}|送)"
+    found = re.findall(
+        rf"{to}(?:{_SMS_JA}[でに]?[、,\s]*)?(.+?){said}|^(.+?)(?:って|と)[、,\s]*{to}(?:{_SMS_JA}|送)",
+        _plain(spoken),
+        re.MULTILINE,
+    )
+    return next(filter(None, found[-1])) if found else None
+
+
+def own_quote(text: str, quote: str) -> str | None:
+    """옮겨 달라고 한 말과 똑같은 글. 끝에 남은 "って"만 뗀다. 말끝도 고치지 않는다."""
+    if _flat(text) == _flat(quote) + "って":
+        text = re.sub(r"って\W*$", "", text.strip())
+    asks = text.rstrip().endswith(("?", "？")) and not quote.rstrip().endswith("?")
+    same = _flat(text) == _flat(quote) and not asks
+    return clean_user_text(text, max_length=_MAX_BODY, multiline=True) or None if same else None
+
+
+def same_name(a: str, b: str) -> bool:
+    return _flat(a) == _flat(b)
+
+
 def _flat(text: str) -> str:
     return "".join(w.text for w in _words(text))
 
