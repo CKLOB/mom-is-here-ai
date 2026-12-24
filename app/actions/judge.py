@@ -66,13 +66,20 @@ def _request(key: str, message: str, asked: turn_end.Question) -> float | str:
         return turn_end.ask(http, key, message, asked, _REQUEST_SECONDS)
 
 
-def probability(settings: Settings, message: str, wait: float = WAIT_SECONDS) -> float | None:
-    """앱을 바꾸라는 말일 확률. 키가 없거나 늦거나 실패하면 None이다."""
+def probability(
+    settings: Settings,
+    message: str,
+    wait: float = WAIT_SECONDS,
+    asked: turn_end.Question | None = None,
+) -> float | None:
+    """앱을 바꾸라는 말일 확률. asked가 있으면 그 물음의 확률이다. 키가 없거나 늦거나 실패하면
+    None이다."""
     if not settings.opengateway_api_key:
         return None
     started = time.perf_counter()
     key = settings.opengateway_api_key.get_secret_value()
-    request = _POOL.submit(_request, key, message, question(settings.action_groups))
+    asked = asked or question(settings.action_groups)
+    request = _POOL.submit(_request, key, message, asked)
     try:
         result = request.result(wait)
     except FutureTimeout:
@@ -80,10 +87,11 @@ def probability(settings: Settings, message: str, wait: float = WAIT_SECONDS) ->
         request.cancel()
         result = "timeout"
     ms = round((time.perf_counter() - started) * 1000)
+    name = "명령" if asked.name == IS_ORDER.name else asked.name
     if isinstance(result, str):
-        logger.warning("명령 판단 실패 %dms %s", ms, result)
+        logger.warning("%s 판단 실패 %dms %s", name, ms, result)
         return None
-    logger.info("명령 판단 %dms p=%.3f", ms, result)
+    logger.info("%s 판단 %dms p=%.3f", name, ms, result)
     return result
 
 
