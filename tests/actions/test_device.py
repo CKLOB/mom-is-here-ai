@@ -672,3 +672,11 @@ def test_english_text_to_mom_is_never_dropped_by_the_code(kind: str) -> None:
     draft = {"kind": kind, "person": "Mom", "body": "I'll be late"}
     [got] = run("Text Mom that I'll be late", draft, groups=WITH_PARENT)
     assert (got["kind"], got["device"]) == ("SEND_SMS", {"name": "Mom", "body": "I'll be late"})
+
+
+def test_model_is_told_that_a_text_to_a_parent_is_a_text() -> None:
+    """문자와 부모님 질문의 설명이 서로 미루면 모델이 빈 목록을 낸다. 폰의 일을 켰을 때만 알린다."""
+    [line] = [s for s in system_prompt(WITH_PARENT).splitlines() if s.startswith("- SEND_SMS")]
+    assert "text" in line and "엄마나 아빠에게" in line
+    off = system_prompt(frozenset({"parent"}))
+    assert "SEND_SMS" not in off and "엄마나 아빠에게" not in off
