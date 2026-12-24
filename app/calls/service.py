@@ -28,10 +28,12 @@ from anthropic.types import MessageParam
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from app.actions.device import device_kind
 from app.actions.follow_up import follow_up
 from app.actions.orders import is_clear_order
 from app.actions.results import (
     CHECK_APP_LINE,
+    DEVICE,
     SHARED,
     ActionResult,
     asked_question,
@@ -43,7 +45,7 @@ from app.actions.results import (
     without_question,
 )
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
-from app.calls.act import NOT_DONE, Act, names, readable, tells
+from app.calls.act import NOT_DONE, Act, ReadResult, names, readable, tells
 from app.calls.lookup import LookUp
 from app.calls.memo import CallMemo, keep
 from app.calls.phone import ALLOWED, about_phone, known_numbers, to_digits, vet_numbers
@@ -52,6 +54,7 @@ from app.calls.schemas import (
     CallControl,
     CallError,
     CallSummaryMessage,
+    DeviceMessage,
     Interrupt,
     Latency,
     Listening,
@@ -163,6 +166,10 @@ class CallDeps:
     act: Act | None = None
     # 말로 바꿀 수 있는 것을 답변 모델에 알리는 규칙
     can_change: str = CAN_CHANGE
+    # 폰에 맡긴 일의 결과를 server에서 읽는다 (#238). 티켓 deviceCapabilities도 있어야 쓴다. 그때의
+    # 규칙에는 폰이 하는 일도 있다
+    read_result: ReadResult | None = None
+    can_change_on_phone: str = CAN_CHANGE
     # 이번 말이 물은 앱의 기록을 server에서 찾는다 (#241). 티켓 canLookup도 있어야 쓴다
     look_up: LookUp | None = None
 
@@ -684,6 +691,12 @@ _PLAN_SECONDS = 4.0
 _TELL_SECONDS = 4.0
 # 명령을 처리하느라 확정 전사부터 이만큼 조용하면 FILLER를 낸다
 _FILLER_SECONDS = 1.5
+# 폰에 맡긴 일 (#238): 기다리는 상한, 기한이 지나고 server가 결과를 정할 때까지의 여유, 신호와 말할
+# 차례를 보는 간격, 먼저 말하기 전에 조용해야 하는 시간
+_PHONE_SECONDS = 120.0
+_PHONE_GRACE_SECONDS = 1.0
+_PHONE_TICK_SECONDS = 0.2
+_PHONE_QUIET_SECONDS = 1.0
 # 답변 모델에 알려 줄 이 통화에서 한 일의 수. 최근 것부터다
 _MAX_DONE = 20
 _DONE_RULE = (
@@ -1056,6 +1069,17 @@ async def receive_context(ws: WebSocket, ticket: CallTicket) -> CallContext:
         raise ProblemError(422, "INVALID_INPUT", "통화 맥락 형식이 올바르지 않습니다.") from e
 
 
+def _seconds_left(device: Mapping[str, object]) -> float:
+    """폰이 시작해야 하는 때(expiresAt)까지 남은 초. 읽을 수 없으면 server가 정한 2분이다."""
+    try:
+        until = datetime.fromisoformat(str(device.get("expiresAt")))
+        left = (until - _now()).total_seconds()
+    except (ValueError, TypeError):  # 시간대가 없으면 뺄 수 없다
+        left = _PHONE_SECONDS
+    # server와 시계가 어긋나도 끝없이 기다리지 않는다
+    return min(max(0.0, left), _PHONE_SECONDS) + _PHONE_GRACE_SECONDS
+
+
 async def _send(ws: WebSocket, message: BaseModel) -> None:
     await ws.send_text(message.model_dump_json(by_alias=True))
 
@@ -1317,6 +1341,14 @@ class Call:
         self._draft_search: asyncio.Task[_Made] | None = None
         # 말로 앱 바꾸기 (#226). 셋이 모두 있어야 켜진다
         self._can_act = bool(ticket.can_act and deps.plan and deps.act)
+        # 폰에 시키기 (#238): actionId마다 결과를 물어볼 기한, 앱이 끝났다고 알린 것, 아직 말하지
+        # 않은 결과가 _untold에 있는지
+        self._can_use_phone = (
+            self._can_act and ticket.device_capabilities is not None and bool(deps.read_result)
+        )
+        self._phone: dict[int, float] = {}
+        self._reported = set[int]()
+        self._has_news = False
         # 말이 끝났는지 판단하는 동안 미리 묻는 명령: 말, 그 전까지의 기록, 태스크(실패하면 None)
         self._plan: tuple[str, list[ChatTurn], _Planning] | None = None
         # 말마다 앱의 기록 찾기 (#241)
@@ -1467,6 +1499,8 @@ class Call:
                 group.create_task(self._read())
                 group.create_task(self._time_limit())
                 group.create_task(self._silence_watch())
+                if self._can_use_phone:
+                    group.create_task(self._phone_watch())
         except* _Ended:
             pass
         except* _TimeUp:
@@ -1565,6 +1599,76 @@ class Call:
                         await self._play(pcm)
                     continue
                 raise _Silent
+
+    async def _phone_watch(self) -> None:
+        """폰에 맡긴 일의 결과를 읽고, 말할 차례가 오면 말한다. 통화가 끝나면 함께 끝난다.
+
+        앱이 끝났다고 알리면 읽는다. 알리지 않으면 기한이 지난 뒤 한 번만 읽는다.
+        """
+        while True:
+            await asyncio.sleep(_PHONE_TICK_SECONDS)
+            now = time.perf_counter()
+            due = [i for i, until in self._phone.items() if i in self._reported or until <= now]
+            await asyncio.gather(*(self._read_phone(i) for i in due))
+            if not self._untold:
+                self._has_news = False  # 그 사이 답하면서 말했다
+            if self._has_news and self._may_speak_first():
+                assert self.group is not None
+                self._has_news = False
+                news = _Stopped(time.perf_counter(), "", [], "", None, None, "", set(), False)
+                # 사용자의 말 없이 하는 말이라 안부처럼 시작하고, _turn이 _untold를 먼저 말한다
+                turn = self._turn(CHECK_IN_CUE, 0.0, check_in=True, resume=news)
+                self.turn = self.group.create_task(turn)
+
+    async def _read_phone(self, action_id: int) -> None:
+        """결과를 읽어 _untold에 둔다. server가 했다고 하기 전에는 한 일로 치지 않는다."""
+        assert self.deps.read_result
+        last = self._phone[action_id] <= time.perf_counter()
+        self._reported.discard(action_id)
+        result = await self.deps.read_result(self.ticket.sid, action_id)
+        if result is None or result.status == "WAITING_DEVICE":
+            if not last:
+                return  # 기한에 한 번 더 읽는다
+            text = CHECK_APP_LINE[self.language]
+        else:
+            text = self._fixed([result])
+            if is_done(result):
+                self._did += names(result)
+                self._done.append(text)
+                self._can_undo |= result.undoable
+        del self._phone[action_id]
+        # 되묻는 말이 있으면 그 말로 끝나야 다음 말이 그 답이 된다
+        self._untold.insert(0, text)
+        self._has_news = True
+
+    def _may_speak_first(self) -> bool:
+        """AI가 먼저 말해도 되는지. 어느 쪽이든 말하는 중이거나 방금 물은 것이 있으면 기다린다."""
+        now = time.perf_counter()
+        last, end = self.said[-1] if self.said else ("", 0.0)
+        asked = end == self.playing_until and asked_question(last)
+        return not (
+            self._speaking()
+            or self._held
+            or self._cut_in
+            or self._awaiting()
+            or asked
+            or now < self._talking_until
+            or self._idle_seconds() < _PHONE_QUIET_SECONDS
+            or self._private()  # 위급한 이야기에 끼어들지 않는다
+        )
+
+    async def _hand_over(self, results: Sequence[ActionResult]) -> None:
+        """폰이 할 일을 앱에 보낸다. 실행했는지는 _phone_watch가 server에서 읽는다."""
+        for r in results:
+            if not (self._can_use_phone and r.device and r.action_id is not None):
+                continue
+            if r.status != "WAITING_DEVICE" or r.action_id in self._phone:
+                continue
+            self._phone[r.action_id] = time.perf_counter() + _seconds_left(r.device)
+            with suppress(WebSocketDisconnect, RuntimeError):  # 끊겼으면 폰은 server에서 본다
+                await _send(
+                    self.ws, DeviceMessage(action_id=r.action_id, text=r.text, device=r.device)
+                )
 
     async def _summary(self, turns: list[ChatTurn]) -> CallSummaryMessage:
         """요약과 작업 후보. 작업 등록은 앱이 사용자 확인 뒤 server에 한다. 남기는 통화면 앱에
@@ -1910,6 +2014,8 @@ class Call:
                     continue
                 if control.type == "end":
                     raise _Ended
+                if control.type == "deviceResult" and control.action_id in self._phone:
+                    self._reported.add(control.action_id)
                 if control.type == "interrupt":
                     if self._speaking():
                         self._log_stop("앱", "없음")
@@ -2305,7 +2411,11 @@ class Call:
             history=self._with_question(past)[-20:],
             now=_now(),
             pending=self._awaiting()[:1000] or None,
-            can_undo=self._can_undo or (self._acting is not None and not self._acting.done()),
+            # 폰이 하는 중이면 되돌릴 수 없다는 server의 안내를 듣는다
+            can_undo=self._can_undo
+            or bool(self._phone)
+            or (self._acting is not None and not self._acting.done()),
+            device_capabilities=self.ticket.device_capabilities if self._can_use_phone else None,
         )
         plan = self.deps.plan
         assert plan and self.group
@@ -2348,7 +2458,7 @@ class Call:
         results: list[ActionResult] | None = None
         # 확인이 만료됐거나 되돌릴 것이 없으면 "응"이라고만 했어도 알린다. 남에게 보이는 일은 분명히
         # 시켰을 때만 온다
-        told = {"CONFIRM", "CANCEL", "UNDO"} | SHARED
+        told = {"CONFIRM", "CANCEL", "UNDO"} | SHARED | DEVICE
         clear = clear or any(c.kind in told for c in orders.commands)
 
         async def run(before: asyncio.Task[None] | None) -> None:
@@ -2367,6 +2477,7 @@ class Call:
                 if results is not None and not clear:
                     results = [r for r in results if r.status != "NOT_FOUND"]
                 self._settle(new, results)
+                await self._hand_over(results or [])
             if not new.commands or results is not None:
                 results = [*again, *(results or [])]
 
@@ -2554,7 +2665,10 @@ class Call:
         told = req.life_context or req.action_results
         no_changes = NO_CHANGES.strip() if self._can_act and not told else ""
         changes = self._can_act and not (req.action_results or check_in)
-        can_change = self.deps.can_change if changes else ""
+        rule_of_changes = (
+            self.deps.can_change_on_phone if self._can_use_phone else self.deps.can_change
+        )
+        can_change = rule_of_changes if changes else ""
         rules = [f"{CALL_RULE}{persona}", rule, cut_rule, no_changes, can_change]
         rules += [CALL_SCOPE_RULE, ANSWER_RULE]
         system = "\n\n".join([system, *filter(None, rules)])
@@ -2803,8 +2917,10 @@ class Call:
                     since = max(since, draft.ready_at + draft.delay)
                 if not (draft and not draft.ready.is_set()):
                     spent["명령대기"] = round(max(0.0, now - since) * 1000)
-                clear = is_clear_order(req.message) or bool(
-                    follow_up(req.message, self._with_question(past))
+                clear = (
+                    is_clear_order(req.message)
+                    or bool(follow_up(req.message, self._with_question(past)))
+                    or (self._can_use_phone and device_kind(req.message) is not None)
                 )
                 if orders is None and pending == self._asked_again:
                     pending = ""

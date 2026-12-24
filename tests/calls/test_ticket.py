@@ -144,6 +144,14 @@ def test_can_act_claim_defaults_to_false() -> None:
     assert ticket.verify(make_token({"canAct": True}), SECRET, NOW).can_act is True
 
 
+def test_device_claim_tells_a_missing_list_from_an_empty_one() -> None:
+    """옛 앱은 없고, 모두 꺼 둔 앱은 비어 있다. 모르는 값이 있어도 통화는 된다 (#238)."""
+    assert ticket.verify(make_token(), SECRET, NOW).device_capabilities is None
+    for said in ([], ["ALARM", "NEW"]):
+        claims = ticket.verify(make_token({"deviceCapabilities": said}), SECRET, NOW)
+        assert claims.device_capabilities == said
+
+
 def test_can_lookup_claim_defaults_to_false() -> None:
     assert ticket.verify(make_token(), SECRET, NOW).can_lookup is False
     assert ticket.verify(make_token({"canLookup": True}), SECRET, NOW).can_lookup is True

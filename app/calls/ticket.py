@@ -75,6 +75,14 @@ class CallTicket(LanguageModel):
         ),
     )
 
+    device_capabilities: list[str] | None = Field(
+        default=None,
+        description=(
+            "폰이 할 수 있다고 앱이 알린 일. 없으면 폰이 실행하는 명령을 만들지 않는다. 빈 "
+            "목록이어도 만들어 server에 보내고 server의 안내를 말한다. canAct가 있을 때만 쓴다"
+        ),
+    )
+
     @property
     def cloned_voice(self) -> bool:
         """복제 음색 통화인지. 기본 음성이 확실할 때만 False다 (합성 음성 안내 누락 방지)."""
