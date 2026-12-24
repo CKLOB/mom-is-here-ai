@@ -5,7 +5,7 @@ from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse
 
-from app import llm
+from app import llm, web_search
 from app.auth import require_service_token
 from app.chat import service
 from app.chat.crisis import in_danger, with_crisis_line
@@ -99,5 +99,6 @@ def create_chat(
         # 끄는 일이 생기면 요청에 canAct를 더한다
         can_change=bool(settings.server_base_url and settings.ai_action_token),
         action_groups=settings.action_groups,
+        web=web_search.web_search(settings) if body.can_search and not in_danger(body) else None,
     )
     yield from sse_events(with_crisis_line(body, events), ChatDelta, request)

@@ -108,6 +108,13 @@ class ChatRequest(LanguageModel):
             "말한다. actionResults가 없으면 쓰지 않는다"
         ),
     )
+    can_search: bool = Field(
+        default=False,
+        description=(
+            "true면 밖의 사실을 물은 말에 웹에서 찾아 답한다. 메시지 하나에 많아야 한 번이다. AI의 "
+            "WEB_SEARCH가 꺼져 있으면 false와 같다"
+        ),
+    )
 
 
 class ChatDelta(CamelModel):
@@ -139,6 +146,14 @@ class FamilySource(CamelModel):
     title: str
 
 
+class WebSource(CamelModel):
+    """요청의 canSearch가 true일 때만 온다. 앱은 누를 수 있는 링크로 보여 준다."""
+
+    origin: Literal["web"] = Field(description="방금 웹에서 찾은 글")
+    title: str
+    url: str = Field(description="http나 https 주소")
+
+
 class AskParent(CamelModel):
     """실제 부모에게 질문 전달 제안 (CON-03). server는 사용자가 승인한 뒤에만 보낸다."""
 
@@ -161,11 +176,13 @@ class ChatDone(CamelModel):
     """SSE `done` 이벤트. 스트림의 마지막 이벤트다."""
 
     sources: list[
-        Annotated[ChatSource | FamilySource | ProfileSource, Field(discriminator="origin")]
+        Annotated[
+            ChatSource | FamilySource | ProfileSource | WebSource, Field(discriminator="origin")
+        ]
     ] = Field(
         description=(
             "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 "
-            "것으로 추출된 항목만"
+            "것으로 추출된 항목만, 웹에서 찾은 글은 최대 3개"
         )
     )
     task_candidates: list[TaskCandidate] = Field(description="사용자가 작업으로 등록할 만한 일")
@@ -180,4 +197,12 @@ class ChatDone(CamelModel):
         default=[],
         exclude_if=lambda v: not v,
         description="요청의 remember가 true이고 남길 사실이 있을 때만 있다. 저장은 server가 한다",
+    )
+    searched: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description=(
+            "이번 답에서 웹 검색을 실제로 보냈을 때만 있고 true다. 찾지 못했거나 시간이 넘었어도 "
+            "있다. server가 하루 한도를 셀 때 쓴다"
+        ),
     )

@@ -6,6 +6,7 @@ CON-03 가족 지식(familyId)을 함께 근거로 쓰고, 가족 지식과 부�
 AI-03 승인된 부모 프로필이 오면 출처를 밝혀 쓰고, 승인된 인용만 부모 말로 인용한다.
 """
 
+import asyncio
 import logging
 import re
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -40,6 +41,7 @@ from app.chat.schemas import (
     ParentProfileItem,
     ProfileSource,
     TaskCandidate,
+    WebSource,
 )
 from app.chat.tone import tone_prompt
 from app.errors import ProblemError
@@ -59,6 +61,7 @@ from app.safety import (
 )
 from app.schemas import CamelModel
 from app.style import find_forbidden_expressions, style_prompt
+from app.web_search import CHAT_SECONDS, WebPage, WebSearch, linkless, web_prompt, web_query
 
 logger = logging.getLogger(__name__)
 
@@ -1161,11 +1164,12 @@ def chat(
     family_min_score: float = FAMILY_MIN_SCORE,
     can_change: bool = False,
     action_groups: Groups = NO_GROUPS,
+    web: WebSearch | None = None,
 ) -> Iterator[ChatDelta | ChatDone]:
     """답변 조각을 내보낸 뒤 근거, 작업 후보, 부모 질문 전달 제안을 담은 ChatDone으로 끝난다.
 
     금지 표현이 나오면 CONTENT_BLOCKED를 던진다 (guarded_deltas). can_change는 말로 앱을 바꿀 수
-    있는지다.
+    있는지다. web은 웹에서 찾는 함수들이고, 위급한 대화에는 부르는 쪽이 넘기지 않는다.
     """
     system, messages, hits, family, searched = prompt(
         req,
@@ -1185,8 +1189,19 @@ def chat(
         told = results_prompt(results, truncated=req.actions_truncated)
     elif can_change:
         told = (can_change_rule(action_groups),)
+    query = web_query(req.message, req.life_context, req.custom_persona) if web else None
+    pages: list[WebPage] = []
+    if web and query and not results and harmed is None and (query.sure or web.needed(query.text)):
+        # 스레드에서 도는 동기 함수라 여기서 이벤트 루프를 따로 돌린다. 그래야 전체 시간이 지켜진다
+        found = asyncio.run(web.find(query.text, CHAT_SECONDS))
+        pages = found.sources if found else []
+        told = (*told, web_prompt(found))
+    else:
+        query = None
     system = "\n\n".join([system, *_chat_rules(req), *told])
     chunks = stream(system, messages)
+    if query:
+        chunks = linkless(chunks)
     if req.language == "ko":
         # 사용자가 한 말과 참고자료·프로필(system)에 나온 낱말은 섞인 말로 보지 않는다
         said = [*(t.content for t in req.history if t.role == "user"), req.message]
@@ -1203,7 +1218,7 @@ def chat(
     # 넘길 질문이 아니다
     lookup = req.life_context.lookup if req.life_context else None
     looked = lookup and (lookup.recipes or lookup.records)
-    can_ask = connected and searched and not family and not looked
+    can_ask = connected and searched and not family and not looked and not query
     message = ChatTurn(role="user", content=req.message)
     facts = own_facts([message], req.history) if req.remember else []
     tasks, ids, question, foods = _extract(req, answer, profile, can_ask, extract, facts)
@@ -1212,9 +1227,15 @@ def chat(
     ]
     profile_sources = _profile_sources(profile, ids)
     yield ChatDone(
-        sources=[*sources(hits), *family_sources, *profile_sources],
+        sources=[
+            *sources(hits),
+            *family_sources,
+            *profile_sources,
+            *(WebSource(origin="web", title=p.title, url=p.url) for p in pages),
+        ],
         task_candidates=tasks,
         # 답변이 프로필 항목을 썼으면 부모가 이미 답한 질문이다
         ask_parent=None if profile_sources else _ask_parent(req, profile, question),
         memories=memories(facts, foods, req.language),
+        searched=query is not None,
     )
