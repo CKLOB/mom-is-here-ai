@@ -14,7 +14,17 @@ from app import web_search
 from app.actions import judge
 from app.config import Settings
 from app.life import LifeContext
-from app.web_search import find, linkless, plan_search, web_query, web_tag, without_links
+from app.web_search import (
+    Found,
+    WebPage,
+    find,
+    linkless,
+    plan_search,
+    web_prompt,
+    web_query,
+    web_tag,
+    without_links,
+)
 
 SETTINGS = Settings(
     service_token=SecretStr("token"), opengateway_api_key=SecretStr("secret-key"), web_search=True
@@ -83,8 +93,18 @@ def test_unclear_words_are_left_to_the_judge(message: str) -> None:
         # 무엇인지, 어디인지 몰라 찾아도 소용없는 말
         "몇 시까지 해?",
         "거기 몇 시까지 해?",
-        "오늘 날씨 어때?",
         "근처 약국 문 연 데 있어?",
+        # 지역을 말하지 않은 날씨는 앱의 날씨 자료로 답한다
+        "오늘 날씨 어때?",
+        "오늘 날씨 추워?",
+        "오늘 날씨 많이 더워?",
+        "오늘 최고 기온 몇 도야?",
+        "오늘 미세먼지 심해?",
+        "나가려는데 날씨 어때?",
+        "퇴근할 때 비 와?",
+        "오늘 회의 있어. 날씨 추워?",
+        "Is the weather cold today?",
+        "今日の天気はどう？",
         # 웹의 전화번호는 사기 번호일 수 있다
         "강남구청 전화번호 뭐야?",
         "하나은행 고객센터 번호 알려줘",
@@ -95,6 +115,23 @@ def test_unclear_words_are_left_to_the_judge(message: str) -> None:
 )
 def test_other_words_end_at_the_rule(message: str) -> None:
     assert plan_search(message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "부산 오늘 날씨 추워?",
+        "해운대 미세먼지 심해?",
+        "우산동 날씨 어때?",
+        "나가사키 날씨 어때?",
+        "부산 가려는데 날씨 어때?",
+        "해운대 오늘 추워? 날씨 알려줘",
+        "Is the weather cold in Busan today?",
+        "ソウルの天気はどう？",
+    ],
+)
+def test_weather_of_a_named_place_is_searched(message: str) -> None:
+    assert plan_search(message) == (message, True)
 
 
 # --- 밖으로 나가는 말 ---
@@ -173,6 +210,14 @@ def payload(text: str = TEXT, *annotations: Any, status: str = "completed") -> d
     }
 
 
+def looked_up(query: Any, text: str, *annotations: Any, status: str = "completed") -> Any:
+    """전용 자료를 부른 응답. 운영에서 본 모양이다 (#263)."""
+    body = payload(text, *annotations)
+    action = {"type": "search", "query": query, "sources": []}
+    body["output"][0] = {"type": "web_search_call", "status": status, "action": action}
+    return body
+
+
 def search(
     body: Any, *, status: int = 200, seconds: float = 1.0, delay: float = 0.0
 ) -> tuple[Any, list[httpx.Request]]:
@@ -226,6 +271,53 @@ def test_answer_that_cannot_be_trusted_is_not_found(body: Any) -> None:
     assert search(body)[0] is None
 
 
+WEATHER = "부산은 맑고 3도다. 최저 -2도, 최고 8도다."
+
+
+@pytest.mark.parametrize(
+    ("query", "text"),
+    [
+        ("weather: Busan, South Korea", WEATHER),
+        ("finance: USD", "1달러는 1,482.50원이다."),
+    ],
+)
+def test_weather_and_finance_data_need_no_source(query: str, text: str) -> None:
+    found, _ = search(looked_up(query, text))
+    assert found == (text, [])
+
+
+def test_exchange_rate_is_not_taken_for_a_phone_number() -> None:
+    text = "1달러는 1512.3450원이다. 1 USD = 1534.1200 KRW이다. 1동은 0.0567원이다."
+    found, _ = search(looked_up("finance: USD", text))
+    assert found.facts == "1달러는 1512.34원이다. 1 USD = 1534.12 KRW이다. 1동은 0.0567원이다."
+
+
+def test_sources_are_kept_when_finance_data_also_has_them() -> None:
+    found, _ = search(looked_up("finance: USD", "1달러는 1,482원이다.", cited()))
+    assert len(found.sources) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        looked_up("부산 날씨", WEATHER),
+        looked_up("site:a.kr weather: Busan", WEATHER),
+        looked_up("weather: Busan, South Korea", WEATHER, status="failed"),
+        looked_up("weather: Busan, South Korea", "NOT_FOUND"),
+        looked_up(None, WEATHER),
+        # 모델이 글에 쓴 말은 근거가 아니다
+        payload(f"weather: Busan, South Korea. {WEATHER}"),
+    ],
+)
+def test_other_answers_without_a_source_are_not_found(body: Any) -> None:
+    assert search(body)[0] is None
+
+
+def test_exchange_rate_without_a_currency_means_the_dollar() -> None:
+    _, [request] = search(payload())
+    assert "환율" in json.loads(request.content)["instructions"]
+
+
 def test_failure_or_delay_is_not_found_once_and_nothing_is_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -251,7 +343,7 @@ def test_judge_gets_the_query_and_its_own_question(monkeypatch: pytest.MonkeyPat
 
     def probability(settings: Settings, text: str, **kwargs: Any) -> float | None:
         asked.append((text, kwargs["asked"].name))
-        return [0.9, 0.1, None][len(asked) - 1]
+        return [0.9, 0.865, None][len(asked) - 1]
 
     monkeypatch.setattr(judge, "probability", probability)
     search = web_search.web_search(SETTINGS)
@@ -261,6 +353,16 @@ def test_judge_gets_the_query_and_its_own_question(monkeypatch: pytest.MonkeyPat
 
 
 # --- 자료와 답 ---
+
+
+@pytest.mark.parametrize("aloud", [True, False])
+def test_answer_without_a_source_does_not_name_a_site(aloud: bool) -> None:
+    page = WebPage(title="N서울타워", url="https://a.kr/")
+    cited, plain = (web_prompt(Found(WEATHER, s), aloud=aloud) for s in ([page], []))
+    assert "출처: N서울타워" in cited and "지어내 말하지 않는다" not in cited
+    # 없는 출처를 읽거나 답 아래를 보라고 하지 않는다
+    assert WEATHER in plain and "지어내 말하지 않는다" in plain
+    assert "출처" not in plain and "답 아래" not in plain
 
 
 @pytest.mark.parametrize(
