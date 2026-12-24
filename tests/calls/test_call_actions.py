@@ -897,15 +897,14 @@ def salon_plan(req: PlanRequest) -> PlanResponse:
 
     def model(_: str, prompt: str) -> actions.PlanDraft:
         message = prompt.rsplit("<이번말>\n", 1)[1].split("\n</이번말>")[0]
+        drafts: list[dict[str, Any]] = []
         if "우유" in message:
-            draft: dict[str, Any] = {"kind": "ADD_SHOPPING", "title": "우유"}
-        elif "미용실" in message:
+            drafts.append({"kind": "ADD_SHOPPING", "title": "우유"})
+        if "미용실" in message:
             slots = {"date": "내일", "time": "세 시"}
             said = [{"slot": k, "text": v} for k, v in slots.items() if v in message]
-            draft = {"kind": "ADD_EVENT", "title": "미용실", "said": said}
-        else:
-            return actions.PlanDraft(commands=[])
-        return actions.PlanDraft(commands=[actions.CommandDraft.model_validate(draft)])
+            drafts.append({"kind": "ADD_EVENT", "title": "미용실", "said": said})
+        return actions.PlanDraft(commands=[actions.CommandDraft.model_validate(d) for d in drafts])
 
     return actions.plan(req, model)
 

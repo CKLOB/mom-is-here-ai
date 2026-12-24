@@ -23,26 +23,27 @@ DONE = [(0.1, True)] * 3
 
 
 @pytest.mark.parametrize(
-    ("second_at", "verdict", "stopped_at"),
+    ("second_at", "verdicts", "stopped_at"),
     [
-        # 둘째 부분 전사보다 판단이 먼저 오면 지금 규칙과 같은 때 멈춘다
-        (3.3, (0.1, True), 3.3),
+        # 길어진 말도 가로챈 말이라고 하면 멈춘다
+        (3.3, [(0.1, True), (0.1, True)], 3.4),
         # 판단이 늦으면 그만큼만 더 기다린다
-        (3.1, (0.2, True), 3.2),
+        (3.1, [(0.2, True), (0.1, True)], 3.3),
         # 실패하거나 시간을 넘기면 규칙대로 멈춘다
-        (3.3, (0.1, None), 3.3),
-        (3.1, (0.25, None), 3.25),
+        (3.3, [(0.1, None)], 3.3),
+        (3.1, [(0.25, None)], 3.25),
+        (3.3, [(0.1, True), (0.1, None)], 3.4),
     ],
 )
 def test_partial_is_judged_while_waiting_for_the_next_one(
     monkeypatch: pytest.MonkeyPatch,
     second_at: float,
-    verdict: tuple[float, bool | None],
+    verdicts: list[tuple[float, bool | None]],
     stopped_at: float,
 ) -> None:
     script = [(3.0, FIRST), (second_at, SECOND), (4.0, NEW["ko"])]
-    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[verdict])
-    assert r.asked == [FIRST[1:]]
+    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=verdicts)
+    assert r.asked == [FIRST[1:], SECOND[1:]][: len(verdicts)]
     assert r.interrupted == [stopped_at]
     assert r.answered[1] == (4.1, NEW["ko"])
 
@@ -60,17 +61,17 @@ def test_speech_not_meant_for_ai_keeps_it_talking_and_is_answered_after(
 
 
 def test_longer_partial_is_judged_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    script = [(3.0, FIRST), (3.3, SECOND), (4.0, NEW["ko"])]
-    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.1, False), (0.1, True)])
-    assert r.asked == [FIRST[1:], SECOND[1:]]
-    assert r.interrupted == [3.4]
+    script = [(3.0, FIRST), (3.3, SECOND), (3.6, f"…{NEW['ko']}"), (4.5, NEW["ko"])]
+    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.1, False), (0.1, True), (0.1, True)])
+    assert r.asked == [FIRST[1:], SECOND[1:], NEW["ko"]]
+    assert r.interrupted == [3.7]
 
 
 def test_partial_that_grew_while_judging_is_judged_without_waiting_for_another(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     script = [(3.0, FIRST), (3.1, SECOND), (4.0, NEW["ko"])]
-    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.2, False), (0.1, True)])
+    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.2, True), (0.1, True)])
     assert r.asked == [FIRST[1:], SECOND[1:]]
     assert r.interrupted == [3.3]
 
@@ -94,7 +95,7 @@ def test_verdict_is_not_applied_to_other_speech(monkeypatch: pytest.MonkeyPatch)
 
 def test_final_that_arrives_while_stopping_is_not_lost(monkeypatch: pytest.MonkeyPatch) -> None:
     script = [(3.0, FIRST), (3.1, SECOND), (3.3, NEW["ko"])]
-    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.2, True)], interrupt_seconds=0.2)
+    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.2, None)], interrupt_seconds=0.2)
     assert r.interrupted == [3.2]
     assert r.answered[1] == (3.5, NEW["ko"])
 
@@ -121,7 +122,7 @@ def test_final_without_partial_is_judged(
 
 def test_judged_partial_makes_final_stop_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     script = [(3.0, FIRST), (3.5, NEW["ko"])]
-    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.1, True)])
+    r = cut(monkeypatch, script, verdicts=DONE, cut_ins=[(0.1, None)])
     assert (r.asked, r.interrupted) == ([FIRST[1:]], [3.5])
 
 
