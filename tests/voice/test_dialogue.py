@@ -53,9 +53,7 @@ class FakeConnection:
         self.closed = True
 
 
-def _patch_connect(
-    monkeypatch: pytest.MonkeyPatch, connection: FakeConnection | Exception
-) -> None:
+def _patch_connect(monkeypatch: pytest.MonkeyPatch, connection: FakeConnection | Exception) -> None:
     async def connect(uri: str, **_: Any) -> FakeConnection:
         if isinstance(connection, Exception):
             raise connection

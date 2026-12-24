@@ -26,9 +26,7 @@ class FakeDialogue:
         self.abandoned = False
         self._script = list(script)
 
-    async def say(
-        self, text: str, *, new_turn: bool, voice_settings: Any, flush: bool
-    ) -> None:
+    async def say(self, text: str, *, new_turn: bool, voice_settings: Any, flush: bool) -> None:
         self.said.append((text, new_turn, voice_settings, flush))
 
     async def drain(self) -> AsyncIterator[bytes]:

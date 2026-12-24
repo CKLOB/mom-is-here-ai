@@ -52,6 +52,8 @@ def receive_pcm(ws: Any, total: int = len(LONG_PCM)) -> bytes:
             assert payload["type"] == "latency", payload
     assert len(data) == total
     return data
+
+
 # LLM 슬롯이 모자라거나 제공자가 잠깐 막힌 상태
 BUSY = ProblemError(503, "UPSTREAM_UNAVAILABLE", "x", retryable=True)
 CTX = json.dumps({"style": "gentle", "history": []}, ensure_ascii=False)
