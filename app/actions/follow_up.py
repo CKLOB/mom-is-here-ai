@@ -152,7 +152,7 @@ _NO_NAME = re.compile(
 _SENTENCE_END = re.compile(r"[가-힣](?:다|네|지|죠|까|어|아|해|워|요|냐|래|자|대)[\s.!~]*$")
 
 
-def _is_when(message: str, order: str, asked: str) -> bool:
+def is_when(message: str, order: str, asked: str) -> bool:
     """날짜나 시각만 말했는지. 앞말에 있던 이름과 붙임말은 있어도 된다."""
     text = plain(message)
     if text.rstrip().endswith("?"):
@@ -197,7 +197,7 @@ def _answers(message: str, order: str, asked: str) -> bool:
         return True  # 인사로 보는 말이지만 여기서는 받을 사람이다
     if asked in _NAMES or asked in _PHONE_NAMES or asked == "edit":
         return _is_name(message)
-    return _is_when(message, order, asked)
+    return is_when(message, order, asked)
 
 
 def _items(message: str) -> list[str]:
