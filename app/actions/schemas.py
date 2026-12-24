@@ -8,6 +8,8 @@ from app.chat.schemas import ChatTurn
 from app.language import LanguageModel
 from app.schemas import CamelModel
 
+# java.time.DayOfWeek의 이름. 월요일부터다
+Weekday = Literal["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
 DeviceApp = Literal["MAP_ROUTE", "MAP_SEARCH", "TAXI", "TRAIN", "VIDEO", "SHOPPING"]
 
 
@@ -67,18 +69,44 @@ class ActionCommand(CamelModel):
         default=None, description="추가할 날. 고치거나 지울 때는 대상을 찾는 날"
     )
     time: str | None = Field(
-        default=None, description="HH:mm. date와 쓰임이 같다. UPDATE_EVENT에서는 지금 시작 시각이다"
+        default=None,
+        description=(
+            "HH:mm. date와 쓰임이 같다. UPDATE_EVENT에서는 지금 시작 시각이고, 반복하는 "
+            "ADD_TASK에서는 반복할 시각이다"
+        ),
     )
     end_time: str | None = Field(
         default=None, description="HH:mm. ADD_EVENT의 끝 시각, UPDATE_EVENT의 새 끝 시각"
     )
     new_title: str | None = Field(default=None, description="고칠 이름")
     new_date: dt.date | None = Field(default=None, description="옮기거나 미룰 날")
-    new_time: str | None = Field(default=None, description="옮기거나 미룰 시각. HH:mm")
+    new_time: str | None = Field(
+        default=None,
+        description="옮기거나 미룰 시각. HH:mm. UPDATE_TASK에서는 반복의 새 시각이다",
+    )
     quantity: str | None = Field(default=None, description="말한 수량 그대로 (예: 2개, 한 판)")
     repeat_days: int | None = Field(
         default=None,
-        description="며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7)",
+        description=(
+            "며칠마다 반복하는지. ADD_TASK에서 반복을 말했을 때만 있다 (매주는 7). weekdays가 "
+            "있으면 없다"
+        ),
+    )
+    weekdays: list[Weekday] | None = Field(
+        default=None,
+        exclude_if=_unsaid,
+        description=(
+            "매주 반복하는 요일. 월요일부터 차례대로다. ADD_TASK에서 요일을 말한 반복이면 있다. "
+            "이때 date는 언제부터인지 따로 말했을 때만 있고 이 요일 가운데 하나다"
+        ),
+    )
+    location: str | None = Field(
+        default=None,
+        max_length=100,
+        exclude_if=_unsaid,
+        description=(
+            "사용자가 말한 장소. ADD_EVENT와 반복하는 ADD_TASK에서 말했을 때만 있고 title에는 없다"
+        ),
     )
     all: bool = Field(default=False, description="여러 개를 한 번에 뜻하는지")
     # ACTION_GROUPS로 켠 묶음만 쓴다. 말하지 않았으면 응답에서 뺀다

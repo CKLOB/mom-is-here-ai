@@ -109,7 +109,8 @@ GROUPS: dict[GroupName, _Group] = {
         "할 일의 이름과 반복, 살 것과 집에 있는 것의 이름과 수량",
         "names, repeats, and amounts of to-dos and items",
         {
-            "UPDATE_TASK": "할 일의 이름이나 반복 고치기. 날짜를 미루는 것은 POSTPONE_TASK다",
+            "UPDATE_TASK": "할 일의 이름이나 반복, 반복하는 시각 고치기. 새 시각은 newTime이다. "
+            "날짜를 미루는 것은 POSTPONE_TASK다",
             "UPDATE_SHOPPING": "살 것의 이름이나 수량 고치기. quantity는 바꿀 수량이다",
             "UPDATE_PANTRY": "집에 있는 것의 이름이나 수량 고치기. quantity는 바꿀 수량이다",
         },
@@ -256,8 +257,8 @@ _NAMED: dict[GroupName, re.Pattern[str]] = {
 # 고치거나 지우거나 냈다는 말. 이 말이 없으면 모델이 종류를 잘못 고른 것이다
 _CUES = {
     "UPDATE": re.compile(
-        r"바꿔|바꾸|바꿀|고쳐|고치|고칠|수정|변경|늘려|줄여|로\s?해|\b(?:change|update|edit|rename|make|fix)\b"
-        r"|変え|変更|直し|修正|にして"
+        r"바꿔|바꾸|바꿀|고쳐|고치|고칠|수정|변경|늘려|줄여|옮겨|옮기|당겨|늦춰|로\s?해"
+        r"|\b(?:change|update|edit|rename|make|fix|move)\b|変え|変更|直し|修正|にして"
     ),
     "DELETE": re.compile(
         r"지워|지우|지울|삭제|없애|내려|빼|취소|\b(?:delete|remove|take|cancel)\b|消し|消す|削除|外し"

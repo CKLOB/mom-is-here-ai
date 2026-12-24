@@ -16,9 +16,17 @@ from uuid import uuid4
 
 import httpx
 
-from app.actions.results import ActionResult, agrees
+from app.actions.results import ActionResult, agrees, place_of
 from app.actions.schemas import ActionCommand
-from app.actions.when import Unclear, clock, day
+from app.actions.when import (
+    Unclear,
+    clock,
+    day,
+    every,
+    named_days,
+    weekly_runs,
+    without_weekly,
+)
 from app.config import Settings
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
@@ -139,7 +147,7 @@ def readable(text: str) -> str:
 
     def spoken(m: re.Match[str]) -> str:
         hour, minute = int(m[1]), int(m[2])
-        half = "오전" if hour < 12 else "오후"
+        half = "오전" if hour < 12 else "저녁" if 18 <= hour < 22 else "오후"
         return f"{half} {hour % 12 or 12}시" + (f" {minute}분" if minute else "")
 
     text = re.sub(rf"({_CLOCK.pattern})\s*~\s*({_CLOCK.pattern})", r"\1부터 \4까지", text)
@@ -153,7 +161,8 @@ def _flat(text: str) -> str:
 def tells(
     answer: str, results: Sequence[ActionResult], now: dt.datetime, *, truncated: bool = False
 ) -> bool:
-    """답이 결과와 어긋나지 않고, 한 일과 물어볼 일의 이름, 날짜, 시각을 모두 말하는지.
+    """답이 결과와 어긋나지 않고, 한 일과 물어볼 일의 이름, 날짜, 시각, 장소를 모두 말하는지. 반복은
+    요일이나 며칠마다인지를 말하면 되고, 다음 예정일은 말하지 않아도 된다.
 
     통화는 잘못 알아들을 수 있다. 사용자가 듣고 바로잡을 수 있게 빠진 것이 있어도 False다. 견줄 수
     없는 글(날짜가 둘)도 False라 고정 문장을 쓴다.
@@ -163,14 +172,21 @@ def tells(
         return False
     said = answer
     checked = [r for r in results if r.status in ("DONE", "NEEDS_CONFIRM")]
-    for name in (n for r in checked for n in names(r)):
+    # 이름과 장소에 든 요일과 시각은 견주지 않는다
+    for name in filter(None, (n for r in checked for n in (*names(r), place_of(r.text)))):
         if _flat(name) not in _flat(answer):
             return False
         said = said.replace(name, " ")
     for r in checked:
-        text = _NAME.sub(" ", r.text)
+        text = _NAME.sub(" ", r.text.removesuffix(place_of(r.text)))
+        weekly = frozenset().union(*weekly_runs(text))
+        if not weekly <= named_days(said):
+            return False
+        repeats = weekly or (every(text) and every(text) == every(said))
         try:
-            if (on := day(text, today, "find")) and day(said, today, "find") != on:
+            on = day(without_weekly(text), today, "find")
+            told = day(without_weekly(said), today, "find")
+            if on and told != on and not (repeats and told is None):
                 return False
         except Unclear:
             return False
