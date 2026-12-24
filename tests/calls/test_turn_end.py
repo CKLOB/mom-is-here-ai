@@ -61,6 +61,8 @@ class Talk:
     asked: list[str] = field(default_factory=list)
     spoken: list[str] = field(default_factory=list)
     spoken_at: list[float] = field(default_factory=list)
+    # 앱에 소리를 보낸 시각
+    heard_at: list[float] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
     summarized: list[str] = field(default_factory=list)
     leftover_tasks: int = 0
@@ -110,6 +112,7 @@ def talk(
     search_seconds: float = 0.0,
     failures: tuple[int, ...] = (),
     tail_seconds: float = 0.0,
+    tts_seconds: float = 0.0,
     chunk_seconds: float = 0.0,
     context: CallContext | None = None,
     plan: Callable[[PlanRequest], PlanResponse] | None = None,
@@ -125,7 +128,7 @@ def talk(
     failures는 재시도 가능한 오류로 실패할 답변 생성의 차례(0부터)이고, tail_seconds는 답을 다 준 뒤
     스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다.
     plan은 말을 명령으로 바꾸는 함수이고, acts는 server가 명령을 받을 때마다 (걸리는 초, 결과)다.
-    tasks는 요약 모델이 낼 할 일이다."""
+    tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -174,6 +177,7 @@ def talk(
                 seconds = greeting_seconds
             result.spoken.append(text)
             result.spoken_at.append(round(loop.time() - began, 2))
+            await asyncio.sleep(tts_seconds)
             yield bytes(max(2, int(seconds * 32000)))
 
         async def reply(system: str, messages: list[MessageParam]) -> AsyncIterator[str]:
@@ -222,7 +226,8 @@ def talk(
         steps = iter([*(controls or []), (end, "end")])
 
         class Socket:
-            async def send_bytes(self, data: bytes) -> None: ...
+            async def send_bytes(self, data: bytes) -> None:
+                result.heard_at.append(round(loop.time() - began, 2))
 
             async def send_text(self, data: str) -> None:
                 result.sent.append(json.loads(data))

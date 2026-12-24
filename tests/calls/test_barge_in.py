@@ -329,7 +329,7 @@ def test_cut_in_without_final_is_still_answered(
 def test_wrong_stop_does_not_leave_silence(monkeypatch: pytest.MonkeyPatch, final: str) -> None:
     script = [(3.0, "…아니 이불은 그러"), (3.2, "…아니 이불은 그러면"), (4.0, final)]
     r = cut(monkeypatch, script, end=6)
-    assert len(r.answered) == 1 and r.spoken[-1] == RETRY["ko"]
+    assert len(r.answered) == 1 and r.spoken_at[-1] == 4.0 and RETRY["ko"] not in r.spoken
 
 
 def test_cut_in_words_are_summarized_when_call_ends(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -459,7 +459,7 @@ def test_owed_number_is_added_with_the_new_one(monkeypatch: pytest.MonkeyPatch) 
     assert r.spoken[after] == to_speech(DANGER_RETRY["ko"])
 
 
-def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_wrong_stop_in_danger_goes_on_to_safety_line(monkeypatch: pytest.MonkeyPatch) -> None:
     script = [
         (1.0, "가스 냄새가 나"),
         (3.0, "…근데 엄마는 지금"),
@@ -470,9 +470,10 @@ def test_wrong_stop_in_danger_repeats_safety_line(monkeypatch: pytest.MonkeyPatc
         monkeypatch,
         script,
         None,
-        end=9,
+        end=12,
         sentence_seconds=4.0,
         replies=["창문 열어."],
         barge_in=True,
     )
-    assert r.interrupted == [3.3] and r.spoken[-1] == to_speech(DANGER_RETRY["ko"])
+    assert r.interrupted == [3.3]
+    assert r.spoken[-2:] == ["창문 열어.", to_speech(EMERGENCY_LINE["119"]["ko"])]
