@@ -32,6 +32,7 @@ from app.actions.follow_up import follow_up
 from app.actions.orders import is_clear_order
 from app.actions.results import (
     CHECK_APP_LINE,
+    SHARED,
     ActionResult,
     asked_question,
     direct_answer,
@@ -160,6 +161,8 @@ class CallDeps:
     # 티켓 canAct까지 셋이 모두 있어야 쓴다
     plan: Callable[[PlanRequest], PlanResponse] | None = None
     act: Act | None = None
+    # 말로 바꿀 수 있는 것을 답변 모델에 알리는 규칙
+    can_change: str = CAN_CHANGE
     # 이번 말이 물은 앱의 기록을 server에서 찾는다 (#241). 티켓 canLookup도 있어야 쓴다
     look_up: LookUp | None = None
 
@@ -2343,8 +2346,10 @@ class Call:
         분명히 시킨 말(clear)이 아니면 찾지 못한 일은 뺀다. "등산 갔다 왔어"를 할 일 완료로 읽은
         것이다. 다 빠지면 시킨 일이 없던 것과 같아 빈 목록이다."""
         results: list[ActionResult] | None = None
-        # 확인이 만료됐거나 되돌릴 것이 없으면 "응"이라고만 했어도 알린다
-        clear = clear or any(c.kind in ("CONFIRM", "CANCEL", "UNDO") for c in orders.commands)
+        # 확인이 만료됐거나 되돌릴 것이 없으면 "응"이라고만 했어도 알린다. 남에게 보이는 일은 분명히
+        # 시켰을 때만 온다
+        told = {"CONFIRM", "CANCEL", "UNDO"} | SHARED
+        clear = clear or any(c.kind in told for c in orders.commands)
 
         async def run(before: asyncio.Task[None] | None) -> None:
             nonlocal results
@@ -2548,7 +2553,8 @@ class Call:
         # 생활 정보나 앱의 결과가 있으면 그 규칙에 들어 있다
         told = req.life_context or req.action_results
         no_changes = NO_CHANGES.strip() if self._can_act and not told else ""
-        can_change = CAN_CHANGE if self._can_act and not (req.action_results or check_in) else ""
+        changes = self._can_act and not (req.action_results or check_in)
+        can_change = self.deps.can_change if changes else ""
         rules = [f"{CALL_RULE}{persona}", rule, cut_rule, no_changes, can_change]
         rules += [CALL_SCOPE_RULE, ANSWER_RULE]
         system = "\n\n".join([system, *filter(None, rules)])

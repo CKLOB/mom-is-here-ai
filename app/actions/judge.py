@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from app import ai_hub
+from app.actions.groups import NO_GROUPS, Groups, english_names
 from app.calls import turn_end
 from app.config import Settings
 
@@ -32,6 +33,22 @@ IS_ORDER = turn_end.Question(
     "The message only asks a question, asks for advice or information, shares feelings or small "
     "talk, or repeats what someone else said, and nothing in the app would change",
 )
+
+
+def question(groups: Groups = NO_GROUPS) -> turn_end.Question:
+    """켠 묶음까지 묻는 말 (#237). 묶음을 켜면 문턱값을 그 묶음으로 다시 잰다."""
+    if not groups:
+        return IS_ORDER
+    names = english_names(groups)
+    return turn_end.Question(
+        IS_ORDER.name,
+        IS_ORDER.instructions.replace("items at home.", f"items at home, and also {names}."),
+        f"{IS_ORDER.true}. Asking the app to post, save, send, pay, or edit any of the listed "
+        "things also counts",
+        IS_ORDER.false,
+    )
+
+
 # 놓치지 않는 쪽으로 낮게 둔다. 잘못 넘긴 말은 plan 모델이 다시 거른다. 0.2에서는 처음 보는
 # 명령 44개 가운데 4개를 놓쳤고 0.1은 두 번 모두 놓치지 않았다 (docs/bench/action-plan.md)
 THRESHOLD = 0.1
@@ -44,9 +61,9 @@ _REQUEST_SECONDS = 3.0
 _POOL = ThreadPoolExecutor(8, thread_name_prefix="order-judge")
 
 
-def _request(key: str, message: str) -> float | str:
+def _request(key: str, message: str, asked: turn_end.Question) -> float | str:
     with ai_hub.http_client() as http:
-        return turn_end.ask(http, key, message, IS_ORDER, _REQUEST_SECONDS)
+        return turn_end.ask(http, key, message, asked, _REQUEST_SECONDS)
 
 
 def probability(settings: Settings, message: str, wait: float = WAIT_SECONDS) -> float | None:
@@ -54,7 +71,8 @@ def probability(settings: Settings, message: str, wait: float = WAIT_SECONDS) ->
     if not settings.opengateway_api_key:
         return None
     started = time.perf_counter()
-    request = _POOL.submit(_request, settings.opengateway_api_key.get_secret_value(), message)
+    key = settings.opengateway_api_key.get_secret_value()
+    request = _POOL.submit(_request, key, message, question(settings.action_groups))
     try:
         result = request.result(wait)
     except FutureTimeout:

@@ -10,7 +10,14 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# 말로 시킬 수 있는 일의 묶음 (#237). 어떤 일인지는 app/actions/groups.py에 있다
+ActionGroup = Literal["tip", "recipe", "guide", "bill", "parent", "post", "edit"]
+
+
+def _split_names(value: object) -> object:
+    return [v for v in map(str.strip, value.split(",")) if v] if isinstance(value, str) else value
 
 
 class Settings(BaseSettings):
@@ -119,6 +126,12 @@ class Settings(BaseSettings):
     # service_token과 다른 값이다
     server_base_url: str = ""
     ai_action_token: SecretStr | None = None
+    # 일정, 할 일, 장보기, 집에 있는 것 말고 더 시킬 수 있는 일의 묶음을 쉼표로 적는다 (#237).
+    # 비우면 프롬프트와 동작이 그 전과 같다. server가 실행할 수 있는 묶음만 켠다. 모르는 이름이면
+    # 시작하지 않는다. 켜는 절차는 docs/bench/action-plan.md
+    action_groups: Annotated[frozenset[ActionGroup], NoDecode, BeforeValidator(_split_names)] = (
+        frozenset()
+    )
     # 연결 하나의 최대 통화 시간(초). 닿으면 마무리 문장·요약 뒤 닫는다. 제공자 비용 상한이다
     call_max_seconds: float = 30 * 60
 

@@ -666,6 +666,22 @@ def test_undo_is_told_without_the_model(monkeypatch: pytest.MonkeyPatch) -> None
     assert r.answered == [] and r.spoken[1:] == [undone.text]
 
 
+def test_shared_question_is_told_in_the_servers_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """남에게 보이는 일은 모델이 바꾸지 못하고, 찾지 못한 일도 알린다 (#237)."""
+    ask = result("ASK_PARENT", "NEEDS_CONFIRM", "엄마에게 질문을 보낼까요? 내용: 설탕 넣어?")
+    gone = result("ASK_PARENT", "NOT_FOUND", "연결된 부모님이 없어요.")
+    sent = PlanResponse(commands=[ActionCommand(kind="ASK_PARENT", person="엄마")])
+    for told, expected in ((ask, f"{ask.text} 이대로 할까?"), (gone, fixed_answer([gone], "ko"))):
+        r = order(
+            monkeypatch,
+            [(1.0, "엄마한테 설탕 넣는지 물어봐 줘")],
+            plan=lambda req: sent,
+            acts=[(0.0, [told])],
+            search_seconds=0.2,
+        )
+        assert r.answered == [] and " ".join(r.spoken[1:]) == expected
+
+
 def test_result_cut_off_is_told_in_the_next_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     r = order(
         monkeypatch,
