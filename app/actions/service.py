@@ -18,6 +18,16 @@ from zoneinfo import ZoneInfo
 from pydantic import create_model
 
 from app import llm as llms
+from app.actions.corrected import (
+    Waiting,
+    asked_again,
+    confirms,
+    corrects,
+    new_text,
+    refuses,
+    waiting,
+    without_old,
+)
 from app.actions.device import asked_app, only_app_name, only_asks_sms, replaces
 from app.actions.follow_up import FollowUp, follow_up, is_asking
 from app.actions.groups import (
@@ -405,6 +415,7 @@ class _Reader:
         self._alone = alone
         self._draft = _Draft.of(draft)
         self._message = req.message
+        self._pending = req.pending
         self._source = "\n".join([*(t.content for t in _recent(req)), req.message])
         self._spoken = "\n".join(
             [*(t.content for t in _recent(req) if t.role == "user"), req.message]
@@ -535,7 +546,7 @@ class _Reader:
             return None
         if name and (quote := ja_quote(name, self._spoken)):
             return own_quote(body, quote)
-        spoken = _CORRECTS.sub("", self._spoken)
+        spoken = without_old(_CORRECTS.sub("", self._spoken), self._pending)
         return own_text(body, spoken) or own_text(body, _FOR_ME.sub("줘라고", spoken))
 
     def _train(self) -> dict[str, object]:
@@ -799,6 +810,25 @@ def _follow_up(req: PlanRequest, groups: Groups) -> FollowUp | None:
     return follow if follow and known.intersection(follow.kinds) else None
 
 
+def _new_sms(again: Waiting | None, body: str | None, groups: Groups) -> ActionCommand | None:
+    """고친 문자. 받는 사람은 앞에서 물어본 글의 것이고, server가 전체를 다시 묻는다."""
+    if not (again and again.kind == "SEND_SMS" and again.name and body and "device" in groups):
+        return None
+    return again.filled(ActionCommand(kind="SEND_SMS", device=ActionDevice(body=body)))
+
+
+def corrected(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand]:
+    """모델 없이도 해야 하는 일 (#252). 남에게 닿는 일을 기다릴 때 고치거나 거절했으면 앞의 일을
+    취소하고, 고친 말이면 빠진 것을 server가 묻게 한다. 확인이나 다른 이야기면 빈 목록이다."""
+    if _in_danger(req) or not corrects(req.message, req.pending):
+        return []
+    commands = [ActionCommand(kind="CANCEL")]
+    again = asked_again(req.message, req.pending)
+    if again and again.kind in kinds_of(groups):
+        commands.append(again.command())
+    return commands
+
+
 def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand] | None:
     """모델 없이 정할 수 있으면 그 명령들, 모델에 물어야 하면 None."""
     if _in_danger(req):
@@ -807,16 +837,20 @@ def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand]
     if undo == "back":
         return [ActionCommand(kind="UNDO")]
     if req.pending:
-        if undo or says_no(req.message):
+        if undo or says_no(req.message) or refuses(req.message, req.pending):
             return [ActionCommand(kind="CANCEL")]
-        if says_yes(req.message, req.pending):
+        if says_yes(req.message, req.pending) or confirms(req.message, req.pending):
             return [ActionCommand(kind="CONFIRM")]
-        return None
+        again = asked_again(req.message, req.pending)
+        sms = _new_sms(again, new_text(req.message), groups)
+        return [ActionCommand(kind="CANCEL"), sms] if sms else None
     if is_asking(req.history) and (undo or says_no(req.message)):
         # 물어본 일을 그만두라는 말이다. 그 전에 한 일을 되돌리지 않는다
         return []
-    if _follow_up(req, groups):
-        return None
+    if follow := _follow_up(req, groups):
+        letter = new_text(req.message, answer=True) if follow.asked == "letter" else None
+        sms = _new_sms(follow.again, letter, groups)
+        return [sms] if sms else None
     if "device" in groups and only_asks_sms(req.message):
         return [ActionCommand(kind="SEND_SMS")]  # 모델은 빠진 것이 많아 자주 비운다
     if undo == "just" or (undo and req.can_undo):
@@ -895,9 +929,10 @@ def _answered(command: ActionCommand, follow: FollowUp) -> ActionCommand:
     """무엇을 쓸지 물은 답이면 답한 말이 곧 본문이다. 모델이 옮긴 글을 버렸으면 그대로 쓴다."""
     if follow.asked not in ("body", "letter", "rewrite") or command.kind not in follow.kinds:
         return command
-    if command.body or command.ingredients or command.steps:
-        return command
-    if command.kind == "SEND_SMS" and command.device and command.device.body:
+    written = command.device.body if command.device else command.body
+    # 고치기 전의 글을 다시 쓰지 않게, 고친 뒤 물은 답에서는 이번 말에 있는 글만 쓴다
+    old = follow.again and written and own_text(written, follow.said) is None
+    if not old and (written or command.ingredients or command.steps):
         return command
     said = clean_user_text(follow.said, max_length=_MAX_LONG_TURN, multiline=True)
     if command.kind == "SEND_SMS":
@@ -958,13 +993,22 @@ def plan(
         req = req.model_copy(update={"message": follow.message, "history": follow.history})
     note = follow.note if follow else ""
     longest = _MAX_LONG_TURN if groups else _MAX_TURN
-    out = llm(system_prompt(groups), _prompt(req, now, note, longest=longest))
+    stale = corrected(req, groups)
+    try:
+        out = llm(system_prompt(groups), _prompt(req, now, note, longest=longest))
+    except ProblemError as e:
+        if not stale:
+            raise
+        logger.warning("명령 모델이 실패해 기다리던 일만 취소한다 %s", e.code)
+        return PlanResponse(commands=stale)
     # 모델이 딴 이야기를 듣고 앞 요청을 되살리거나 이미 한 일을 다시 내면 이번 말에 그 이름이 없다
     revives = asking and not follow
     if follow and follow.own != follow.message:
         revives = True
         # 이미 한 일의 수량과 때가 새 일에 붙지 않게 이번 말에서만 찾는다
         req = req.model_copy(update={"message": follow.own, "history": []})
+    if out is None and stale:
+        return PlanResponse(commands=stale)
     if out is None:
         raise ProblemError(
             502, "UPSTREAM_INVALID_RESPONSE", "말을 명령으로 바꾸지 못했습니다.", retryable=True
@@ -978,10 +1022,13 @@ def plan(
     commands = []
     alone = sum(d.kind not in ("CONFIRM", "CANCEL") for d in out.commands) == 1
     timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK", "SET_ALARM") for d in out.commands)
-    shared = bool(groups) and asks_shared(req.pending)
+    shared = bool(groups) and asks_shared(req.pending) or waiting(req.pending) is not None
+    again = follow.again if follow else asked_again(req.message, req.pending)
     for draft in out.commands:
         if (kind := right_kind(draft.kind, req.message, req.pending, groups)) != draft.kind:
             draft = draft.model_copy(update={"kind": kind})
+        if follow and again and draft.kind in follow.kinds:
+            draft = draft.model_copy(update={"kind": again.kind})
         if draft.kind in get_args(BaseKind) and draft.kind not in ("CONFIRM", "CANCEL", "UNDO"):
             wrong = meant(draft.title, req.message, groups)
             if wrong and (
@@ -996,7 +1043,9 @@ def plan(
             if "recipe" not in groups:
                 continue
             draft = draft.model_copy(update={"kind": "ADD_FAMILY_RECIPE"})
-        if _is_unasked(draft.kind, req):
+        # 고친 말에 무엇을 보낼지 물었으면 답에 시키는 말이 없어도 그 일이다
+        answers = follow is not None and again is not None and draft.kind == again.kind
+        if not answers and _is_unasked(draft.kind, req):
             continue
         if drafted == "CONFIRM" and shared and yes_then(req.message) != "also":
             continue
@@ -1011,6 +1060,7 @@ def plan(
             continue
         command = reader.command(whole=follow is not None and follow.asked == "rewrite")
         command = _answered(command, follow) if follow else command
+        command = again.filled(command) if again else command
         if command.kind in DEVICE and command in commands:
             continue  # 할 일과 일정으로 나눠 낸 알람 하나를 바로잡은 것이다
         commands.append(command)
@@ -1023,6 +1073,9 @@ def plan(
     kinds = [c.kind for c in commands]
     if not {"CONFIRM", "CANCEL"}.intersection(kinds) and replaces(req.pending, *kinds):
         commands.insert(0, ActionCommand(kind="CANCEL"))
+    if stale and {c.kind for c in commands} <= {"CONFIRM", "CANCEL"}:
+        # server는 새 명령을 받으면 기다리던 일을 스스로 닫는다. 새 명령이 없을 때만 남는다
+        commands = stale
     if len(commands) > MAX_COMMANDS:
         logger.warning("명령이 %d개라 앞의 %d개만 쓴다", len(commands), MAX_COMMANDS)
     return PlanResponse(commands=commands[:MAX_COMMANDS], truncated=len(commands) > MAX_COMMANDS)
