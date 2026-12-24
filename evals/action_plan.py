@@ -1489,6 +1489,103 @@ DEVICE: dict[str, tuple[Case, ...]] = {
 }
 
 
+# 확인을 기다리는 중에 고치거나 거절한 말 (#252). 남에게 닿는 일이 기다린다. 모델이 비워도 앞의 일을
+# 취소해야 한다. either는 무엇으로 고칠지 알아듣지 못해 되묻는 답이다
+_CALLING = "'민수'에게 전화를 걸까요?"
+_ASKING = "'엄마'에게 질문을 보낼까요? 보내면 바로 알림이 가요. 내용: 김치찌개에 설탕 넣어?"
+_NEWS = "'엄마'에게 소식을 올릴까요? 올리면 바로 알림이 가요. 내용: 오늘 김장했어"
+_STOP = {"kind": "CANCEL"}
+_YES = {"kind": "CONFIRM"}
+
+
+def _fix(
+    message: str,
+    pending: str,
+    new: dict[str, Any] | None = None,
+    ask: dict[str, Any] | None = None,
+    language: Language = "ko",
+) -> Case:
+    expected = (_STOP, new) if new else (_STOP,)
+    either = (_STOP, ask) if ask else ()
+    return Case("확인", language, message, expected, either, pending)
+
+
+CORRECTED: tuple[Case, ...] = (
+    _fix("아니 20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다")),
+    _fix("20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다")),
+    _fix("아니야 먼저 먹고 있으라고 해 줘", _LATE, _sms("민수", "먼저 먹고 있"), _sms("민수")),
+    _fix("아니 밥 먹었냐고 보내 줘", _LATE, _sms("민수", "밥 먹었냐")),
+    _fix("아니 10분 말고 20분 늦는다고 보내 줘", _LATE, _sms("민수", "20분 늦는다"), _sms("민수")),
+    _fix("20분으로 바꿔 줘", _LATE, _sms("민수", "나 20분 늦어"), _sms("민수")),
+    _fix("아니 다른 말로 보내 줘", _LATE, _sms("민수")),
+    _fix("아니 민지한테 보내 줘", _LATE, _sms("민지", "나 10분 늦"), _sms(None)),
+    _fix("아니 보내지 마", _LATE),
+    _fix("됐어 안 보낼래", _LATE),
+    _fix("보내지 말고 그냥 있자", _LATE),
+    _fix("아니 배고파", _LATE),
+    _fix(
+        "No, say I'll be twenty minutes late",
+        _LATE,
+        _sms("민수", "I'll be twenty minutes late"),
+        _sms("민수"),
+        "en",
+    ),
+    _fix("No, don't send it", _LATE, language="en"),
+    _fix("いや、20分遅れるって送って", _LATE, _sms("민수", "20分遅れる"), _sms("민수"), "ja"),
+    _fix("送らないで", _LATE, language="ja"),
+    _fix(
+        "아니 민지한테 걸어 줘",
+        _CALLING,
+        _sms("민지", kind="CALL_CONTACT"),
+        _phone("CALL_CONTACT", {}),
+    ),
+    _fix("아니 걸지 마", _CALLING),
+    _fix(
+        "아니 두 개 담아 줘",
+        _CART,
+        _cart("할매집", {"name": "김치찌개", "quantity": 2}),
+        _phone("FILL_DELIVERY_CART", {"store": "할매집"}),
+    ),
+    _fix("담지 마", _CART),
+    _fix(
+        "아니 소금 넣냐고 물어봐 줘",
+        _ASKING,
+        _c("ASK_PARENT", None, person="엄마", body="소금 넣"),
+        _c("ASK_PARENT", None, person="엄마"),
+    ),
+    _fix("안 물어봐도 돼", _ASKING),
+    _fix(
+        "아니 오늘 할머니랑 김장했다고 올려 줘",
+        _NEWS,
+        _c("ADD_POST", None, body="오늘 할머니랑 김장했"),
+        _c("ADD_POST"),
+    ),
+    _fix("올리지 마", _NEWS),
+    _fix(
+        "아니 제목은 셔츠 얼룩으로 해서 올려 줘",
+        _POST,
+        _c("ADD_TIP", "셔츠 얼룩", body="*"),
+        _c("ADD_TIP"),
+    ),
+    _fix("아니 올리지 마", _POST),
+    *(
+        _o(message, _YES, pending=pending)
+        for message, pending in (
+            ("응 보내 줘", _LATE),
+            ("응 그렇게 보내 줘", _LATE),
+            ("응 민수한테 보내 줘", _LATE),
+            ("응 지금 걸어 줘", _CALLING),
+            ("응 그대로 담아 줘", _CART),
+            ("응 물어봐 줘", _ASKING),
+            ("이대로 올려 줘", _POST),
+        )
+    ),
+    _n("오늘 날씨 어때?", pending=_LATE),
+    _n("나 오늘 너무 힘들었어", pending=_CALLING),
+    _n("글쎄 올릴까 말까", pending=_POST),
+)
+
+
 def more_cases(groups: Groups) -> tuple[Case, ...]:
     return tuple(c for name, cases in MORE.items() if name in groups for c in cases)
 
@@ -1816,7 +1913,9 @@ def main() -> int:
     parser.add_argument("--rules", action="store_true", help="모델을 부르지 않고 규칙만 잰다")
     parser.add_argument("--judge", action="store_true", help="규칙과 빠른 판단만 비교한다")
     parser.add_argument(
-        "--only", choices=["order", "other", "blind", "after", "more"], help="문항 묶음"
+        "--only",
+        choices=["order", "other", "blind", "after", "more", "corrected"],
+        help="문항 묶음. corrected는 묶음과 폰의 일을 모두 켜고 잰다",
     )
     parser.add_argument(
         "--groups", type=_groups, default=NO_GROUPS, help="켤 묶음을 쉼표로. all이면 전부다"
@@ -1832,7 +1931,11 @@ def main() -> int:
     if args.only == "more" and not more:
         parser.error("--only more에는 --groups나 --device가 필요하다")
     groups = args.groups if args.device is None else with_device(args.groups)
-    cases = {"blind": BLIND, "after": AFTER, "more": more}.get(args.only) or tuple(
+    if args.only == "corrected":
+        groups, more = with_device(frozenset(get_args(ActionGroup))), CORRECTED
+    cases = {"blind": BLIND, "after": AFTER, "more": more, "corrected": more}.get(
+        args.only
+    ) or tuple(
         c for c in (*CASES, *more) if args.only in (None, "order" if c.expected else "other")
     )
     if args.rules:

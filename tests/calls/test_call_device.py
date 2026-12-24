@@ -19,7 +19,7 @@ from app.calls.act import open_results
 from app.calls.router import get_call_deps
 from app.calls.speech_text import to_speech
 from app.errors import ProblemError
-from tests.calls.test_call_actions import CHAT, TOKEN, URL, order, result, settings
+from tests.calls.test_call_actions import CHAT, TOKEN, URL, kinds, order, result, settings
 from tests.calls.test_turn_end import Talk
 
 NOW = datetime(2026, 12, 24, 10, tzinfo=ZoneInfo("Asia/Seoul"))
@@ -492,3 +492,33 @@ def test_result_does_not_break_into_an_emergency(
     )
     assert len(r.read) == 1 and DID not in r.spoken
     assert "맞췄어요" in r.call.history[-1].content
+
+
+# --- 확인을 기다리는 중에 고친 말 (#252) ---
+
+
+@pytest.mark.parametrize("error", [ProblemError(504, "UPSTREAM_TIMEOUT", "x"), TimeoutError()])
+@pytest.mark.parametrize(
+    ("message", "sent"),
+    [("아니 다른 말로 보내 줘", ["CANCEL", "SEND_SMS"]), ("보내지 말고 있어 봐", ["CANCEL"])],
+)
+def test_text_before_a_correction_is_never_sent_when_the_plan_fails(
+    monkeypatch: pytest.MonkeyPatch, message: str, sent: list[str], error: Exception
+) -> None:
+    def broken(req: PlanRequest) -> PlanResponse:
+        if req.message == message:
+            raise error
+        return plan(req)
+
+    stopped = result("SEND_SMS", "CANCELLED", "'민수'에게 문자를 보내지 않기로 했어요.")
+    r = phone(
+        monkeypatch,
+        [(1.0, "민수한테 문자 보내 줘"), (8.0, message), (15.0, "응")],
+        plan=broken,
+        acts=[(0.0, [SMS_ASK]), (0.0, [stopped])],
+        end=20.0,
+    )
+    assert kinds(r) == [["SEND_SMS"], sent]
+    # 고치기 전의 글을 다시 묻지 않는다. 그 뒤의 "응"은 확인이 아니다
+    assert sum("십 분 늦어" in s for s in r.spoken) == 1
+    assert r.planned[-1][1].pending is None
