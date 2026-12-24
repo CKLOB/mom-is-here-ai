@@ -15,6 +15,7 @@ import pytest
 from anthropic.types import MessageParam
 from pydantic import SecretStr, ValidationError
 
+from app.actions.groups import NO_GROUPS, can_change_rule, with_device
 from app.actions.results import ActionResult
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
 from app.calls import service, turn_end
@@ -81,6 +82,8 @@ class Talk:
     settled: list[float] = field(default_factory=list)
     # 기록을 찾아 달라고 한 시각, 이번 말, 앞말 (#241)
     looked: list[tuple[float, str, str | None]] = field(default_factory=list)
+    # 폰의 결과를 읽은 시각과 actionId (#238)
+    read: list[tuple[float, int]] = field(default_factory=list)
     call: Any = field(default=None, compare=False)
 
     @property
@@ -99,7 +102,7 @@ def talk(
     *,
     end: float = 7.0,
     language: Language = "ko",
-    controls: list[tuple[float, str]] | None = None,
+    controls: Sequence[tuple[float, str | dict[str, Any]]] | None = None,
     max_seconds: float = 600,
     check_in: bool = False,
     reply_seconds: float = 0.0,
@@ -125,6 +128,8 @@ def talk(
     tasks: list[str] | None = None,
     look_ups: list[tuple[float, LifeLookup | None]] | None = None,
     can_lookup: bool = True,
+    capabilities: list[str] | None = None,
+    reads: list[tuple[float, ActionResult | None]] | None = None,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
@@ -134,7 +139,9 @@ def talk(
     스트림이 끝나기까지의 시간이다. chunk_seconds가 있으면 답을 `|`에서 나눠 그 간격으로 준다.
     plan은 말을 명령으로 바꾸는 함수이고, acts는 server가 명령을 받을 때마다 (걸리는 초, 결과)다.
     tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다.
-    look_ups는 server가 기록을 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다."""
+    look_ups는 server가 기록을 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다.
+    capabilities는 티켓의 deviceCapabilities이고, reads는 폰의 결과를 읽을 때마다 (걸리는 초,
+    결과)다. controls에는 메시지를 통째로 넣을 수도 있다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -166,6 +173,7 @@ def talk(
         cut_in_verdicts = iter(cut_ins or [])
         outcomes = iter(acts or [])
         lookups = iter(look_ups or [])
+        phone_results = iter(reads or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -226,6 +234,12 @@ def talk(
             result.settled.append(now())
             return outcome
 
+        async def read_result(sid: str, action_id: int) -> ActionResult | None:
+            result.read.append((now(), action_id))
+            seconds, found = next(phone_results)
+            await asyncio.sleep(seconds)
+            return found
+
         async def look_up(sid: str, question: str, previous: str | None) -> LifeLookup | None:
             result.looked.append((now(), question, previous))
             seconds, found = next(lookups)
@@ -252,9 +266,10 @@ def talk(
             async def close(self) -> None: ...
 
             async def receive(self) -> dict[str, Any]:
-                at, kind = next(steps)
+                at, control = next(steps)
                 await until(at)
-                return {"type": "websocket.receive", "text": json.dumps({"type": kind})}
+                message = {"type": control} if isinstance(control, str) else control
+                return {"type": "websocket.receive", "text": json.dumps(message)}
 
         call = Call(
             cast(Any, Socket()),
@@ -269,6 +284,7 @@ def talk(
                 check_in=check_in,
                 can_act=can_act and plan is not None,
                 can_lookup=can_lookup and look_ups is not None,
+                device_capabilities=capabilities,
             ),
             CallDeps(
                 transcribe=transcribe,
@@ -282,6 +298,8 @@ def talk(
                 cuts_in=None if cut_ins is None else cuts_in,
                 plan=planner if plan else None,
                 act=act if plan else None,
+                read_result=read_result if plan else None,
+                can_change_on_phone=can_change_rule(with_device(NO_GROUPS)),
                 look_up=None if look_ups is None else look_up,
             ),
             max_seconds,

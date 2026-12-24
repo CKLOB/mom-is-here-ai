@@ -1,6 +1,6 @@
 """실시간 통화 WebSocket 텍스트 메시지 (ADR 0002 §4). 오디오는 바이너리 프레임으로 따로 오간다."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field
 
@@ -46,7 +46,14 @@ class CallContext(CamelModel):
 class CallControl(CamelModel):
     """앱 → AI 제어 메시지."""
 
-    type: Literal["mute", "unmute", "interrupt", "end"]
+    type: Literal["mute", "unmute", "interrupt", "end", "deviceResult"]
+    action_id: int | None = Field(
+        default=None,
+        description=(
+            "deviceResult일 때 폰이 끝낸 일. 앱이 server에 결과를 알린 뒤에 보낸다. AI는 이 신호만 "
+            "믿지 않고 server에서 결과를 읽는다"
+        ),
+    )
 
 
 class _Outgoing(CamelModel):
@@ -65,6 +72,15 @@ class Interrupt(_Outgoing):
     """AI → 앱. 끼어들기로 AI 발화를 멈췄다. 앱은 재생 버퍼를 비운다."""
 
     type: Literal["interrupt"] = "interrupt"
+
+
+class DeviceMessage(_Outgoing):
+    """AI → 앱. 폰이 할 일. 앱이 실행하고 server에 결과를 알린 뒤 deviceResult를 보낸다."""
+
+    type: Literal["device"] = "device"
+    action_id: int
+    text: str = Field(description="server가 준 글. 아직 하지 않았다는 말이다")
+    device: dict[str, Any] = Field(description="server가 준 그대로다 (server의 ai-action.md)")
 
 
 class Latency(_Outgoing):
