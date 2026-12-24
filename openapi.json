@@ -2457,7 +2457,7 @@
             },
             "type": "array",
             "title": "Sources",
-            "description": "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만, 웹에서 찾은 글은 최대 3개"
+            "description": "답변 근거. 공통 지식과 가족 지식은 검색해 넘긴 것 전부, 부모 프로필은 답변이 쓴 것으로 추출된 항목만, 웹에서 찾은 글은 최대 3개. 날씨와 환율은 찾았어도 웹 출처가 없을 수 있다"
           },
           "taskCandidates": {
             "items": {
@@ -5548,7 +5548,7 @@
             "type": "string"
           },
           "sources": {
-            "description": "최대 3개. 찾아봤지만 찾지 못했으면 비어 있다",
+            "description": "최대 3개. 찾지 못했거나, 날씨와 환율처럼 출처가 없는 전용 자료로 찾았으면 비어 있다",
             "items": {
               "$ref": "#/components/schemas/WebPage"
             },

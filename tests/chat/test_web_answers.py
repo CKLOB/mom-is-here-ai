@@ -81,6 +81,25 @@ def test_found_facts_reach_the_model_and_sources_reach_the_app(talk: Talk) -> No
     assert done["sources"] == [WEB_SOURCE] and done["searched"] is True
 
 
+def test_weather_data_without_a_source_is_told_and_counted(talk: Talk) -> None:
+    talk.found = Found("부산은 맑고 3도다.", [])
+    _, done = talk.ask("부산 날씨 어때?")
+
+    assert "<찾은글>\n부산은 맑고 3도다.\n</찾은글>" in talk.system
+    assert "찾아봤지만" not in talk.system
+    assert done["sources"] == [] and done["searched"] is True
+
+
+def test_weather_without_a_place_uses_the_weather_of_the_app(talk: Talk) -> None:
+    life = {"weather": {"summary": "흐리고 비", "temperature": 7}}
+    _, done = talk.ask("오늘 날씨 추워?", lifeContext=life)
+    assert talk.searched == [] and "searched" not in done
+    assert "오늘 날씨: 흐리고 비, 7도" in talk.system
+
+    talk.ask("부산 날씨 추워?", lifeContext=life)
+    assert [query for query, _ in talk.searched] == ["부산 날씨 추워?"]
+
+
 def test_nothing_found_is_told_and_counted(talk: Talk) -> None:
     talk.found = None
     _, done = talk.ask()

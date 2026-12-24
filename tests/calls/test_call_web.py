@@ -55,6 +55,14 @@ def test_nothing_found_or_too_late_is_told(
     assert r.answered[-1][0] == pytest.approx(1.1 + min(result[0], 5.0), abs=0.05)
 
 
+def test_weather_data_without_a_source_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    found = Found("부산은 맑고 3도다.", [])
+    r = ask(monkeypatch, [(1.0, "부산 날씨 어때?")], finds=[(1.0, found)], end=9)
+    assert "부산은 맑고 3도다." in r.prompts[-1][0] and "찾아봤지만" not in r.prompts[-1][0]
+    assert "'출처'에 적힌" not in r.prompts[-1][0]
+    assert sources(r) == [[]]
+
+
 @pytest.mark.parametrize("early", [True, False])
 @pytest.mark.parametrize("off", [{"finds": None}, {"finds": [], "can_search": False}])
 def test_call_that_cannot_search_is_the_same(
