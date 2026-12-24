@@ -125,7 +125,9 @@ GROUPS: dict[GroupName, _Group] = {
             "이름을 말했을 때만 쓴다",
             "CANCEL_ALARM": "맞춘 알람 지우기. 알람 시각을 바꿔 달라면 CANCEL_ALARM과 SET_ALARM을 "
             "차례로 낸다",
-            "SEND_SMS": "문자 보내기. '문자'라고 말했을 때만. 물어보거나 전해 달라는 말은 아니다",
+            "SEND_SMS": "문자 보내기. '문자', 'text', 'SMS'라고 말했을 때만. 그렇게 말했으면 "
+            "엄마나 아빠에게 보내도 이것이다 (Text Dad that I got home). 그 말 없이 물어보거나 "
+            "전해 달라는 말은 아니다",
             "CALL_CONTACT": "다른 사람에게 전화 걸기",
             "OPEN_APP": "다른 앱 열기. 길 찾기, 근처 찾기, 택시 부르기, 기차 예매, 영상이나 물건 "
             "찾기를 시켰을 때",

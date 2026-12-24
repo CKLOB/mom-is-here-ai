@@ -366,7 +366,7 @@ def is_done(result: ActionResult) -> bool:
     return _known(result) and result.status == "DONE"
 
 
-def _is_phones(result: ActionResult) -> bool:
+def is_phones(result: ActionResult) -> bool:
     """폰이 하는 일의 결과인지. 폰에 맡긴 확인과 되돌리기도 그렇다."""
     return result.kind in DEVICE or result.status == "WAITING_DEVICE"
 
@@ -433,7 +433,7 @@ def results_prompt(results: Sequence[ActionResult], *, truncated: bool = False) 
     if truncated:
         lines.append(f"{len(lines) + 1}. [안 함: 한 번에 5개까지]")
     rule = _RULE + (_TRUNCATED_RULE if truncated else "")
-    rule += _DEVICE_RULE if any(map(_is_phones, results)) else ""
+    rule += _DEVICE_RULE if any(map(is_phones, results)) else ""
     return rule, "\n".join(["<앱결과>", *lines, "</앱결과>"])
 
 
@@ -521,7 +521,7 @@ def _fixed_ko(result: ActionResult) -> str:
         text = _WHICH.sub("", text)
         asked = "" if text.endswith("?") else " 어느 거야?"
         return f"{text}{asked} {', '.join(_candidates(result))}"
-    if _known(result) and text and _is_phones(result):
+    if _known(result) and text and is_phones(result):
         # 하겠다는 말이거나, 왜 못 했는지와 어떻게 할지가 다 있는 글이다
         return text
     return f"{text} 이건 아직 못 했어."
@@ -600,7 +600,7 @@ def _phone_line(result: ActionResult, language: Literal["en", "ja"]) -> str:
 
 
 def _fixed_en(result: ActionResult) -> str:
-    if _known(result) and _is_phones(result):
+    if _known(result) and is_phones(result):
         return _phone_line(result, "en")
     names = ", ".join(_QUOTED.findall(_text(result)))
     verb, _, noun = result.kind.partition("_")
@@ -628,7 +628,7 @@ def _fixed_en(result: ActionResult) -> str:
 
 
 def _fixed_ja(result: ActionResult) -> str:
-    if _known(result) and _is_phones(result):
+    if _known(result) and is_phones(result):
         return _phone_line(result, "ja")
     names = "".join(f"「{n}」" for n in _QUOTED.findall(_text(result))) or "これ"
     verb, _, noun = result.kind.partition("_")
@@ -689,7 +689,7 @@ def direct_answer(
     모델이 바꾸지 못하게 한다. 남에게 보이거나 전달되는 일은 누가 무엇을 보게 되는지 듣고 확인해야
     하므로 server의 글 그대로다(#237). 답변 모델을 기다리는 시간도 없다.
     """
-    if any(r.kind == "UNDO" or r.kind in _VERBATIM or _is_phones(r) or missing(r) for r in results):
+    if any(r.kind == "UNDO" or r.kind in _VERBATIM or is_phones(r) or missing(r) for r in results):
         return fixed_answer(results, language, truncated=truncated)
     return None
 

@@ -340,7 +340,7 @@ def test_blocked_result_line_does_not_throw_away_the_answer(
         "blocked",
         lambda t, *a, **k: t.startswith("'우유'를") or blocked(t, *a, **k),
     )
-    monkeypatch.setattr(service.Call, "_safe", lambda self, text: readable(text))
+    monkeypatch.setattr(service.Call, "_safe", lambda self, text, *_: readable(text))
     r = order(
         monkeypatch,
         [(1.0, ORDER), (2.0, NEW["ko"])],

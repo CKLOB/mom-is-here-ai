@@ -153,6 +153,14 @@ _AGAIN = re.compile(
     rf"(?:보내|걸어|담아|바꿔|고쳐|빼|해){_PLEASE}|{_EN}(?:send|say|text|tell|call|make|change|add)\b|{_JA}"
 )
 _SMS = re.compile(r"문자|\bsms\b|\btext\b|ショートメール")
+# 받는 사람도 내용도 없이 문자를 보내 달라는 말뿐이다: "문자 하나 보내 줘"
+_ONLY_SMS = re.compile(
+    r"(?:(?:음+|어+|저기|그럼|please|hey)[\s,.]+)?"
+    r"(?:(?:문자|sms)(?:를)?\s*(?:좀\s*)?(?:(?:하나|한\s?통)만?\s*)?(?:좀\s*)?(?:보내|해)"
+    rf"{_PLEASE}(?:(?<=줄래)\?|(?<=줄래요)\?)?"
+    r"|send (?:an? )?(?:text|sms)(?: message)?(?:,? please)?"
+    r"|(?:sms|ショートメール)を?送って(?:ください|ね)?)[\s.!。]*"
+)
 
 
 def _sentences(message: str) -> list[str]:
@@ -223,6 +231,11 @@ def asks_device(kind: str, message: str, pending: str | None = None) -> bool:
 def says_sms(message: str, pending: str | None) -> bool:
     """문자라고 말했는지. 부모님께 보내는 질문과 가른다."""
     return _SMS.search(plain(f"{message}\n{(pending or '').partition('내용: ')[0]}")) is not None
+
+
+def only_asks_sms(message: str) -> bool:
+    """누구에게 무엇을 보낼지 말하지 않고 문자를 보내 달라고만 했는지. 빠진 것은 server가 묻는다."""
+    return _ONLY_SMS.fullmatch(plain(message).strip()) is not None
 
 
 def replaces(pending: str | None, *kinds: str) -> bool:
