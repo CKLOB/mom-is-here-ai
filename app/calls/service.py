@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.actions.device import device_kind
 from app.actions.follow_up import follow_up
+from app.actions.groups import NO_GROUPS, with_device
 from app.actions.orders import is_clear_order, says_no
 from app.actions.results import (
     CHECK_APP_LINE,
@@ -46,6 +47,7 @@ from app.actions.results import (
     without_question,
 )
 from app.actions.schemas import ActionCommand, PlanRequest, PlanResponse
+from app.actions.service import corrected
 from app.calls.act import NOT_DONE, Act, ReadResult, names, readable, tells
 from app.calls.lookup import LookUp
 from app.calls.memo import CallMemo, keep
@@ -2471,7 +2473,9 @@ class Call:
                     return await asyncio.to_thread(plan, req)
             except Exception as e:  # noqa: BLE001 - 통화는 이어진다. 본문에는 말이 섞일 수 있다
                 logger.warning("통화의 말을 명령으로 바꾸지 못했다 %s", type(e).__name__)
-                return None
+                # 고친 말이면 앞에 물은 일을 다시 묻지 않고 취소한다 (#252)
+                stale = corrected(req, with_device(NO_GROUPS) if self._can_use_phone else NO_GROUPS)
+                return PlanResponse(commands=stale) if stale else None
 
         return self.group.create_task(ask())
 
