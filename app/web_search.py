@@ -29,6 +29,7 @@ from app.calls.phone import vet_numbers
 from app.chat.schemas import CustomPersona
 from app.config import Settings
 from app.life import LifeContext
+from app.privacy import redact
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
 from app.tips.pii import find_pii
@@ -185,6 +186,8 @@ _LOT = re.compile(
 
 
 def _without_contacts(text: str) -> str:
+    # redact가 남긴 [카드번호] 같은 표시도 찾을 말이 아니다
+    text = re.sub(r"\[(?:[가-힣]*번호|이메일|주소|이름)\]", " ", redact(text))
     text = _LOT.sub(" ", text)
     for pii in reversed(find_pii(text, overseas=True)):
         text = f"{text[: pii.start]} {text[pii.end :]}"
