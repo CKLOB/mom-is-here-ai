@@ -293,6 +293,9 @@ def test_shared_question_keeps_the_servers_words(language: Any) -> None:
     said = direct_answer([result("ADD_TIP", "NEEDS_CONFIRM", SHARED_ASK)], language)
     assert said is not None
     assert SHARED_ASK in said
+    # 길어도 자르지 않는다. 듣지 못한 내용을 확인하게 된다
+    long = SHARED_ASK + " 담가 둬" * 100 + " 고치면 되돌릴 수 없어요."
+    assert long in (direct_answer([result("ADD_TIP", "NEEDS_CONFIRM", long)], language) or "")
 
 
 @pytest.mark.parametrize(

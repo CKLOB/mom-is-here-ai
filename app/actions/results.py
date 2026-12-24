@@ -311,7 +311,9 @@ def is_done(result: ActionResult) -> bool:
 
 def _text(result: ActionResult) -> str:
     """보여 줄 글. 모르는 결과의 글은 했다고 적혀 있을 수 있어 쓰지 않는다."""
-    text = clean_user_text(result.text, max_length=300) if _known(result) else ""
+    # 남에게 보이는 일은 확인할 글을 자르지 않는다. 듣지 못한 내용에 "응"이라고 하게 된다
+    whole = result.kind in SHARED and result.status == "NEEDS_CONFIRM"
+    text = clean_user_text(result.text, max_length=2000 if whole else 300) if _known(result) else ""
     return text.replace("[", "(").replace("]", ")")
 
 
