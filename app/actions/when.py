@@ -518,3 +518,152 @@ def first_weekly_day(message: str, today: dt.date) -> dt.date | None:
     """ "매주 월요일"의 첫 날. 요일이 없거나 여럿이면 None이다."""
     found = [next(g for g in m.groups() if g) for m in _WEEKLY_ON.finditer(_plain(message))]
     return day(found[0], today, "add") if len(found) == 1 else None
+
+
+# 매주 돌아오는 요일 (#258): "매주 화요일 목요일", "화목마다", "평일마다", "every Tuesday"
+# 빈칸 하나를 두 가지로 맞추지 않게 쓴다. 되풀이한 말에서 끝나지 않게 된다
+_KO_SEP = r",|·|/|&|이랑|랑|하고|이나|과|와|및|에|엔|부터|에서|~|-"
+_KO_AND = rf"(?:\s?(?:{_KO_SEP}))?\s?(?:그리고\s?)?(?:매\s?주\s?)?"
+_KO_DAYS_SAID = (
+    rf"(?:(?<![가-힣])[월화수목금토일]\s?요일(?:{_KO_AND}[월화수목금토일]\s?요일){{0,6}}"
+    # "월수금", "화, 목요일", "월~금". 한 글자만으로는 요일인지 모른다. "금일"은 오늘이다
+    r"|(?<![가-힣])(?!금일|수일|월일)[월화수목금토일]"
+    r"(?:(?:\s?(?:[,·/~-]|부터))?\s?[월화수목금토일]){1,6}"
+    r"(?:\s?요일)?(?=마다|매|에|은|까지|[^가-힣]|$)"
+    r"|평일|주말)"
+)
+_EN_DAY_SAID = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:days?)?\b"
+_EN_DAYS_SAID = (
+    rf"{_EN_DAY_SAID}(?:(?:\s?,\s?(?:and\s)?|\s?&\s?|\s(?:and|to|through)\s)(?:every\s)?"
+    rf"{_EN_DAY_SAID}){{0,6}}"
+)
+_JA_DAYS_SAID = (
+    r"(?:[月火水木金土日]曜日?(?:(?:と|、|・|,|から|~)?[月火水木金土日]曜日?){0,6}"
+    r"|[月火水木金土日](?:(?:と|、|・|,|から|~)?[月火水木金土日]){1,6}(?:曜日?)?|平日|週末)"
+)
+_WEEKLY_RUNS = tuple(
+    re.compile(p)
+    for p in (
+        rf"매\s*주\s*(?P<d>{_KO_DAYS_SAID})",
+        # "월수금 저녁 7시마다", "평일 아침마다"
+        rf"(?P<d>{_KO_DAYS_SAID})\s?(?:에\s?)?(?:까지\s?)?(?:(?:오전|오후|아침|저녁|밤|새벽)\s?)?"
+        rf"(?:(?:\d{{1,2}}|{_KO_NATIVE})\s?시(?:\s?반|\s?\d{{1,2}}\s?분)?\s?)?(?:에\s?)?"
+        r"(?:마다|매\s?주|반복)",
+        r"(?:매\s*(?P<d>평일)|(?P<e>평일)\s*(?:에\s*)?매일)",
+        rf"\b(?:every|(?:weekly|every week)\s+on)\s+(?P<d>{_EN_DAYS_SAID}|weekday|weekend)s?\b",
+        rf"\b(?P<d>(?:mon|tues|wednes|thurs|fri|satur|sun)days\b(?:(?:\s?,)?\s(?:and\s)?{_EN_DAY_SAID}){{0,6}}"
+        r"|weekdays|weekends)\b",
+        rf"毎週の?(?P<d>{_JA_DAYS_SAID})|(?P<e>{_JA_DAYS_SAID})(?:ごと|は?毎週)|(?P<f>平日)は?毎日"
+        r"|毎(?P<g>週末)",
+    )
+)
+_DAYS_SAID = re.compile(rf"{_KO_DAYS_SAID}|\b{_EN_DAYS_SAID}|{_JA_DAYS_SAID}")
+_ONE_DAY = re.compile(rf"[{''.join(_DAY_NAMES)}]|(?<![a-z])(?:{'|'.join(_EN_DAY_NAMES)})")
+_THROUGH = re.compile(r"부터|에서|~|-|から|\b(?:to|through)\b")
+# 매주가 아닌 요일. 요일을 보내면 조용히 매주로 바뀐다
+_NOT_WEEKLY = re.compile(
+    r"격\s?[주일]|매\s?[달월](?!\s?요일)|달마다|한\s?달|(?:첫|둘|셋|넷|다섯)째|마지막\s?주|隔[週日]|毎月|第[一二三四五\d]"
+    r"|\b(?:other|first|second|third|fourth|last|\d(?:st|nd|rd|th))\s+"
+    r"(?:week|mon|tue|wed|thu|fri|sat|sun)|\bmonth"
+)
+# "화요일 말고 목요일"의 화요일
+_NOT_THESE = re.compile(rf"(?:{_KO_DAYS_SAID})\s*(?:은\s*)?(?:말고|아니고|빼고|제외하고)")
+
+
+def _one_line(text: str) -> str:
+    # 빈칸을 하나로 모아 긴 빈칸에서 정규식이 느려지지 않게 한다
+    return " ".join(_plain(text).split())
+
+
+def _days_in(run: str) -> frozenset[int]:
+    if re.search(r"평일|weekday|平日", run):
+        return frozenset(range(5))
+    if re.search(r"주말|weekend|週末", run):
+        return frozenset((5, 6))
+    text = re.sub(r"요일|曜日?", "", run)
+    days: list[int] = []
+    end = 0
+    for m in _ONE_DAY.finditer(text):
+        names = _EN_DAY_NAMES if m[0] in _EN_DAY_NAMES else _DAY_NAMES[m[0] in _DAY_NAMES[1]]
+        number = names.index(m[0])
+        if days and _THROUGH.search(text[end : m.start()]):
+            days += [(days[-1] + n) % 7 for n in range(1, (number - days[-1]) % 7)]
+        days.append(number)
+        end = m.end()
+    return frozenset(days)
+
+
+def weekly_runs(text: str) -> list[frozenset[int]]:
+    """글에서 "매주 화요일 목요일"처럼 매주라고 말한 요일들. 월요일이 0이다."""
+    rest = _NOT_THESE.sub(" ", _one_line(text))
+    found = []
+    for pattern in _WEEKLY_RUNS:
+        for m in pattern.finditer(rest):
+            found.append(_days_in(next(g for g in m.groups() if g)))
+        rest = pattern.sub(" ", rest)
+    return found
+
+
+def named_days(text: str) -> frozenset[int]:
+    """매주라고 하지 않았어도 글에 있는 요일들."""
+    rest = _NOT_THESE.sub(" ", _one_line(text))
+    return frozenset().union(*(_days_in(m[0]) for m in _DAYS_SAID.finditer(rest)))
+
+
+def without_weekly(text: str) -> str:
+    """ "매주 화요일 목요일"을 뺀 나머지 글."""
+    rest = _one_line(text)
+    for pattern in _WEEKLY_RUNS:
+        rest = pattern.sub(" ", rest)
+    return rest
+
+
+def weekdays(repeat: str, message: str) -> list[int]:
+    """반복을 말한 글자(repeat)의 요일. 월요일이 0이다. 요일을 말하지 않았거나 격주처럼 매주가
+    아니면 빈 목록이다.
+
+    모델이 요일 하나를 빠뜨리기도 해서 이번 말에서 이어 말한 요일을 함께 본다.
+    """
+    if _NOT_WEEKLY.search(_one_line(f"{repeat}\n{message}")) or every(repeat) not in (None, 1, 7):
+        return []
+    runs = weekly_runs(message)
+    days = frozenset().union(*weekly_runs(repeat))
+    if not days and (runs or every(message) == 7 or "반복" in message):
+        # "금요일부터 매주"의 금요일은 첫날이다
+        start = rf"{_KO_DAYS_SAID}\s*부터(?!\s*[월화수목금토일])"
+        days = named_days(re.sub(start, " ", _one_line(repeat)))
+    if not days and every(repeat) == 7 and len(runs) == 1:
+        days = runs[0]
+    if days and days not in runs:
+        near = [run for run in runs if run & days]
+        days = days | near[0] if len(near) == 1 else days
+    return sorted(days)
+
+
+def first_of(text: str, days: list[int], today: dt.date) -> dt.date | None:
+    """ "다음 주부터 매주 화요일"처럼 언제부터인지 따로 말했으면 그 뒤 첫 요일. 말하지 않았거나
+    오늘부터면 None이다. 첫날은 시각까지 보고 server가 정한다."""
+    rest = without_weekly(text)
+    try:
+        if m := next((m for p in _WEEKDAY if (m := p.search(rest))), None):
+            start = _weekday(m, today, "add") if m["week"] else None
+        elif m := _WEEK_ONLY.search(rest):
+            start = _in_week(today, _WEEKS[m["ko"] or m["en"] or m["ja"]], 0)
+        else:
+            start = day(rest, today, "add")
+    except Unclear:
+        return None
+    if start is None or start <= today:
+        return None
+    return next(d for n in range(7) if (d := start + dt.timedelta(n)).weekday() in days)
+
+
+_REPEAT_WORDS = (*_WEEKLY_RUNS, *_COUNTED, *(p for _, p in _EVERY_NAMED))
+
+
+def without_repeat(title: str) -> str:
+    """이름에서 "매주 화요일" 같은 반복을 뺀 것. "매일유업"처럼 낱말의 일부면 그대로 둔다."""
+    title = " ".join(title.split())
+    for pattern in _REPEAT_WORDS:
+        title = re.sub(rf"(?<!\S)(?:{pattern.pattern})(?:에)?(?!\S)", " ", title)
+    return " ".join(title.split())

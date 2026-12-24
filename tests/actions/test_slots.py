@@ -207,10 +207,11 @@ def test_minutes_after_something_else_are_not_from_now() -> None:
         ("毎週月曜に분리수거をやることに追加して", "毎週月曜"),
     ],
 )
-def test_first_day_of_a_weekly_task(message: str, repeat: str) -> None:
+def test_weekday_of_a_weekly_task(message: str, repeat: str) -> None:
     c = only(message, {"kind": "ADD_TASK", "title": "분리수거", "repeatText": repeat})
 
-    assert (c.repeat_days, str(c.date)) == (7, "2026-12-28")
+    # 첫날은 시각까지 보고 server가 정한다 (#258)
+    assert (c.weekdays, c.repeat_days, c.date) == (["MONDAY"], None, None)
 
 
 @pytest.mark.parametrize(
