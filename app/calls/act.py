@@ -18,7 +18,15 @@ import httpx
 
 from app.actions.results import ActionResult, agrees
 from app.actions.schemas import ActionCommand
-from app.actions.when import Unclear, clock, day
+from app.actions.when import (
+    Unclear,
+    clock,
+    day,
+    every,
+    named_days,
+    weekly_runs,
+    without_weekly,
+)
 from app.config import Settings
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
@@ -139,11 +147,15 @@ def readable(text: str) -> str:
 
     def spoken(m: re.Match[str]) -> str:
         hour, minute = int(m[1]), int(m[2])
-        half = "오전" if hour < 12 else "오후"
+        half = "오전" if hour < 12 else "저녁" if 18 <= hour < 22 else "오후"
         return f"{half} {hour % 12 or 12}시" + (f" {minute}분" if minute else "")
 
     text = re.sub(rf"({_CLOCK.pattern})\s*~\s*({_CLOCK.pattern})", r"\1부터 \4까지", text)
     return _CLOCK.sub(spoken, text)
+
+
+# 따옴표 없이 적은 장소: "장소: 강남역"
+_PLACE = re.compile(r"장소(?:는|:)\s*([^(),.]+?)\s*(?:이에요|예요|[(),.]|$)")
 
 
 def _flat(text: str) -> str:
@@ -153,7 +165,8 @@ def _flat(text: str) -> str:
 def tells(
     answer: str, results: Sequence[ActionResult], now: dt.datetime, *, truncated: bool = False
 ) -> bool:
-    """답이 결과와 어긋나지 않고, 한 일과 물어볼 일의 이름, 날짜, 시각을 모두 말하는지.
+    """답이 결과와 어긋나지 않고, 한 일과 물어볼 일의 이름, 날짜, 시각, 장소를 모두 말하는지. 반복은
+    요일이나 며칠마다인지를 말하면 되고, 다음 예정일은 말하지 않아도 된다.
 
     통화는 잘못 알아들을 수 있다. 사용자가 듣고 바로잡을 수 있게 빠진 것이 있어도 False다. 견줄 수
     없는 글(날짜가 둘)도 False라 고정 문장을 쓴다.
@@ -169,8 +182,16 @@ def tells(
         said = said.replace(name, " ")
     for r in checked:
         text = _NAME.sub(" ", r.text)
+        if any(_flat(place) not in _flat(answer) for place in _PLACE.findall(text)):
+            return False
+        weekly = frozenset().union(*weekly_runs(text))
+        if not weekly <= named_days(said):
+            return False
+        repeats = weekly or (every(text) and every(text) == every(said))
         try:
-            if (on := day(text, today, "find")) and day(said, today, "find") != on:
+            on = day(without_weekly(text), today, "find")
+            told = day(without_weekly(said), today, "find")
+            if on and told != on and not (repeats and told is None):
                 return False
         except Unclear:
             return False

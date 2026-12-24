@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field
 
-from app.actions.when import Unclear, day
+from app.actions.when import Unclear, day, named_days, weekly_runs, without_weekly
 from app.language import Language
 from app.prompt import clean_user_text
 from app.schemas import CamelModel
@@ -397,10 +397,10 @@ def _candidates(result: ActionResult) -> list[str]:
 _RULE = (
     "<앱결과>는 사용자가 이번에 시킨 일을 앱이 실행한 결과다. 시킨 일에는 이 결과만 보고 한두 "
     "문장으로 짧게 답한다. 말투는 위에서 정한 대로 한다. [했음]인 것만 했다고 말한다. 이름, 날짜, "
-    "시각은 적힌 것과 다르게 말하지 않는다. [확인 필요]는 아직 하지 않았다. 무엇을 하려는지 이름을 "
-    "말하고 해도 되는지 묻는다. [골라야 함]은 아직 하지 않았다. 고를 이름을 모두 말하고 어느 "
-    "것인지 묻는다. [안 함]은 하지 못했다고 말하고 이유를 짧게 알려 준다. 날짜나 시각이 "
-    "빠졌으면 언제인지 묻는다. 결과에 없는 일을 했다거나 나중에 해 두겠다고 하지 않는다. "
+    "요일, 시각, 장소는 적힌 것과 다르게 말하지 않는다. [확인 필요]는 아직 하지 않았다. 무엇을 "
+    "하려는지 이름을 말하고 해도 되는지 묻는다. [골라야 함]은 아직 하지 않았다. 고를 이름을 모두 "
+    "말하고 어느 것인지 묻는다. [안 함]은 하지 못했다고 말하고 이유를 짧게 알려 준다. 날짜나 "
+    "시각이 빠졌으면 언제인지 묻는다. 결과에 없는 일을 했다거나 나중에 해 두겠다고 하지 않는다. "
     "<생활정보>는 실행하기 전의 것일 수 있으니 다르면 결과를 따른다. "
     "이번 말에 다른 질문도 있으면 그 답을 뒤에 잇는다. "
     "이 답에서는 네가 AI라는 말이나 엄마, 어머니, 할머니 같은 자기 호칭을 먼저 꺼내지 않는다. "
@@ -758,9 +758,13 @@ def _numbers(text: str) -> set[int]:
 
 
 def _wrong_when(clause: str, done: Sequence[str], today: dt.date) -> bool:
-    """했다고 한 말의 날짜나 숫자가 결과에 없는지. 결과에 날짜나 숫자가 없으면 견주지 않는다."""
-    days = [_day_of(t, today) for t in done]
-    said = _day_of(clause, today)
+    """했다고 한 말의 날짜, 요일, 숫자가 결과에 없는지. 결과에 없으면 견주지 않는다."""
+    days = [_day_of(without_weekly(t), today) for t in done]
+    said = _day_of(without_weekly(clause), today)
+    # "매주 화요일, 목요일"의 요일은 날짜가 아니다 (#258)
+    weekly = frozenset().union(*(run for t in done for run in weekly_runs(t)))
+    if weekly and not named_days(clause) <= weekly | {d.weekday() for d in days if d}:
+        return True
     if said and None not in days and said not in days:
         return True
     known = set().union(*map(_numbers, done))
