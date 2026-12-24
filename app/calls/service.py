@@ -59,6 +59,7 @@ from app.calls.schemas import (
     Interrupt,
     Latency,
     Listening,
+    WebSourcesMessage,
 )
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
@@ -95,6 +96,15 @@ from app.safety import (
 )
 from app.schemas import CamelModel
 from app.voice.service import CALL_SAMPLE_RATE, Heard
+from app.web_search import (
+    CALL_SECONDS,
+    Found,
+    Query,
+    WebSearch,
+    alinkless,
+    web_prompt,
+    web_query,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +184,8 @@ class CallDeps:
     can_change_on_phone: str = CAN_CHANGE
     # 이번 말이 물은 앱의 기록을 server에서 찾는다 (#241). 티켓 canLookup도 있어야 쓴다
     look_up: LookUp | None = None
+    # 밖의 사실을 물은 말에 웹에서 찾는다 (#251). 티켓 canSearch도 있어야 쓴다
+    web: WebSearch | None = None
 
 
 CALL_RULE = (
@@ -378,6 +390,13 @@ RETRY: dict[Language, str] = {
 # 명령을 알아듣거나 실행하느라 오래 조용할 때 내는 소리 (#226). 했다고도 하겠다고도 하지 않는다.
 # "잠깐만"은 쓰지 않는다. 에코로 돌아오면 멈춤 말(_STOP_WORD)이라 AI가 제 말을 끊는다
 FILLER: dict[Language, str] = {"ko": "음, 보자.", "en": "Let me see.", "ja": "えっとね。"}
+# 웹에서 찾기 시작할 때 바로 말하는 고정 문장 (#251). FILLER처럼 답으로 보지 않고 기록하지 않는다
+LOOKING: dict[Language, str] = {
+    "ko": "찾아볼게.",
+    "en": "Let me look that up.",
+    "ja": "調べてみるね。",
+}
+_NOTICES = frozenset({*FILLER.values(), *LOOKING.values()})
 # 위험 신호가 있는 통화에서 답을 만들지 못했을 때 RETRY 대신 읽는 고정 문장. 119가 필요한
 # 사람에게 다시 말해 달라고만 하지 않는다
 DANGER_RETRY: dict[Language, str] = {
@@ -674,7 +693,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
         *CHECK_IN.values(),
-        *FILLER.values(),
+        *_NOTICES,
         *CHECK_APP_LINE.values(),
     }
 )
@@ -691,6 +710,9 @@ ECHO_SECONDS = 3.0
 _PLAN_SECONDS = 4.0
 # 앱이 한 일을 말하는 답을 기다리는 상한. 다 받아야 견줄 수 있다. 넘으면 고정 문장을 쓴다
 _TELL_SECONDS = 4.0
+# 통화 하나에서 웹에서 찾는 횟수. server는 실제 횟수를 볼 수 없어 통화 하나를 3번으로 하루 한도에
+# 센다 (CKLOB/mom-is-here-server#314). 바꾸려면 server와 함께 바꾼다
+_MAX_SEARCHES = 3
 # 명령을 처리하느라 확정 전사부터 이만큼 조용하면 FILLER를 낸다
 _FILLER_SECONDS = 1.5
 # 폰에 맡긴 일 (#238): 기다리는 상한, 기한이 지나고 server가 결과를 정할 때까지의 여유, 신호와 말할
@@ -1132,6 +1154,9 @@ class _Made(NamedTuple):
     rules_text: str
     # 이 말에 찾은 앱의 기록 (#241)
     records: Sequence[LifeRecords] = ()
+    # 그 기록을 넣은 생활 정보와, 웹에서 찾은 글이 들어 있는지 (#251)
+    life: LifeContext | None = None
+    web: bool = False
 
 
 # 미리 만든 답을 써도 되는지 비교하는 값: 말, 그 전까지의 기록, 끼어든 말인지
@@ -1359,6 +1384,10 @@ class Call:
         self._plan: tuple[str, list[ChatTurn], _Planning] | None = None
         # 말마다 앱의 기록 찾기 (#241)
         self._can_look_up = bool(ticket.can_lookup and deps.look_up)
+        # 웹에서 찾기 (#251): 이 통화에서 찾은 횟수, 마지막으로 찾은 말과 그 태스크
+        self._can_search = bool(ticket.can_search and deps.web)
+        self._searches = 0
+        self._searching: tuple[str, asyncio.Task[Found | None]] | None = None
         # server에 보낸 요청과, 지금 답하는 말로 보냈는지. 끼어들거나 통화가 끝나도 취소하지 않는다
         self._acting: asyncio.Task[None] | None = None
         self._acted = False
@@ -1933,7 +1962,7 @@ class Call:
         draft = None
         # 앱을 바꾼 턴의 결과는 듣지 못했으면 _untold와 _unasked에 남아 있다
         if not self._acted:
-            unheard = [t for t in self._script[len(said) :] if t not in FILLER.values()]
+            unheard = [t for t in self._script[len(said) :] if t not in _NOTICES]
             draft, self._draft = self._draft, None
         return _Stopped(
             at=now,
@@ -2020,7 +2049,7 @@ class Call:
 
     def _past(self) -> list[ChatTurn]:
         """지금까지의 기록. 아직 기록으로 옮기지 않은 방금 한 답도 넣는다."""
-        said = [text for text, _ in self.said if text not in FILLER.values()]
+        said = [text for text, _ in self.said if text not in _NOTICES]
         if not said:
             return [*self.history]
         content = " ".join(said)[:4000]
@@ -2126,8 +2155,10 @@ class Call:
             if over and verdict != "stop" and not self._must_hear(text):
                 logger.info("AI가 말하는 중에 시작된 말을 버린다 sid=%s", self.ticket.sid)
                 continue
-            echoed = self._can_act and self._short_echo(text)
-            if echoed and _letters(text) in _letters(FILLER[self.language]):
+            echoed = (self._can_act or self._can_search) and self._short_echo(text)
+            if echoed and any(
+                _letters(text) in _letters(notice[self.language]) for notice in (FILLER, LOOKING)
+            ):
                 continue
             early = began < self.playing_until + _ANSWER_GAP_SECONDS
             if self._awaiting():
@@ -2397,8 +2428,9 @@ class Call:
 
     async def _fill(self, draft: _Draft, made: _Made) -> None:
         said = ""
+        chunks = self.deps.reply(made.system + self.prompt_tail, made.messages)
         try:
-            async for chunk in self.deps.reply(made.system + self.prompt_tail, made.messages):
+            async for chunk in alinkless(chunks) if made.web else chunks:
                 draft.put(chunk)
                 said += chunk
                 if not draft.ready.is_set() and split_sentences(said, self.language)[0]:
@@ -2742,7 +2774,28 @@ class Call:
         if check_in:
             recent = CHECK_IN_RECENT if self.past_chat else CHECK_IN_GENERAL
             system = f"{system} {CHECK_IN_RULE} {recent}{self.prompt_tail}"
-        return _Made(system, messages, hits, family, rules_text, found_records(req.life_context))
+        life = req.life_context
+        return _Made(system, messages, hits, family, rules_text, found_records(life), life)
+
+    def _web_query(self, text: str, past: Sequence[ChatTurn], made: _Made) -> Query | None:
+        """이번 말에서 웹에서 찾을 말. 위급하거나 자해 신호가 있던 통화에서는 찾지 않는다."""
+        if not self._can_search or self._crisis or self._searches >= _MAX_SEARCHES:
+            return None
+        if has_danger([*past[-6:], ChatTurn(role="user", content=expose_danger(text))]):
+            return None
+        if has_self_harm([*self.ctx.history, *past]):
+            return None
+        return web_query(text, made.life, self.ctx.custom_persona)
+
+    async def _find(self, query: str) -> Found | None:
+        """웹에서 찾는다. 끼어들어도 요청은 끝까지 두고, 같은 말을 다시 물으면 그 결과를 쓴다."""
+        assert self.deps.web
+        last = self._searching
+        if last is None or last[0] != query or (last[1].done() and last[1].result() is None):
+            self._searches += 1
+            task = (self.group or asyncio).create_task(self.deps.web.find(query, CALL_SECONDS))
+            self._searching = last = query, task
+        return await asyncio.shield(last[1])
 
     async def _look_up(
         self, req: ChatRequest, past: Sequence[ChatTurn]
@@ -3014,8 +3067,29 @@ class Call:
                 made = _Made("", [], [], [], "")
             else:
                 made = await self._prepare(req, past, was_cut, check_in=check_in)
+            answers = not (check_in or resume or acted)
+            query = self._web_query(req.message, past, made) if answers else None
+            if query and not query.sure:
+                assert self.deps.web
+                if not await asyncio.to_thread(self.deps.web.needed, query.text):
+                    query = None
+            if query:
+                self._drop_draft()
+                draft = None
+                await self._my_turn()  # 말을 잇는 중이면 아직 찾지 않는다
+                finding = asyncio.ensure_future(self._find(query.text))
+                try:
+                    self._only_filler = True
+                    await say_all(LOOKING[self.language])
+                    least, self._opening = _TTS_FIRST_BATCH_MIN_LETTERS, True
+                    found = await finding
+                finally:
+                    finding.cancel()
+                await _send(self.ws, WebSourcesMessage(sources=found.sources if found else []))
+                system = f"{made.system}\n\n{web_prompt(found, aloud=True)}"
+                made = made._replace(system=system, web=True)
             self._made = made
-            system, _, hits, family, rules_text, records = made
+            system, _, hits, family, rules_text, records, *_ = made
             if self.quotes:
                 self.quotes.answers = parent_answers(records)
             self._family_ids.update(f.id for f in family)
@@ -3071,7 +3145,7 @@ class Call:
                 답변 자체가 시스템 프롬프트 규칙·예시를 베끼는 경우를 거른다. _META의 태그
                 패턴이 <think> 같은 걸 한 번 더 잡아내긴 하지만 그건 부수 효과다.
                 """
-                system, messages, _, _, rules_text, _ = made
+                system, messages, _, _, rules_text, *_ = made
                 if resume:
                     stream = self._reply(self._rest(resume))
                 elif check_in:

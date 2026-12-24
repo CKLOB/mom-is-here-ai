@@ -32,6 +32,7 @@ from app.errors import ProblemError
 from app.language import Language
 from app.life import LifeLookup
 from app.voice.service import Heard
+from app.web_search import Found, WebSearch
 
 
 class _Selector(selectors.SelectSelector):
@@ -83,6 +84,9 @@ class Talk:
     settled: list[float] = field(default_factory=list)
     # 기록을 찾아 달라고 한 시각, 이번 말, 앞말 (#241)
     looked: list[tuple[float, str, str | None]] = field(default_factory=list)
+    # 웹에서 찾아야 하는지 물은 말, 웹에서 찾기 시작한 시각과 찾을 말 (#251)
+    needed: list[str] = field(default_factory=list)
+    searched: list[tuple[float, str]] = field(default_factory=list)
     # 폰의 결과를 읽은 시각과 actionId (#238)
     read: list[tuple[float, int]] = field(default_factory=list)
     call: Any = field(default=None, compare=False)
@@ -132,6 +136,9 @@ def talk(
     capabilities: list[str] | None = None,
     reads: list[tuple[float, ActionResult | None]] | None = None,
     proposal: WakeUpProposal | None = None,
+    finds: list[tuple[float, Found | None]] | None = None,
+    needs: bool = False,
+    can_search: bool = True,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
@@ -143,7 +150,9 @@ def talk(
     tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다.
     look_ups는 server가 기록을 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다.
     capabilities는 티켓의 deviceCapabilities이고, reads는 폰의 결과를 읽을 때마다 (걸리는 초,
-    결과)다. controls에는 메시지를 통째로 넣을 수도 있다. proposal은 티켓의 wakeUpProposal이다."""
+    결과)다. controls에는 메시지를 통째로 넣을 수도 있다. proposal은 티켓의 wakeUpProposal이다.
+    finds는 웹에서 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다. needs는 애매한 말을
+    찾아야 한다고 판단하는지다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -176,6 +185,7 @@ def talk(
         outcomes = iter(acts or [])
         lookups = iter(look_ups or [])
         phone_results = iter(reads or [])
+        web_results = iter(finds or [])
 
         async def until(at: float) -> None:
             await asyncio.sleep(began + at - loop.time())
@@ -248,6 +258,16 @@ def talk(
             await asyncio.sleep(seconds)
             return found
 
+        def needed(text: str) -> bool:
+            result.needed.append(text)
+            return needs
+
+        async def find(text: str, limit: float) -> Found | None:
+            result.searched.append((now(), text))
+            seconds, found = next(web_results)
+            await asyncio.sleep(min(seconds, limit))
+            return found if seconds <= limit else None
+
         def summarize(system: str, prompt: str) -> CallSummary:
             result.summarized.append(prompt)
             found = [TaskCandidate(title=t) for t in tasks or []]
@@ -288,6 +308,7 @@ def talk(
                 can_lookup=can_lookup and look_ups is not None,
                 device_capabilities=capabilities,
                 wake_up_proposal=proposal,
+                can_search=can_search and finds is not None,
             ),
             CallDeps(
                 transcribe=transcribe,
@@ -304,6 +325,7 @@ def talk(
                 read_result=read_result if plan else None,
                 can_change_on_phone=can_change_rule(with_device(NO_GROUPS)),
                 look_up=None if look_ups is None else look_up,
+                web=None if finds is None else WebSearch(needed, find),
             ),
             max_seconds,
         )

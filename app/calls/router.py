@@ -8,7 +8,7 @@ import psycopg
 from anthropic.types import MessageParam
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
-from app import llm
+from app import llm, web_search
 from app.actions.groups import can_change_rule, with_device
 from app.actions.service import make_plan
 from app.calls import service, ticket, turn_end
@@ -161,6 +161,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             can_change=can_change_rule(settings.action_groups),
             can_change_on_phone=can_change_rule(with_device(settings.action_groups)),
             look_up=look_up,
+            web=web_search.web_search(settings),
             barge_in=settings.call_barge_in,
             # AI Hub의 동시 실행 자리(기본 1개)는 모든 사용자가 나눠 쓴다. 버릴 수 있는 답으로 막지
             # 않는다

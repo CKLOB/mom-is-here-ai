@@ -79,6 +79,14 @@ class CallTicket(LanguageModel):
         ),
     )
 
+    can_search: bool = Field(
+        default=False,
+        description=(
+            "true면 밖의 사실을 물은 말에 AI가 웹에서 찾아 답한다. 통화 하나에 3번까지다. AI의 "
+            "WEB_SEARCH가 꺼져 있으면 false와 같다"
+        ),
+    )
+
     device_capabilities: list[str] | None = Field(
         default=None,
         description=(
