@@ -5,17 +5,18 @@ server의 계약(docs/spec/ai-action.md)에 있는 이름과 값이다. 남에�
 """
 
 import re
-from collections.abc import Set
+from collections.abc import Iterable, Set
 from typing import NamedTuple
 
 from app.actions.orders import (
     asks_now,
     asks_to_share,
     may_be_order,
+    names_list,
     only_duty,
     to_parent,
 )
-from app.actions.results import MoreKind, plain
+from app.actions.results import MoreKind, mentions, plain
 from app.config import ActionGroup
 from app.life import CAN_CHANGE
 
@@ -41,7 +42,7 @@ GROUPS: dict[ActionGroup, _Group] = {
             "때만. 가족에게만 보일 것은 아니다",
             "UPDATE_TIP": "내가 올린 노하우 고치기",
             "DELETE_TIP": "내가 올린 노하우 지우기",
-            "SAVE_TIP": "다른 사람의 노하우를 저장해 두기",
+            "SAVE_TIP": "노하우를 저장해 두기 (얼룩 빼기 노하우 저장해 줘). 할 일이 아니다",
             "UNSAVE_TIP": "저장해 둔 노하우를 저장 목록에서 빼기",
         },
     ),
@@ -143,7 +144,10 @@ def slot_lines(groups: Groups) -> str:
             "사용자가 말한 낱말만으로 짧게 짓는다"
         )
     if "recipe" in groups:
-        lines.append("ingredient: 재료 하나의 이름. value는 말한 분량이다. 재료마다 하나씩 낸다")
+        lines.append(
+            "ingredient: 재료 하나. text는 이름만(양파), value는 말한 분량만(두 개) 쓴다. "
+            "재료마다 하나씩 낸다"
+        )
         lines.append("step: 만드는 순서 하나. 말한 차례대로 하나씩 내고 body처럼 그대로 옮긴다")
     if "guide" in groups:
         lines.append("item: 생활 가이드에서 표시할 항목")
@@ -245,6 +249,112 @@ def asked_for(kind: str, message: str, pending: str | None = None) -> bool:
         return asks_now(message) and names.search(said) is not None
     named = names.search(plain(f"{message}\n{pending or ''}")) is not None
     return named and asks_to_share(message)
+
+
+# 이 묶음에 하라는 말의 대상. 앞의 것이 먼저다: "가족 팁"은 노하우가 아니다
+_TARGETS: dict[ActionGroup, tuple[str, str]] = {
+    "recipe": (
+        "FAMILY_RECIPE",
+        r"레시피|가족\s?(?:팁|노하우)|\brecipe\b|\bfamily tip\b|レシピ|家族のコツ",
+    ),
+    "tip": ("TIP", r"노하우|팁|\btip\b|ノウハウ|コツ"),
+    "guide": ("GUIDE", r"가이드(?!북|라인)|\bguide\b|ガイド"),
+    "bill": ("BILL", r"고정\s?(?:지출|비)|\bmonthly bills?\b|固定費"),
+    "post": ("POST", r"소식|게시[글물]|피드|\bfamily (?:post|feed)\b|近況"),
+}
+_DO = (
+    r"(?:저장|등록|공유|추가|수정|변경|삭제|취소|체크|표시|완료|납부|결제)(?:을|를)?\s?(?:좀\s?)?(?:해|하고)"
+    r"|올려|고쳐|바꿔|지워|빼|없애|내려|만들어|넣어|적어|(?:올리|고치|지우|만들|넣)고"
+)
+_DO_KO = rf"(?:{_DO})(?!야|서|도|라|지|진|졌|\s?싶)"
+_DO_JA = r"(?:(?:保存|投稿|共有|追加|削除|変更|作成|登録)し|載せ|消し|直し|変え|作っ|外し)て"
+_DO_EN = (
+    r"^\s*(?:(?:please|now|can you|could you|will you|would you)\s+)*"
+    r"(?P<en>save|unsave|post|share|publish|delete|remove|update|edit|change|add|make|create)\b"
+)
+
+
+def _order_to(name: str) -> re.Pattern[str]:
+    """name에 바로 하라는 말. "노하우 글 쓰기 추가해줘"처럼 이름만 든 다른 일은 아니다."""
+    return re.compile(
+        rf"(?:{name})(?:[은는을를도만]|으?로)?\s*(?:(?:좀|하나|다시|새로|다|전부|모두|저장)\s*){{0,3}}{_DO_KO}"
+        rf"|(?:{name})(?:에다?|에서)\s+(?!나온|나오|있는|적힌|들어가|필요한|쓰는).{{0,100}}?{_DO_KO}"
+        rf"|(?:{name})(?:[을를]|.{{0,40}}?(?:제목|이름|내용|재료|금액)[을를]?).{{0,60}}?로\s?(?:고쳐|바꿔|(?:수정|변경)?해)"
+        rf"|(?:{name}).{{0,40}}?{_DO_JA}"
+        rf"|{_DO_EN}.{{0,100}}?(?:{name})"
+    )
+
+
+_ORDERS_TO = {group: _order_to(name) for group, (_, name) in _TARGETS.items()}
+_DONE = r"[을를]?\s?(?:좀\s?)?(?:해|하고)"
+# 시킨 말의 끝에 있는 동사. "얼룩 지워지는 법 올려줘"의 "지워"는 글이다
+_VERBS_TO = tuple(
+    (verb, re.compile(rf"(?:{words})$"))
+    for verb, words in (
+        ("UNSAVE", rf"저장\S*\s?(?:목록\S*\s?)?(?:(?:취소|삭제){_DONE}|지워|빼)|unsave"),
+        ("SAVE", rf"저장{_DONE}|save|保存して"),
+        (
+            "DELETE",
+            rf"지워|지우고|없애|내려|빼|(?:삭제|취소){_DONE}|delete|remove|削除して|(?:消し|外し)て",
+        ),
+        (
+            "UPDATE",
+            rf"고쳐|고치고|바꿔|(?:수정|변경){_DONE}|로\s?해|update|edit|change|(?:直し|変え|変更し)て",
+        ),
+        ("PAY", rf"(?:체크|표시|완료|납부|결제){_DONE}"),
+    )
+)
+# 시킨 말이 끝나는 곳. 본문의 "김장하고"에서는 나누지 않는다
+_CLAUSE = re.compile(
+    r"[.!?。！？\n,、]|(?<=줘)\s|(?<=주고)\s|(?<=[장가록제정경유]하고)\s|(?<=[리치우들]고)\s(?!싶)"
+    r"|\b(?:and|then)\b"
+)
+
+
+# 앞의 시킨 말을 잇는 "우유도"
+_TOO = re.compile(r"도\s*$")
+
+
+class Meant(NamedTuple):
+    # None이면 무엇으로 할지 정할 수 없어 하지 않는다
+    kind: str | None
+    title: str
+    group: ActionGroup
+
+
+def meant(title: str, message: str, groups: Groups) -> Meant | None:
+    """전부터 있던 종류로 잘못 나온 켠 묶음의 일. 맞게 나왔으면 None이다.
+
+    모델이 "냄비 닦기 노하우 저장해줘"를 할 일 추가로 냈다. 시키지 않은 다른 일이 실행된다.
+    """
+    clauses = [c for c in _CLAUSE.split(plain(message)) if c.strip()]
+    for group, order in _ORDERS_TO.items():
+        if group not in groups:
+            continue
+        noun, name = _TARGETS[group]
+        for clause in clauses:
+            if names_list(clause) or not (found := order.search(clause)):
+                continue
+            core = re.split(name, plain(title), maxsplit=1)[0].strip().removesuffix("の")
+            if core and any(
+                c is not clause and mentions(core, c) and (may_be_order(c) or _TOO.search(c))
+                for c in clauses
+            ):
+                return None  # 함께 시킨 다른 일이다
+            verb = next(
+                (v for v, words in _VERBS_TO if words.search(found["en"] or found[0])), "ADD"
+            )
+            kind = f"{verb}_{noun}"
+            if verb != "ADD" and core and not mentions(core, clause):
+                kind = ""  # 다른 데서 말한 이름이다. 엉뚱한 것을 고치거나 지우지 않는다
+            # 잘라 낸 것이 없으면 모델이 쓴 글자를 그대로 둔다
+            kept = title if core == plain(title) else core
+            return Meant(kind if kind in _GROUP_OF else None, kept, group)
+    return None
+
+
+def has_kind_of(group: ActionGroup, kinds: Iterable[str]) -> bool:
+    return any(_GROUP_OF.get(k) == group for k in kinds)  # type: ignore[call-overload]
 
 
 def can_change_rule(groups: Groups) -> str:

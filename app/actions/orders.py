@@ -336,6 +336,12 @@ def adds(message: str) -> bool:
     return bool(is_clear_order(message) and _ADDS.search(text) and not _TAKES_OUT.search(text))
 
 
+def names_list(message: str) -> bool:
+    """일정, 할 일, 장보기, 집에 있는 것의 목록 이름을 말했는지."""
+    text = _plain(message)
+    return any(words.search(text) for words in _LISTS.values())
+
+
 def list_order(message: str) -> str | None:
     """목록 이름을 말하며 넣거나 지우라고 분명히 시킨 말의 종류("ADD_SHOPPING"). 갈리면 None이다."""
     found = {

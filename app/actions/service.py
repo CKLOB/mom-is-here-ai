@@ -25,9 +25,11 @@ from app.actions.groups import (
     asked_for,
     asks_shared,
     for_family,
+    has_kind_of,
     kind_lines,
     kinds_of,
     may_be_more,
+    meant,
     slot_lines,
     slots_of,
 )
@@ -782,6 +784,14 @@ def plan(
     timed = sum(d.kind in ("ADD_EVENT", "ADD_TASK") for d in out.commands)
     shared = bool(groups) and asks_shared(req.pending)
     for draft in out.commands:
+        if draft.kind in get_args(BaseKind) and draft.kind not in ("CONFIRM", "CANCEL", "UNDO"):
+            wrong = meant(draft.title, req.message, groups)
+            if wrong and (
+                not wrong.kind or has_kind_of(wrong.group, [c.kind for c in out.commands])
+            ):
+                continue
+            if wrong:
+                draft = draft.model_copy(update={"kind": wrong.kind, "title": wrong.title})
         drafted: str = draft.kind
         if drafted == "ADD_TIP" and for_family(req.message):
             # 가족에게만 보이려는 글을 모두에게 공개하지 않는다

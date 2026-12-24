@@ -16,6 +16,7 @@ from app.prompt import clean_user_text
 
 # server가 받는 글보다 길다. 길이 제한은 server가 화면과 똑같이 본다
 _MAX_BODY = 4000
+_MAX_NAME = 100
 _WORD = re.compile(r"\d+(?:[.,:/~\-]\d+)+\w*|\w+(?:'\w+)*|[.!?。！？\n]")
 _STOPS = frozenset(".!?。！？\n")
 
@@ -32,13 +33,14 @@ _PARTICLES = _set("을 를 이 가 은 는 에 의 도 로 으로 과 와 랑 �
 # 빼면 뜻이 뒤집히는 말
 _NOT = re.compile(
     r"(?:안|못|마|마라|마요|마세요|말고|말자|말[아라래]\w*|빼고|제외\w*|금지\w*|절대|절대로|아니\w*"
-    r"|안(?!에|으로|쪽|방|녕|경|전|주|내|심|감|부)\w+|not?|never|without|cannot|\w+n't)$|.*(?:지마|지말|않|없|못|ない|なく|ません|ずに|禁止|だめ|ダメ)"
+    r"|말자\w*|싫\w*|안(?!에|으로|쪽|방|녕|경|전|주|내|심|감|부)\w+|not?|never|without|cannot|\w+n't)$|.*(?:지마|지말|않|없|못|ない|なく|ません|ずに|禁止|だめ|ダメ)"
 )
 # 동사로 끝나는 말. 이때만 말끝이 달라도 같은 말로 본다. "소금은"과 "소다는"은 다른 말이다
 _VERB_ENDS = frozenset(
     "어아여해서면지게야줘돼고니까네래자라요죠다져려켜쳐워둬봐와써꺼내세든냐음함됨기"
     "てでるすうくむぶぬつただい"
 )
+_MOODS = _set("다 냐 자 라")
 # 준 말. "돼"를 "된다"로 적는다
 _SHORT_STEMS = frozenset("해돼둬써꺼줘봐")
 # 이것만으로는 무엇을 쓸지 말한 것이 아니다
@@ -85,6 +87,9 @@ def _initial(letter: str) -> int:
 def _same_verb(word: str, said: str) -> bool:
     """말끝만 다른 같은 말인지. "빠져"와 "빠진다"."""
     if re.search(r"\d", word + said) or _is_not(word) != _is_not(said):
+        return False
+    # "먹었냐고"를 "먹었다"로, "간다고"를 "가자"로 옮기면 물음, 알림, 권유, 시킴이 바뀐다
+    if said[-1] == "고" and said[-2:-1] in _MOODS and word[-1] in _MOODS and word[-1] != said[-2]:
         return False
     if word[-1] not in _VERB_ENDS or said[-1] not in _VERB_ENDS:
         return False
@@ -138,8 +143,9 @@ class _Spoken:
         last = self.words[self.owner[at - 1]]
         n = self.owner[at - 1] + 1
         rest = self.joined[at : last.end]
-        # "김장했다고 올려줘"의 "고"는 옮기는 말이다
-        quoted = rest == "고" and self.joined[at - 1] in "다라자냐"
+        # "김장했다고 올려줘"의 "고", "있어라고 답장해 줘"의 "라고"는 옮기는 말이다. "가자고"의
+        # "자고"를 떼면 뜻이 바뀌므로 "고" 앞의 "다, 냐, 자, 라"는 본문에 있어야 한다
+        quoted = rest in ("라고", "이라고") or (rest == "고" and self.joined[at - 1] in _MOODS)
         return n if not rest or rest in _PARTICLES or quoted else None
 
     def _next(self, word: str, at: int) -> int | None:
@@ -163,7 +169,8 @@ class _Spoken:
                 return end
         return None
 
-    def says(self, body: list[_Word]) -> bool:
+    def says(self, body: list[_Word], *, asks: bool = False) -> bool:
+        """body가 사용자의 말로만 되어 있는지. asks는 물음표로 끝나는지다."""
         first, *rest = (w.text for w in body)
         begins = [n for n, w in enumerate(self.words) if self._match(first, w.start) is not None]
         for n in reversed(begins[-_STARTS:]):
@@ -174,6 +181,8 @@ class _Spoken:
                 at = self._next(word, at)
             if at is None or (left := self._left(at)) is None:
                 continue
+            if asks and self.words[self.owner[at - 1]].text.endswith(("다고", "자고")):
+                continue  # 알리거나 권하는 말을 물음으로 바꿨다
             if not self._denied(left, self.words[self.owner[at - 1]].sentence, 2):
                 return True
         return False
@@ -183,7 +192,10 @@ def own_text(text: str, spoken: str) -> str | None:
     """사용자가 한 말로만 된 글. 하지 않은 말이 있거나, 뜻이 있는 말을 뺐거나, "이거"뿐이면
     None이다."""
     body = _words(text)
-    if not body or all(w.text in _POINTING for w in body) or not _Spoken(spoken).says(body):
+    asks = text.rstrip().endswith(("?", "？"))
+    if not body or all(w.text in _POINTING for w in body):
+        return None
+    if not _Spoken(spoken).says(body, asks=asks):
         return None
     return clean_user_text(text, max_length=_MAX_BODY, multiline=True) or None
 
@@ -207,8 +219,40 @@ def _flat(text: str) -> str:
     return "".join(w.text for w in _words(text))
 
 
+# 모델이 이름에 붙여 둔 분량: "두부 반 모", "卵2個", "half a block of tofu"
+_UNIT = (
+    r"(?:개|모|근|컵|큰\s?술|작은\s?술|숟갈|숟가락|스푼|줌|꼬집|쪽|알|장|단|대|뿌리|포기|마리|봉지?|팩|병|캔"
+    r"|통|줄|토막|덩이|조각|송이|인분|그램|킬로|리터|밀리|방울|국자|공기|주먹|k?g|m?l)(?:\s*반)?"
+)
+_NUMBER_KO = (
+    r"(?:\d+(?:[./]\d+)?|반|한|두|세|네|석|넉|다섯|여섯|일곱|여덟|아홉|열|한두|두세|서너|몇)"
+)
+_TAIL = re.compile(
+    rf"(?P<name>.*\S)(?:\s+(?P<ko>{_NUMBER_KO}\s*{_UNIT}|반|조금|약간|적당히|많이)"
+    rf"|(?P<number>(?<![\d./])\d+(?:[./]\d+)?\s*{_UNIT})"
+    r"|(?P<ja>(?:[\d一二三四五六七八九十半]+|大さじ|小さじ)\S{0,3}(?:個|丁|本|枚|束|片|杯|g|ml)))$",
+    re.IGNORECASE,
+)
+_HEAD = re.compile(
+    r"(?P<much>(?:\d[\d./]*|half|one|two|three|four|five|an?)\b.{0,20}?)\s+of\s+(?P<name>.+)$",
+    re.IGNORECASE,
+)
+
+
+def _split_amount(name: str) -> tuple[str, str]:
+    """이름과, 이름에 붙어 있던 분량. 붙어 있지 않으면 빈 글자다."""
+    name = name.strip()[:_MAX_NAME]
+    if m := _HEAD.match(name):
+        return m["name"], m["much"]
+    if m := _TAIL.match(name):
+        return m["name"], m["ko"] or m["number"] or m["ja"]
+    return name, ""
+
+
 def own_item(name: str, quantity: str, spoken: str) -> tuple[str, str | None] | None:
     """말한 재료와 바로 옆에 말한 분량. 이름을 말하지 않았으면 None이다."""
+    name, attached = _split_amount(name)
+    quantity = quantity or attached
     said, what, much = _flat(spoken), _flat(name), _flat(quantity)
     if not what or what not in said:
         return None

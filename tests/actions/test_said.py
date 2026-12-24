@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app.actions.said import month_day, own_text, won
+from app.actions.said import month_day, own_item, own_text, won
 
 TIP = "음 과탄산소다를 어 따뜻한 물에 풀어서 담가 두면 얼룩 빠져 이거 노하우로 올려줘"
 
@@ -25,6 +25,12 @@ TIP = "음 과탄산소다를 어 따뜻한 물에 풀어서 담가 두면 얼�
             "행주는 삶아\n아 배고프다 안 먹었어\n햇볕에 말려\n방금 말한 거 올려줘",
         ),
         ("오늘 김장했다", "가족 소식에 오늘 김장했다고 올려줘"),
+        ("밥 잘 먹고 있어", "엄마 질문에 밥 잘 먹고 있어라고 답장해 줘"),
+        ("내일 간다", "엄마한테 내일 간다고 전해 줘"),
+        ("밥 먹었어?", "엄마한테 밥 먹었냐고 물어봐 줘"),
+        ("주말에 만나자", "엄마한테 주말에 만나자고 전해 줘"),
+        ("약 챙겨 먹어", "엄마한테 약 챙겨 먹으라고 전해 줘"),
+        ("내 생일은 토요일", "엄마한테 내 생일은 토요일이라고 전해 줘"),
         ("Soak it in cold water", "um soak it in cold water, post this as a tip"),
         ("お湯に重曹を溶かす", "お湯に重曹を溶かす。コツに載せて"),
     ],
@@ -51,6 +57,14 @@ def test_words_the_user_said_are_kept(body: str, spoken: str) -> None:
         # 뜻이 있는 말을 뺐다
         ("소금은 넣어", "소금은 아주 조금만 넣어 노하우로 올려줘"),
         ("설탕 넣어", "설탕 넣지 말라고 엄마한테 전해 줘"),
+        ("내일 가자", "엄마한테 내일 가지 말자고 전해 줘"),
+        ("내일 간다", "엄마한테 내일 안 간다고 전해 줘"),
+        ("내일 가기", "엄마한테 내일 가기 싫다고 전해 줘"),
+        # 물은 것, 알린 것, 하자는 것, 시킨 것이 바뀌었다
+        ("밥 먹었다", "엄마한테 밥 먹었냐고 물어봐 줘"),
+        ("밥 먹었어?", "엄마한테 밥 먹었다고 전해 줘"),
+        ("내일 가자", "엄마한테 내일 간다고 전해 줘"),
+        ("내일 간다", "엄마한테 내일 가라고 전해 줘"),
         # 숫자가 다르다
         ("물 3컵 넣어", "물 2컵 넣어 노하우로 올려줘"),
         ("물 1컵 넣어", "물 1.5컵 넣어 노하우로 올려줘"),
@@ -111,3 +125,30 @@ def test_amount_is_counted_by_code(text: str, amount: int | None) -> None:
 )
 def test_day_of_month_is_read_by_code(text: str, on: int | None) -> None:
     assert month_day(text) == on
+
+
+@pytest.mark.parametrize(
+    ("name", "quantity", "spoken", "expected"),
+    [
+        ("두부 반 모", "", "두부 반 모랑 된장", ("두부", "반 모")),
+        ("두부 반 모", "반 모", "두부 반 모랑 된장", ("두부", "반 모")),
+        ("계란 2개", "", "계란 2개 넣어", ("계란", "2개")),
+        ("고춧가루 두 큰술", "", "고춧가루 두 큰술 넣어", ("고춧가루", "두 큰술")),
+        ("소금 조금", "", "소금 조금 넣어", ("소금", "조금")),
+        ("豆腐半丁", "", "豆腐半丁と味噌", ("豆腐", "半丁")),
+        ("half a block of tofu", "", "half a block of tofu and miso", ("tofu", "half a block")),
+        # 이름의 일부다
+        ("반달 어묵", "", "반달 어묵 넣어", ("반달 어묵", None)),
+        ("세모 두부", "", "세모 두부 넣어", ("세모 두부", None)),
+        ("오이고추", "", "오이고추 넣어", ("오이고추", None)),
+        ("다시마 육수", "", "다시마 육수 넣어", ("다시마 육수", None)),
+        ("비타민 B12", "", "비타민 B12 넣어", ("비타민 B12", None)),
+        # 말하지 않은 분량과 재료
+        ("두부 한 모", "", "두부랑 된장", ("두부", None)),
+        ("감자 두 개", "", "두부랑 된장", None),
+    ],
+)
+def test_quantity_is_split_from_the_name(
+    name: str, quantity: str, spoken: str, expected: tuple[str, str | None] | None
+) -> None:
+    assert own_item(name, quantity, spoken) == expected

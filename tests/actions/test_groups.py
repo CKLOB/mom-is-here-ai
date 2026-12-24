@@ -1,7 +1,7 @@
 """켜서 더하는 묶음의 명령 (#237). 끄면 전과 같고, 켜도 시키지 않은 일은 만들지 않는다."""
 
 import time
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -13,15 +13,16 @@ from app.actions.groups import (
     can_change_rule,
     kinds_of,
     may_be_more,
+    meant,
 )
 from app.actions.judge import IS_ORDER, question
 from app.actions.orders import asks_to_share, to_parent
-from app.actions.results import ActionResult, direct_answer, missing
+from app.actions.results import ActionResult, BaseKind, direct_answer, missing
 from app.actions.schemas import ActionCommand, PlanRequest
 from app.actions.service import PlanDraft, by_rule, draft_type, plan, system_prompt
 from app.config import ActionGroup, Settings
 from app.life import CAN_CHANGE
-from evals.action_plan import MORE, NOW, Case, matches, request
+from evals.action_plan import AFTER, BLIND, CASES, MORE, NOW, Case, matches, request
 
 ALL = frozenset(GROUPS)
 SHARED_ASK = (
@@ -212,6 +213,149 @@ def test_guards_drop_every_new_kind_the_model_makes_up(case: Case) -> None:
         assert run(case.message, {"kind": kind, "title": case.message[:20]}) == [], kind
 
 
+@pytest.mark.parametrize(
+    ("message", "draft", "expected"),
+    [
+        # 운영 모델이 실제로 낸 것
+        ("냄비 닦기 노하우 저장해줘", ("ADD_TASK", "냄비 닦기"), ("SAVE_TIP", "냄비 닦기")),
+        (
+            "냄비 닦기 노하우 저장해줘",
+            ("ADD_TASK", "냄비 닦기 노하우 저장"),
+            ("SAVE_TIP", "냄비 닦기"),
+        ),
+        (
+            "냄비 닦기 노하우 저장 취소해줘",
+            ("DELETE_TASK", "냄비 닦기"),
+            ("UNSAVE_TIP", "냄비 닦기"),
+        ),
+        ("냄비 닦기 노하우 올려줘", ("ADD_TASK", "냄비 닦기 노하우"), ("ADD_TIP", "냄비 닦기")),
+        (
+            "냄비 닦기 노하우 제목을 냄비 광내기로 고쳐줘",
+            ("UPDATE_EVENT", "냄비 닦기"),
+            ("UPDATE_TIP", "냄비 닦기"),
+        ),
+        ("냄비 닦기 노하우 지워줘", ("DELETE_TASK", "냄비 닦기"), ("DELETE_TIP", "냄비 닦기")),
+        (
+            "냄비 닦기 가족 팁으로 올려줘",
+            ("ADD_TASK", "냄비 닦기"),
+            ("ADD_FAMILY_RECIPE", "냄비 닦기"),
+        ),
+        (
+            "김치찌개 레시피 지워줘",
+            ("DELETE_TASK", "김치찌개"),
+            ("DELETE_FAMILY_RECIPE", "김치찌개"),
+        ),
+        ("이사 준비 가이드 만들어줘", ("ADD_TASK", "이사 준비"), ("ADD_GUIDE", "이사 준비")),
+        ("고정 지출에 넷플릭스 추가해줘", ("ADD_SHOPPING", "넷플릭스"), ("ADD_BILL", "넷플릭스")),
+        ("김장했다고 올린 소식 지워줘", ("DELETE_EVENT", "김장"), ("DELETE_POST", "김장")),
+        ("Save the pan cleaning tip", ("ADD_TASK", "pan cleaning"), ("SAVE_TIP", "pan cleaning")),
+        ("鍋磨きのコツを保存して", ("ADD_TASK", "鍋磨き"), ("SAVE_TIP", "鍋磨き")),
+        (
+            "수건은 식초로 헹궈. 이거 노하우로 올려줘",
+            ("ADD_TASK", "수건 식초로 헹구기"),
+            ("ADD_TIP", None),
+        ),
+        # 글에 든 "지워", "저장"은 시킨 말이 아니다
+        ("노하우에 옷 얼룩 지워지는 법 올려줘", ("ADD_TASK", "옷 얼룩"), ("ADD_TIP", "옷 얼룩")),
+        ("노하우에 반찬 저장하는 법 올려줘", ("ADD_TASK", "반찬"), ("ADD_TIP", "반찬")),
+        # 무엇으로 바꿀지 정할 수 없으면 하지 않는다
+        ("김치찌개 레시피 저장해줘", ("ADD_TASK", "김치찌개"), None),
+        ("이사 가이드에서 박스 구하기 체크해줘", ("COMPLETE_TASK", "박스 구하기"), None),
+    ],
+)
+def test_order_for_a_group_never_becomes_other_work(
+    message: str, draft: tuple[str, str], expected: tuple[str, str | None] | None
+) -> None:
+    got = [(c.kind, c.title) for c in run(message, {"kind": draft[0], "title": draft[1]})]
+    assert got == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(
+    ("message", "kind", "title"),
+    [
+        ("노하우 글 쓰기 할 일에 넣어줘", "ADD_TASK", "노하우 글 쓰기"),
+        ("노하우 저장하기 할 일에 추가해줘", "ADD_TASK", "노하우 저장하기"),
+        ("내일 노하우 올리기 추가해줘", "ADD_TASK", "노하우 올리기"),
+        ("이사 가이드 읽기 추가해줘", "ADD_TASK", "이사 가이드 읽기"),
+        ("가이드북 추가해줘", "ADD_SHOPPING", "가이드북"),
+        ("레시피에 나온 두부 추가해줘", "ADD_SHOPPING", "두부"),
+        ("레시피에 있는 두부 장보기에 넣어줘", "ADD_SHOPPING", "두부"),
+        ("월세 내기 추가해줘", "ADD_TASK", "월세 내기"),
+        ("냄비 닦기 노하우 저장해주고 우유 추가해줘", "ADD_SHOPPING", "우유"),
+        ("냄비 닦기 노하우 저장해줘 내일 3시에 치과 넣어줘", "ADD_EVENT", "치과"),
+        ("냄비 닦기 노하우 저장해줘. 우유도", "ADD_SHOPPING", "우유"),
+        ("이거 노하우로 올려줘. 월세 냈어", "COMPLETE_TASK", "월세"),
+        ("Remind me to post a tip tomorrow", "ADD_TASK", "post a tip"),
+    ],
+)
+def test_work_that_only_mentions_a_group_is_kept(message: str, kind: str, title: str) -> None:
+    assert [(c.kind, c.title) for c in run(message, {"kind": kind, "title": title})] == [
+        (kind, title)
+    ]
+
+
+BASE_KINDS = [k for k in get_args(BaseKind) if k not in ("CONFIRM", "CANCEL", "UNDO")]
+NAMED_ORDERS = [
+    c
+    for name in ("tip", "recipe", "guide", "bill", "post")
+    for c in MORE[name]
+    if c.expected and not c.pending and "월세" not in c.message and "관리비" not in c.message
+]
+
+
+@pytest.mark.parametrize("case", NAMED_ORDERS, ids=lambda c: c.message)
+def test_no_new_order_can_come_out_as_other_work(case: Case) -> None:
+    for kind in BASE_KINDS:
+        for want in case.expected:
+            title = (want["title"] or "").strip("*") or case.message[:10]
+            got = run(case.message, {"kind": kind, "title": title})
+            assert not {c.kind for c in got} & set(get_args(BaseKind)), kind
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in (*CASES, *BLIND, *AFTER) if c.expected], ids=lambda c: c.message
+)
+def test_old_orders_are_not_taken_for_a_group(case: Case) -> None:
+    for want in case.expected:
+        assert meant((want["title"] or "").split("|")[0], case.message, ALL) is None
+
+
+def test_wrong_kind_beside_the_right_one_is_dropped() -> None:
+    drafts = [{"kind": k, "title": "냄비 닦기"} for k in ("ADD_TASK", "SAVE_TIP")]
+    assert [c.kind for c in run("냄비 닦기 노하우 저장해줘", *drafts)] == ["SAVE_TIP"]
+
+
+def test_group_that_is_off_changes_nothing() -> None:
+    draft = {"kind": "ADD_TASK", "title": "냄비 닦기"}
+    for groups in (NO_GROUPS, frozenset({"guide"})):
+        got = run("냄비 닦기 노하우 저장해줘", draft, groups=frozenset(groups))
+        assert [c.kind for c in got] == ["ADD_TASK"]
+
+
+def test_answer_quoted_with_rago_is_sent() -> None:
+    [command] = run(
+        "엄마 질문에 밥 잘 먹고 있어라고 답장해 줘",
+        {"kind": "ANSWER_PARENT", "person": "엄마", "body": "밥 잘 먹고 있어"},
+    )
+    assert (command.body, command.person) == ("밥 잘 먹고 있어", "엄마")
+
+
+def test_quantity_the_model_left_in_the_name_is_split() -> None:
+    [command] = run(
+        "가족 레시피에 된장찌개 올려줘. 재료는 두부 반 모랑 된장이야. 두부를 썰어. 된장을 풀어",
+        {
+            "kind": "ADD_FAMILY_RECIPE",
+            "title": "된장찌개",
+            "ingredient": ["두부 반 모", "된장"],
+            "step": ["두부를 썰어", "된장을 풀어"],
+        },
+    )
+    assert values(command)["ingredients"] == [
+        {"name": "두부", "quantity": "반 모"},
+        {"name": "된장"},
+    ]
+
+
 def test_words_the_user_did_not_say_are_not_posted() -> None:
     [command] = run(
         "수건은 식초 넣고 헹궈 노하우로 올려줘",
@@ -320,6 +464,8 @@ def test_missing_value_asks_one_thing(kind: str, text: str, key: str) -> None:
 
 def test_long_words_do_not_hang() -> None:
     started = time.perf_counter()
+    for text in ("노하우 저장 " * 2000, "레시피에 " * 2400, "save " * 2400, "コツ" * 6000):
+        meant("노하우", text, ALL)
     for text in ("엄마한테 " * 2400, "가" * 12000, "post " * 2400, "母に" * 4000, "가족 " * 4000):
         to_parent(text)
         asks_to_share(text)
