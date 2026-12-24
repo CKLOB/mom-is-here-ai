@@ -98,6 +98,7 @@ from app.safety import (
     without_high_place,
 )
 from app.schemas import CamelModel
+from app.voice.dialogue import DialogueError, DialogueSession
 from app.voice.service import CALL_SAMPLE_RATE, Heard
 from app.web_search import (
     CALL_SECONDS,
@@ -120,6 +121,9 @@ Speak = Callable[[str, str | None, Language, Mapping[str, float] | None], AsyncI
 Reply = Callable[[str, list[MessageParam]], AsyncIterator[str]]
 # (질문, familyId) → 가족 지식과 공통 지식. 동기 DB 호출이라 스레드에서 부른다
 Retrieve = Callable[[str, str | None], Sequence[SearchHit]]
+# 음성 ID(없으면 기본 음성) → Text to Dialogue WS 연결 (#273). CALL_TTS_MODEL이 v3·v4
+# 계열일 때만 준다. 없으면(Flash뿐이면) 답변은 지금처럼 문장 묶음마다 speak()로 합성한다
+OpenDialogue = Callable[[str | None], Awaitable[DialogueSession]]
 
 # 페르소나별 ElevenLabs voice_settings 시작값(청취 테스트 전). style>0은 지연이 늘 수 있어
 # 0으로 둔다. 복제 음색·커스텀 페르소나·AI 고지용 중립 음성에는 적용하지 않는다
@@ -189,6 +193,9 @@ class CallDeps:
     look_up: LookUp | None = None
     # 밖의 사실을 물은 말에 웹에서 찾는다 (#251). 티켓 canSearch도 있어야 쓴다
     web: WebSearch | None = None
+    # Text to Dialogue WS를 열어 준다 (#273). CALL_TTS_MODEL이 Flash뿐이면 None이라 이 턴은
+    # 시도조차 하지 않는다 - 기본값은 그대로 Flash다
+    open_dialogue: OpenDialogue | None = None
 
 
 CALL_RULE = (
@@ -791,6 +798,12 @@ _TTS_SENTENCE_SECONDS = 12.0
 _SAFETY_TTS_SENTENCE_SECONDS = 20.0
 # 위험한 말의 답: 앞 문장이 실패하고 안전 문장으로 넘어가도 실패에 쓴 시간을 모두 더한 값
 _DANGER_TTS_SECONDS = 30.0
+# 앱(device-audio.ts)은 받은 PCM 조각을 받자마자 이어 재생한다. 다음 조각이 늦으면 그 사이
+# 소리가 빈다. 재생 중인 소리가 없을 때(끊길 위험)는 이만큼 모아 한 번에 보내 앱이 미리
+# 쌓아 두게 한다 (#273)
+_TTS_PREBUFFER_SECONDS = 0.25
+# 이미 재생 중이면 이 단위로 고르게 보낸다. 짧게 끝나는 소리는 모자라도 그대로 보낸다 (#273)
+_TTS_STEADY_CHUNK_SECONDS = 0.1
 # 첫 메시지(통화 맥락)를 기다리는 시간
 CONTEXT_TIMEOUT_SECONDS = 10.0
 # ponytail: 20ms 프레임 기준 약 10초. STT가 밀려 넘치면 새 프레임을 버린다
@@ -1433,6 +1446,54 @@ class Call:
         # 첫 소리를 못 받고 실패한 문장들에 쓴 시간. 실패하면 통화를 닫거나 안전 문장만 더 말하고
         # 닫으므로 되돌리지 않는다
         self._tts_failed_seconds = 0.0
+        # 보낼 소리가 바닥난 횟수와 그 멈춘 시간 총합(ms). 통화가 끝나면 로그로 한 번 남긴다 (#273)
+        self._tts_underruns = 0
+        self._tts_underrun_ms = 0
+        # 이번 _turn() 동안 이어 쓰는 Text to Dialogue 연결(#273). 없으면 아직 안 열었거나 Flash로
+        # 넘어간 상태다. 끼어들면 바로 버린다(_interrupt)
+        self._dialogue: DialogueSession | None = None
+        # 이번 턴에서 Text to Dialogue가 한 번이라도 실패했는지. 실패하면 그 턴의 남은 문장은
+        # Flash로 이어가고, 다음 턴에서 다시 시도한다(일시적인 오류일 수 있어서다)
+        self._dialogue_ok = True
+
+    async def _paced(
+        self, chunks: AsyncIterator[bytes], *, mid_turn: bool = False
+    ) -> AsyncGenerator[bytes]:
+        """받는 PCM 조각을 재생 버퍼 상태에 맞게 다시 잘라 앱으로 보낼 준비를 한다 (#273).
+
+        앱은 받은 조각을 받자마자 이어 재생해서, 다음 조각이 늦으면 그 사이 소리가 빈다.
+        self.playing_until이 이미 지났으면(재생 중인 소리가 없으면) _TTS_PREBUFFER_SECONDS만큼
+        모아 한 번에 보내 앱이 미리 쌓아 두게 하고, 아니면 _TTS_STEADY_CHUNK_SECONDS 단위로
+        고르게 보낸다. 들어온 바이트는 하나도 버리지 않고 끝까지 다 내보낸다 - 짧게 끝나는
+        소리나 스트림이 멎을 때 모자라게 남은 조각도 그대로 보낸다.
+
+        mid_turn은 같은 답변의 앞선 문장 묶음이 이미 소리를 낸 뒤 이어 부르는 호출인지다.
+        그 경우를 포함해, 이미 한 번 보낸 뒤에 다시 비면(바닥남) 횟수와 멈춘 시간을 로그로
+        남긴다. 내용은 남기지 않는다.
+        """
+        buf = bytearray()
+        started = mid_turn
+        async for chunk in chunks:
+            buf += chunk
+            while True:
+                idle = self.playing_until <= time.perf_counter()
+                seconds = _TTS_PREBUFFER_SECONDS if idle else _TTS_STEADY_CHUNK_SECONDS
+                need = int(_BYTES_PER_SECOND * seconds)
+                need -= need % 2  # 16비트 샘플이 두 조각에 갈리지 않게 한다
+                if len(buf) < need:
+                    break
+                if idle and started:
+                    gap_ms = round((time.perf_counter() - self.playing_until) * 1000)
+                    self._tts_underruns += 1
+                    self._tts_underrun_ms += gap_ms
+                    logger.warning(
+                        "통화 음성 전송이 바닥났다 sid=%s 멈춤=%dms", self.ticket.sid, gap_ms
+                    )
+                yield bytes(buf[:need])
+                del buf[:need]
+                started = True
+        if buf:
+            yield bytes(buf)
 
     async def _speak_safely(self, text: str, *, safety: bool = False) -> AsyncGenerator[bytes]:
         """첫 소리가 올 때까지는 _first_audio가 음성을 바꾸거나 다시 시도한다. 조각을 하나라도
@@ -1531,7 +1592,7 @@ class Call:
     async def run(self) -> None:
         # 시작 안내는 턴이 아니므로 끼어들기로 끊기지 않는다
         self.spoken.append(self.greeting)
-        async for pcm in self._speak_safely(self.greeting):
+        async for pcm in self._paced(self._speak_safely(self.greeting)):
             await self._play(pcm)
         self._guard_until = self.playing_until
         await _send(self.ws, Listening())
@@ -1552,12 +1613,19 @@ class Call:
         except* _TimeUp:
             # 제공자 비용 상한: 고정 문장으로 알린 뒤 end와 같이 요약하고 닫는다
             logger.info("최대 통화 시간에 닿아 통화를 끝낸다 sid=%s", self.ticket.sid)
-            async for pcm in self._speak_safely(CLOSING[self.language]):
-                await self.ws.send_bytes(pcm)
+            async for pcm in self._paced(self._speak_safely(CLOSING[self.language])):
+                await self._play(pcm)
         except* _Silent:
             logger.info("오랜 침묵으로 통화를 끝낸다 sid=%s", self.ticket.sid)
-            async for pcm in self._speak_safely(SILENCE_END[self.language]):
-                await self.ws.send_bytes(pcm)
+            async for pcm in self._paced(self._speak_safely(SILENCE_END[self.language])):
+                await self._play(pcm)
+        if self._tts_underruns:
+            logger.info(
+                "통화 음성 전송이 바닥난 횟수 sid=%s 횟수=%d 멈춤합=%dms",
+                self.ticket.sid,
+                self._tts_underruns,
+                self._tts_underrun_ms,
+            )
         # end: 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
         await self.finish_acting()
         self._close_history()
@@ -1636,12 +1704,12 @@ class Call:
                 self._silence_grace = False
                 self._silence_prompts += 1
                 self._last_activity = time.perf_counter()
-                async for pcm in self._speak_safely(SILENCE_PROMPT[self.language]):
+                async for pcm in self._paced(self._speak_safely(SILENCE_PROMPT[self.language])):
                     await self._play(pcm)
             elif idle >= _SILENCE_END_SECONDS:
                 if self._crisis:
                     self._last_activity = time.perf_counter()
-                    async for pcm in self._speak_safely(CRISIS_WAIT[self.language]):
+                    async for pcm in self._paced(self._speak_safely(CRISIS_WAIT[self.language])):
                         await self._play(pcm)
                     continue
                 raise _Silent
@@ -1830,7 +1898,7 @@ class Call:
                 self._guard_from = max(time.perf_counter(), self.playing_until)
             self._guard_until = float("inf")
         try:
-            async for pcm in self._speak_safely(sentence, safety=guarded):
+            async for pcm in self._paced(self._tts(sentence, guarded), mid_turn=self._audible):
                 if self._opening:
                     await self._my_turn()
                     self._opening, self._opened_at = False, time.perf_counter()
@@ -1841,6 +1909,58 @@ class Call:
             if guarded:
                 self._guard_until = self.playing_until
         self.said.append((sentence, self.playing_until))
+
+    async def _tts(self, sentence: str, guarded: bool) -> AsyncIterator[bytes]:
+        """문장 하나의 PCM 원천(#273). CALL_TTS_MODEL이 v3·v4면 Text to Dialogue 연결로 이어
+        합성해 억양이 답 안에서 끊기지 않게 한다. 안전 문장은 급하게 말해야 해 지금처럼 Flash로
+        바로 부른다. 연결이 실패하면 - 아직 아무 소리도 못 들려준 경우에만 - 이 문장은 Flash로
+        이어가고, 이 턴의 나머지 문장도 Flash로 이어간다. 들려준 조각이 있는 도중에 실패하면
+        다시 부르지 않고 멈춘다 - 처음부터 다시 부르면 들은 부분이 겹쳐 나간다.
+        """
+        if self.deps.open_dialogue and not guarded and self._dialogue_ok:
+            sent_any = False
+            try:
+                async for pcm in self._dialogue_say(sentence):
+                    sent_any = True
+                    yield pcm
+                return
+            except DialogueError:
+                logger.warning(
+                    "Text to Dialogue 연결이 실패해 이 턴부터 Flash로 이어간다 sid=%s",
+                    self.ticket.sid,
+                    exc_info=True,
+                )
+                self._dialogue_ok = False
+                if self._dialogue:
+                    await self._dialogue.abandon()
+                    self._dialogue = None
+                if sent_any:
+                    return
+        async for pcm in self._speak_safely(sentence, safety=guarded):
+            yield pcm
+
+    async def _dialogue_say(self, sentence: str) -> AsyncIterator[bytes]:
+        """문장을 이번 턴의 Text to Dialogue 연결로 보내고 합성된 소리를 낸다. 연결이 없으면
+        새로 열고 new_turn=True로 보낸다 - 그래야 억양이 이전 답과 섞이지 않는다."""
+        assert self.deps.open_dialogue
+        new_turn = self._dialogue is None
+        if self._dialogue is None:
+            self._dialogue = await self.deps.open_dialogue(self.voice_id)
+        await self._dialogue.say(
+            to_speech(sentence) if self.language == "ko" else sentence,
+            new_turn=new_turn,
+            voice_settings=self.voice_settings,
+            flush=True,
+        )
+        async for pcm in self._dialogue.drain():
+            yield pcm
+
+    async def _close_dialogue(self) -> None:
+        """턴이 자연스럽게 끝나면 연결을 버린다. 다음 턴은 새로 연다."""
+        if self._dialogue is None:
+            return
+        session, self._dialogue = self._dialogue, None
+        await session.abandon()
 
     async def _my_turn(self) -> None:
         """사용자가 말하는 중이면 확정될 때까지 기다린다. 그 말이 이어진 말이면 _listen이 이 턴을
@@ -1874,6 +1994,14 @@ class Call:
         if self.turn is None or self.turn.done():
             return
         self.turn.cancel()
+        # Text to Dialogue 연결(#273)은 다중 컨텍스트를 지원하지 않아 끼어들면 버리고 새로
+        # 연다. 취소된 _turn()의 finally가 아니라 여기서 바로 버려야 한다 - 응답을 기다리는
+        # abandon()이 취소 도중의 await라 바로 끝나지 않을 수 있어서다. cancel()은 다음 await
+        # 지점에서야 실제로 던져지므로, 아래 줄들이 먼저(동기로) 끝나 _turn() 쪽 finally가
+        # 볼 때는 이미 None이다
+        if self._dialogue is not None:
+            session, self._dialogue = self._dialogue, None
+            asyncio.ensure_future(session.abandon())
         await asyncio.wait([self.turn])
         self._drop_draft()
         # 재생되지 못한 문장은 기록에서 뺀다
@@ -2869,6 +2997,23 @@ class Call:
         resume: _Stopped | None = None,
         ask: str = "",
     ) -> None:
+        """_turn_body를 부르고, 어떻게 끝나든(끼어들기로 취소돼도) 이 턴에서 연 Text to
+        Dialogue 연결을 정리한다(#273). 끼어들기는 이미 _interrupt에서 먼저 버리므로, 여기서는
+        보통 끝(또는 _TimeUp·_Silent 같은 다른 취소)만 정리하면 된다."""
+        try:
+            await self._turn_body(text, heard_at, check_in=check_in, resume=resume, ask=ask)
+        finally:
+            await self._close_dialogue()
+
+    async def _turn_body(
+        self,
+        text: str,
+        heard_at: float,
+        *,
+        check_in: bool = False,
+        resume: _Stopped | None = None,
+        ask: str = "",
+    ) -> None:
         """하나 이상의 질문에 차례로 답한다. 답을 보내고 앱 재생이 끝날 때까지 들어온
         질문(_pending_text)이 있으면 끊지 않고 이어서 반복한다 - 새 태스크를 만들지 않아
         self.turn은 이어지는 동안 계속 "말하는 중"으로 유지되고, 오디오도 보낸 순서 그대로 나간다.
@@ -2895,6 +3040,9 @@ class Call:
                     self.history.append(ChatTurn(role="user", content=req.message))
                 self._misheard = False
             self._question, self._audible = "" if check_in else req.message, resume is not None
+            # 새 질문이니 Text to Dialogue를 다시 시도한다(#273) - 지난 실패가 일시적일 수
+            # 있어서다. _close_dialogue가 이미 이전 연결을 비웠을 거다
+            self._dialogue_ok = True
             self._family_before = {*self._family_ids}
             self._opening = True
             self._script, self._made = [t for t, _ in self.said], None
