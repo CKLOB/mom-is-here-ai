@@ -521,8 +521,8 @@ class _Reader:
 
     def _who(self) -> str | None:
         name = re.sub(r"(?:한테|에게|께)$", "", self._draft.person.strip())
-        if name.endswith("に") and not own_name(f"{name}に", self._spoken):
-            # "ミカに"의 조사다. "くにに"라고 했으면 "くに"가 이름이다
+        # "ミカに"의 "に"는 조사다. "くにに", "くにさん"이라고 했으면 "くに"가 이름이다
+        if name.endswith("に") and not any(own_name(name + w, self._spoken) for w in _AFTER_NAME):
             name = name.removesuffix("に")
         if _SOMEONE.fullmatch(name.casefold()) or _PHONE_NUMBER.search(re.sub(r"[\s-]", "", name)):
             return None
@@ -771,6 +771,8 @@ class _Reader:
         )
 
 
+# 일본어로 이름 바로 뒤에 붙이는 말
+_AFTER_NAME = ("に", "へ", "と", "を", "さん", "ちゃん", "くん", "君", "様")
 # 고쳐 말할 때 앞에 붙이는 말. "아니 20분 늦는다고"의 "아니"는 뒤의 말을 뒤집지 않는다
 _CORRECTS = re.compile(r"^\s*(?:아니(?:야|요)?|아냐|no|いや)[\s,.]+", re.IGNORECASE | re.MULTILINE)
 # "전화해 달라고"를 "전화해 줘"로 옮긴 것도 사용자가 한 말이다

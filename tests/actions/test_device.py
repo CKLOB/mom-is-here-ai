@@ -643,10 +643,27 @@ def test_japanese_text_is_only_what_was_said(
     assert got == {"name": "ミカ"} | ({"body": kept} if kept else {})
 
 
-def test_name_that_ends_like_a_particle_is_kept() -> None:
+@pytest.mark.parametrize(
+    ("message", "person", "name"),
+    [
+        ("くにに電話して", "くに", "くに"),
+        ("くにさんに電話して", "くに", "くに"),
+        ("くにちゃんに電話して", "くに", "くに"),
+        ("くにへ電話して", "くに", "くに"),
+        ("くにと電話したいから電話して", "くに", "くに"),
+        ("ミカに電話して", "ミカに", "ミカ"),
+        ("母に電話して", "母に", "母"),
+    ],
+)
+def test_name_that_ends_like_a_particle_is_kept(message: str, person: str, name: str) -> None:
+    """ "くに"를 "く"로 줄이면 다른 사람에게 건다."""
+    assert device(message, {"kind": "CALL_CONTACT", "person": person}) == {"name": name}
+
+
+def test_text_goes_to_the_whole_name() -> None:
     draft = {"kind": "SEND_SMS", "person": "くに", "body": "遅れる"}
-    got = device("くにに遅れるってSMS送って", draft)
-    assert got == {"name": "くに", "body": "遅れる"}
+    for message in ("くにに遅れるってSMS送って", "くにさんに遅れるってSMS送って"):
+        assert device(message, draft) == {"name": "くに", "body": "遅れる"}
 
 
 @pytest.mark.parametrize("kind", ["SEND_SMS", "ASK_PARENT", "ANSWER_PARENT", "ADD_TASK"])
