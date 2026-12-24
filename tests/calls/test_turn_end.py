@@ -24,6 +24,7 @@ from app.calls.schemas import CallContext
 from app.calls.service import Call, CallDeps, CallSummary
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
+from app.calls.wake_up import WakeUpProposal
 from app.chat.schemas import TaskCandidate
 from app.chat.service import prompt
 from app.config import Settings
@@ -130,6 +131,7 @@ def talk(
     can_lookup: bool = True,
     capabilities: list[str] | None = None,
     reads: list[tuple[float, ActionResult | None]] | None = None,
+    proposal: WakeUpProposal | None = None,
 ) -> Talk:
     """script는 (시각, 전사)이고 `…`로 시작하면 부분 전사다. verdicts가 None이면 판단을 끈다.
     replies는 차례로 할 답이고 다 쓰면 "그래."다. 문장마다 sentence_seconds 동안 재생된다.
@@ -141,7 +143,7 @@ def talk(
     tasks는 요약 모델이 낼 할 일이다. tts_seconds는 합성을 부르고 첫 소리가 오기까지의 시간이다.
     look_ups는 server가 기록을 찾을 때마다 (걸리는 초, 찾은 것)이고 None이면 찾지 않는다.
     capabilities는 티켓의 deviceCapabilities이고, reads는 폰의 결과를 읽을 때마다 (걸리는 초,
-    결과)다. controls에는 메시지를 통째로 넣을 수도 있다."""
+    결과)다. controls에는 메시지를 통째로 넣을 수도 있다. proposal은 티켓의 wakeUpProposal이다."""
     result = Talk()
 
     async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -285,6 +287,7 @@ def talk(
                 can_act=can_act and plan is not None,
                 can_lookup=can_lookup and look_ups is not None,
                 device_capabilities=capabilities,
+                wake_up_proposal=proposal,
             ),
             CallDeps(
                 transcribe=transcribe,

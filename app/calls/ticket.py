@@ -9,12 +9,16 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 
+from app.calls.wake_up import WakeUpProposal
 from app.errors import ProblemError
 from app.language import LanguageModel
+
+logger = logging.getLogger(__name__)
 
 
 class CallTicket(LanguageModel):
@@ -82,6 +86,26 @@ class CallTicket(LanguageModel):
             "목록이어도 만들어 server에 보내고 server의 안내를 말한다. canAct가 있을 때만 쓴다"
         ),
     )
+
+    wake_up_proposal: WakeUpProposal | None = Field(
+        default=None,
+        description=(
+            "통화에서 한 번 꺼낼 깨워주기 제안. canAct와 deviceCapabilities의 ALARM이 있을 때만 "
+            "쓴다. 모양이 틀리면 제안 없이 통화한다"
+        ),
+    )
+
+    @field_validator("wake_up_proposal", mode="wrap")
+    @classmethod
+    def _without_broken_proposal(
+        cls, value: object, read: ValidatorFunctionWrapHandler
+    ) -> WakeUpProposal | None:
+        try:
+            proposal: WakeUpProposal | None = read(value)
+        except ValidationError:  # 오류 메시지에는 일정 제목이 들어 있어 남기지 않는다
+            logger.warning("통화 티켓의 wakeUpProposal을 읽을 수 없어 쓰지 않는다")
+            return None
+        return proposal
 
     @property
     def cloned_voice(self) -> bool:

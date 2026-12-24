@@ -30,7 +30,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.actions.device import device_kind
 from app.actions.follow_up import follow_up
-from app.actions.orders import is_clear_order
+from app.actions.orders import is_clear_order, says_no
 from app.actions.results import (
     CHECK_APP_LINE,
     DEVICE,
@@ -62,6 +62,7 @@ from app.calls.schemas import (
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.calls.turn_end import CutsIn, Finished
+from app.calls.wake_up import accepted, offer
 from app.chat import service as chat
 from app.chat.schemas import ChatRequest, ChatTurn, TaskCandidate
 from app.errors import Problem, ProblemError
@@ -1349,6 +1350,10 @@ class Call:
         self._phone: dict[int, float] = {}
         self._reported = set[int]()
         self._has_news = False
+        # 아직 꺼내지 않은 깨워주기 제안과, 꺼낸 제안의 묻는 말 (#248)
+        alarm = self._can_use_phone and "ALARM" in (ticket.device_capabilities or [])
+        self._proposal = ticket.wake_up_proposal if alarm else None
+        self._offered = ""
         # 말이 끝났는지 판단하는 동안 미리 묻는 명령: 말, 그 전까지의 기록, 태스크(실패하면 None)
         self._plan: tuple[str, list[ChatTurn], _Planning] | None = None
         # 말마다 앱의 기록 찾기 (#241)
@@ -1603,7 +1608,8 @@ class Call:
     async def _phone_watch(self) -> None:
         """폰에 맡긴 일의 결과를 읽고, 말할 차례가 오면 말한다. 통화가 끝나면 함께 끝난다.
 
-        앱이 끝났다고 알리면 읽는다. 알리지 않으면 기한이 지난 뒤 한 번만 읽는다.
+        앱이 끝났다고 알리면 읽는다. 알리지 않으면 기한이 지난 뒤 한 번만 읽는다. 말할 결과가 없으면
+        깨워주기 제안을 꺼낸다.
         """
         while True:
             await asyncio.sleep(_PHONE_TICK_SECONDS)
@@ -1612,13 +1618,41 @@ class Call:
             await asyncio.gather(*(self._read_phone(i) for i in due))
             if not self._untold:
                 self._has_news = False  # 그 사이 답하면서 말했다
-            if self._has_news and self._may_speak_first():
+            question = "" if self._has_news else self._wake_up_offer()
+            if (self._has_news or question) and self._may_speak_first():
                 assert self.group is not None
                 self._has_news = False
+                if question:
+                    logger.info("깨워주기 제안을 꺼낸다 sid=%s", self.ticket.sid)
+                    self._offered = question
                 news = _Stopped(time.perf_counter(), "", [], "", None, None, "", set(), False)
                 # 사용자의 말 없이 하는 말이라 안부처럼 시작하고, _turn이 _untold를 먼저 말한다
-                turn = self._turn(CHECK_IN_CUE, 0.0, check_in=True, resume=news)
+                turn = self._turn(CHECK_IN_CUE, 0.0, check_in=True, resume=news, ask=question)
                 self.turn = self.group.create_task(turn)
+
+    def _wake_up_offer(self) -> str:
+        """지금 꺼낼 수 있는 깨워주기 제안의 묻는 말. 한 번만 꺼낸다. AI가 사용자의 말에 답하고,
+        그 답이 물음이 아니고, 폰에 맡긴 일이 없을 때다."""
+        if self._proposal is None or self._offered or self.muted or self._phone:
+            return ""
+        last, end = self.said[-1] if self.said else ("", 0.0)
+        # 끊긴 답이거나 그 뒤에 다른 소리(침묵 안내 등)를 냈으면 다음 답을 기다린다
+        if end != self.playing_until or last.rstrip(" \"'”’」)").endswith(("?", "？")):
+            return ""
+        now = _now()
+        if not any(t.role == "user" for t in self.history) or not self._proposal.is_open(now):
+            return ""
+        text = offer(self._proposal, now, self.language)
+        if self._safe(text) == CHECK_APP_LINE[self.language]:  # 제목에 읽을 수 없는 말이 있다
+            text = offer(self._proposal, now, self.language, titled=False)
+        return text
+
+    def _answer_to_offer(self, text: str) -> PlanResponse | None:
+        """깨워주기 제안에 한 답이 시킨 것. 답인지 분명하지 않으면 None이다."""
+        assert self._proposal
+        if command := accepted(text, self._proposal, _now()):
+            return PlanResponse(commands=[command])
+        return PlanResponse(commands=[]) if says_no(text) else None
 
     async def _read_phone(self, action_id: int) -> None:
         """결과를 읽어 _untold에 둔다. server가 했다고 하기 전에는 한 일로 치지 않는다."""
@@ -1990,6 +2024,10 @@ class Call:
             return [*self.history]
         content = " ".join(said)[:4000]
         return [*self.history, ChatTurn(role="assistant", content=content)]
+
+    def _said_all(self, text: str) -> bool:
+        """방금 한 말이 text로 끝나는지. 문장으로 나누며 달라진 띄어쓰기는 보지 않는다."""
+        return "".join("".join(t for t, _ in self.said).split()).endswith("".join(text.split()))
 
     def _record_said(self) -> None:
         self.history, self.said = self._past(), []
@@ -2406,11 +2444,17 @@ class Call:
             return None
         if has_self_harm([*self.ctx.history, *past]):
             return None
+        assert self.group
+        pending = self._awaiting()
+        if pending and pending == self._offered:
+            pending = ""  # server가 기다리는 확인이 아니다
+            if answer := self._answer_to_offer(text):
+                return self.group.create_task(asyncio.sleep(0, answer))
         req = PlanRequest(
             message=text,
             history=self._with_question(past)[-20:],
             now=_now(),
-            pending=self._awaiting()[:1000] or None,
+            pending=pending[:1000] or None,
             # 폰이 하는 중이면 되돌릴 수 없다는 server의 안내를 듣는다
             can_undo=self._can_undo
             or bool(self._phone)
@@ -2418,7 +2462,7 @@ class Call:
             device_capabilities=self.ticket.device_capabilities if self._can_use_phone else None,
         )
         plan = self.deps.plan
-        assert plan and self.group
+        assert plan
 
         async def ask() -> PlanResponse | None:
             try:
@@ -2481,6 +2525,8 @@ class Call:
             if not new.commands or results is not None:
                 results = [*again, *(results or [])]
 
+        if any(c.kind == "SET_ALARM" for c in orders.commands):
+            self._proposal = None  # 알람을 시켰으니 따로 묻지 않는다
         self._acted = True
         # TaskGroup에 넣으면 통화가 끝날 때 취소된다
         self._acting = asyncio.create_task(run(self._acting))
@@ -2746,6 +2792,7 @@ class Call:
         *,
         check_in: bool = False,
         resume: _Stopped | None = None,
+        ask: str = "",
     ) -> None:
         """하나 이상의 질문에 차례로 답한다. 답을 보내고 앱 재생이 끝날 때까지 들어온
         질문(_pending_text)이 있으면 끊지 않고 이어서 반복한다 - 새 태스크를 만들지 않아
@@ -2753,7 +2800,7 @@ class Call:
 
         check_in이면 첫 바퀴는 사용자 발화 없이 AI가 먼저 안부를 묻는다. text는 연결 신호이고
         기록에 남기지 않는다. heard_at이 0이면 지연을 보내지 않는다. resume이 있으면 첫 바퀴는 새로
-        답하지 않고 잘못 멈춘 답을 잇는다.
+        답하지 않고 잘못 멈춘 답을 잇는다. ask는 첫 바퀴 끝에 물을 말이다. 끊기면 다시 묻지 않는다.
         """
         # 사용자가 다시 말했거나 AI가 새로 답하니 침묵 안내 횟수를 되돌려, 다음 침묵도 처음부터
         # 센다 - 그러지 않으면 한 번 물은 뒤 짧은 침묵에도 바로 끝난다
@@ -2781,6 +2828,8 @@ class Call:
             was_cut, self._was_cut = self._was_cut, False
             planning = None if check_in or resume else self._take_plan(req.message, past)
             pending = self._awaiting()
+            if pending == self._offered:
+                pending = ""  # 알아듣지 못해도 다시 묻지 않는다
             self._asked, self._echoed = "", False
 
             batch = ""
@@ -3177,7 +3226,7 @@ class Call:
                 # 답하는 사이에 저장된 결과를 잇고, 끝까지 묻지 못한 확인은 한 번만 다시 묻는다
                 late = [t for t in self._untold if t not in told]
                 told += late
-                question, self._unasked = self._unasked, ""
+                question, self._unasked = ask or self._unasked, ""
                 asked = await say_all(" ".join([*late, question]))
             if had_failure:
                 # 말하다 만 조각은 버린다. 이미 읽은 문장은 said에 남아 기록이 들린 말과 같다
@@ -3211,12 +3260,14 @@ class Call:
                 self._unheard = []
             if question:
                 self._unasked = ""
+            if resume and self._offered and self._said_all(self._offered):
+                question = self._offered  # 잘못 멈췄다가 끝까지 물었을 때도 답을 듣는다
             if asked and not line and not self._pending_text:
                 self._asked, self._asked_until = question, self.playing_until
             # 그 사이 들어온 질문이 있으면 이어서 답한다. 지연은 재생이 끝난 지금부터 잰다
             text, self._pending_text = self._pending_text or "", None
             heard_at = time.perf_counter()
-            check_in, resume, self._unsure = False, None, False
+            check_in, resume, ask, self._unsure = False, None, "", False
 
 
 async def run_call(
