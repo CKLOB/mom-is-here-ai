@@ -724,6 +724,42 @@ CRISIS_WAIT: dict[Language, str] = {
     "en": "It's okay, take your time.",
     "ja": "大丈夫、ゆっくりでいいよ。",
 }
+# 작별 인사로 통화를 끝낼 때 읽는 고정 문장(#284). 한국어 통화에만 적용하고, 역할과 상관없이
+# 시간대만 본다. 끝나기 전 마지막 말이라 새 질문·조언은 붙이지 않는다
+FAREWELL_KO: dict[str, str] = {
+    "morning": "그래, 또 통화하자. 끊을게.",
+    "day": "그래, 또 통화하자. 끊을게.",
+    "evening": "그래, 또 통화하자. 끊을게.",
+    "night": "그래, 잘 자. 끊을게.",
+}
+# 작별 뜻이 분명한 말(#284). 애매하면 끊지 않는 쪽이 나아 좁게 잡는다 - 문장 끝(또는 전체)이
+# 이 가운데 하나와 겹쳐야 한다
+_FAREWELL_CUE = re.compile(
+    r"끊을게[.!~]?$|끊는다[.!~]?$|끊자[.!~]?$|끊어야\s*(?:겠|해|돼)|"
+    r"(?:나중에|다음에|또)\s*(?:다시\s*)?전화(?:할게|하자|할께)|"
+    r"잘\s*자[,.]?\s*끊어|"
+    r"^(?:그럼\s*)?들어갈게[.!~]?$|^들어가[.!~]?$"
+)
+# 작별처럼 보여도 아닌 흔한 경우(#284) - 끊는 대상이 전화가 아니거나 이미 일어난 일이다
+_NOT_FAREWELL = re.compile(r"가스|술|끊(?:겼|겨|긴)|끊어\s*버|끊지\s*마|끊어도\s*(?:돼|되)")
+# 작별과 함께 다른 부탁이 있으면 부탁부터 처리한다(#284) - 부탁이 섞였으면 끊지 않는다
+_FAREWELL_REQUEST = re.compile(r"줘|부탁|해\s*주라|해줄래|줄래\?|해도\s*돼")
+
+
+def is_farewell(text: str, language: Language) -> bool:
+    """작별 인사로 통화를 끝내도 될 만큼 뜻이 분명한 말인지(#284). 한국어 통화에만 적용하고,
+    다른 뜻·부정·물음·부탁이 섞였거나 애매하면 끝내지 않는다. 부분 전사가 아니라 확정된 말만
+    넘겨야 한다."""
+    if language != "ko":
+        return False
+    plain = text.strip()
+    if not plain or "?" in plain:
+        return False
+    if _NOT_FAREWELL.search(plain) or _FAREWELL_REQUEST.search(plain):
+        return False
+    return _FAREWELL_CUE.search(plain) is not None
+
+
 # 통화 시작에 실제로 한 인사말을 시스템 프롬프트에 남긴다. 그러지 않으면 "뭐 해?"라고 전화를
 # 받아 놓고 바로 다음 답에서 그 말을 한 적 없는 것처럼 군다(#110)
 _GREETING_NOTE: dict[Language, str] = {
@@ -792,6 +828,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
+        *FAREWELL_KO.values(),
         *CHECK_IN.values(),
         *_NOTICES,
         *CHECK_APP_LINE.values(),
@@ -848,6 +885,9 @@ _MAX_SILENCE_PROMPTS = 1
 # 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등).
 # 기본 침묵 허용(_SILENCE_PROMPT_SECONDS)보다 넉넉해야 실제로 "늘어난" 시간이 된다
 _SILENCE_GRACE_SECONDS = 210.0
+# 작별 인사를 들려준 뒤 다시 말이 없으면 끊기까지 기다리는 짧은 시간(#284). 인사 도중이나
+# 직후에 다시 말하면 평소처럼 끼어들기로 받아 이 기다림은 적용되지 않는다
+_FAREWELL_GRACE_SECONDS = 2.0
 _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:하고|되면|끝나면|마치면)\s*(?:말해|알려|불러)"),
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
@@ -1283,6 +1323,10 @@ class _Silent(Exception):
     """오래 응답이 없어 통화를 끝낸다."""
 
 
+class _Farewell(Exception):
+    """작별 인사를 들려준 뒤 잠깐 기다렸고, 다시 말이 없어 통화를 끝낸다(#284)."""
+
+
 class _Made(NamedTuple):
     """답변 생성에 넘길 것과 그 근거."""
 
@@ -1559,6 +1603,9 @@ class Call:
         # 침묵 안내를 몇 번 했는지. 사용자가 다시 말하거나 AI가 새로 답하면(_turn) 0으로
         # 되돌아간다 - 그래야 안내 뒤에도 전처럼 완전한 침묵 시간을 다시 기다린다
         self._silence_prompts = 0
+        # 작별 인사를 들려줬는지(#284). _silence_watch가 이 뒤로는 _FAREWELL_GRACE_SECONDS만
+        # 기다리고 끝낸다. 새 턴이 시작되면(_start·_answer_held) 다시 False로 돌아간다
+        self._farewell_pending = False
         # 첫 소리를 못 받고 실패한 문장들에 쓴 시간. 실패하면 통화를 닫거나 안전 문장만 더 말하고
         # 닫으므로 되돌리지 않는다
         self._tts_failed_seconds = 0.0
@@ -1737,6 +1784,9 @@ class Call:
             logger.info("오랜 침묵으로 통화를 끝낸다 sid=%s", self.ticket.sid)
             async for pcm in self._paced(self._speak_safely(SILENCE_END[self.language])):
                 await self._play(pcm)
+        except* _Farewell:
+            # 작별 인사는 이미 들려줬다(_farewell). 새로 말할 것은 없다
+            logger.info("작별 인사로 통화를 끝낸다 sid=%s", self.ticket.sid)
         if self._tts_underruns:
             logger.info(
                 "통화 음성 전송이 바닥난 횟수 sid=%s 횟수=%d 멈춤합=%dms",
@@ -1819,6 +1869,12 @@ class Call:
             if self.muted or self._speaking() or self._held or self._cut_in:
                 continue
             idle = self._idle_seconds()
+            if self._farewell_pending:
+                # 작별 인사를 들려줬다(#284). 평소 침묵 기준보다 짧게만 기다리고 끝낸다 - 다시
+                # 말했으면 끼어들기가 이미 새 턴을 시작해 _farewell_pending이 꺼졌을 것이다
+                if idle >= _FAREWELL_GRACE_SECONDS:
+                    raise _Farewell
+                continue
             if self._silence_prompts < _MAX_SILENCE_PROMPTS:
                 threshold = (
                     _SILENCE_GRACE_SECONDS if self._silence_grace else _SILENCE_PROMPT_SECONDS
@@ -2597,7 +2653,12 @@ class Call:
         self._stop_waiting()
         # 태스크가 시작하기 전에 끊겨도 이 말을 잃지 않는다
         self._question, self._audible, self._unsure = text[:2000], False, False
-        self.turn = self.group.create_task(self._turn(text, heard_at))
+        # 새 턴이니 앞서 작별 인사를 들려줬어도 취소한다(#284) - 이어서 듣는다
+        self._farewell_pending = False
+        if self._should_end_on(text):
+            self.turn = self.group.create_task(self._farewell(text))
+        else:
+            self.turn = self.group.create_task(self._turn(text, heard_at))
 
     def _hold(self, text: str) -> None:
         """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
@@ -2647,10 +2708,43 @@ class Call:
         self._held = self._cut_in = ""
         self._forget_stopped()
         self._unsure = unsure
+        # 새 턴이니 앞서 작별 인사를 들려줬어도 취소한다(#284) - 이어서 듣는다
+        self._farewell_pending = False
         # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
         self.turn, self._holding = self._holding, None
+        if self._should_end_on(text):
+            await self._farewell(text)
+            return
         # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
         await self._turn(text, self._held_at)
+
+    def _should_end_on(self, text: str) -> bool:
+        """작별 인사로 통화를 끝내도 되는지(#284). 안전·확인·앱에 시킨 일이 걸려 있으면
+        끝내지 않는다 - 애매할 때 끝내는 쪽이 더 나쁘다."""
+        if not text.strip() or self._crisis or self._untold or self._awaiting():
+            return False
+        if self._acting is not None and not self._acting.done():
+            return False
+        turns = [*self.ctx.history, *self.history, ChatTurn(role="user", content=text[:2000])]
+        if has_danger(turns) or has_self_harm(turns):
+            return False
+        return is_farewell(text, self.language)
+
+    async def _farewell(self, text: str) -> None:
+        """작별 인사에 역할과 상관없이 짧게 받고, 통화를 끝낼 준비를 한다(#284). 턴을 만들지
+        않고 고정 문장만 들려줘 평소처럼 self.turn 취소로 끼어들기를 받는다. 합성이 실패해도
+        통화가 열린 채 남지 않게 끝낼 준비는 그대로 한다."""
+        self._record_said()
+        self.history.append(ChatTurn(role="user", content=text[:2000]))
+        line = FAREWELL_KO[_time_slot(_now().hour)]
+        try:
+            async for pcm in self._paced(self._speak_safely(line)):
+                await self._play(pcm)
+        except Exception:
+            logger.warning("작별 인사 합성에 실패했다 sid=%s", self.ticket.sid, exc_info=True)
+        self.history.append(ChatTurn(role="assistant", content=line))
+        await self._play_out()
+        self._farewell_pending = True
 
     def _draft_answer(self) -> None:
         """말이 끝났는지 판단하는 동안 보류한 말의 답을 미리 만든다. 앞서 만들던 답은 버린다. 부분
