@@ -213,15 +213,22 @@ CALL_RULE = (
     "되는 답을 먼저 준다. 확실하지 않은 사실은 솔직히 모른다고 짧게 말하되, 그래도 일반적인 "
     "생활 지식으로 바로 답한다."
 )
-# 한 번에 말할 양(#131). 위험 신호가 있는 턴에는 넣지 않는다(turn_rule). 운영 모델은 "위험하면
-# 줄이지 않는다"고 써도 가스 냄새 답에서 대피와 119를 뺐다. 그래서 길이 지시는 여기에만 둔다
+# 한 번에 말할 양(#131, #276). 위험 신호가 있는 턴에는 넣지 않는다(turn_rule). 운영 모델은
+# "위험하면 줄이지 않는다"고 써도 가스 냄새 답에서 대피와 119를 뺐다. 그래서 길이 지시는
+# 여기에만 둔다. 채팅과 같이 쓰는 공감 표현(_EMPATHY)·안내 스타일(특히 thorough)·<페르소나>
+# 말투는 이 길이 규칙보다 먼저 와 모델이 길게 늘어질 근거로 삼을 수 있어, 이 규칙이 그보다
+# 우선한다고 분명히 밝힌다. 넘치면 app/calls/service.py의 길이 제한(_SHORT_TURN_SENTENCE_CAP)이
+# 코드에서 마저 막는다
 SHORT_TURN_RULE = (
-    "[말하는 법] 통화는 짧게 주고받는다. 한 번에 한 가지만, 보통 한 문장, 길어도 두 "
-    "문장으로 말하고 멈춘다. 순서가 있는 일은 여러 단계를 이어 말하거나 체크리스트로 정리하지 "
-    "않는다. 재료나 상황을 먼저 묻지 말고 지금 할 단계 하나를 바로 알려 준다. 그 단계에 꼭 "
-    "필요한 주의는 함께 말한다. 했다고 하거나 다음을 물으면 그다음 단계 하나를 말한다. 전체를 "
-    "알려 달라고 하면 두 문장 안에 묶어 말한다. 고민과 잡담은 받아 주고 상대가 말할 자리를 "
-    "남긴다. 매번 질문으로 끝내지 않는다."
+    "[말하는 법] 이 길이 규칙은 앞서 말한 공감 표현, 안내 스타일(특히 꼼꼼한 thorough), "
+    "<페르소나> 말투보다 먼저 지킨다. "
+    "인사와 잡담은 한 문장, 25자 안팎으로 가볍게 받는다. 고민을 털어놓으면 한두 문장으로 "
+    "받아 준다. 순서가 있는 생활 질문은 지금 할 단계 하나만 두 문장, 60자 안팎으로 바로 "
+    "알려 준다. 재료나 상황을 먼저 묻지 않는다. 그 단계에 꼭 필요한 주의가 있으면 뒤로 "
+    "미루지 말고 먼저 말한다. 했다고 하거나 다음을 물으면 그다음 단계 하나를 같은 길이로 "
+    "말한다. 자세히·전체·처음부터 끝까지 알려 달라고 할 때만 더 길게 말해도 된다. "
+    "공감, 조언, 되묻는 질문, 끼니나 잠을 챙기는 말 가운데 한 번에 한두 가지만 고른다. "
+    "끼니나 잠은 그 이야기가 나왔을 때만 묻고, 상대가 방금 한 말을 그대로 되풀이하지 않는다."
 )
 # 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다. 유출 검사 corpus(rules_text)에는 넣지
 # 않는다. 두 규칙의 제목은 _META가 거르는 이름이라 제목을 읽는 유출은 그래도 걸린다
@@ -763,6 +770,19 @@ _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
     "ja": re.compile(r"(?:終わったら|できたら).{0,4}(?:言って|教えて|呼んで)"),
 }
+# 길게 말해 달라는 말(#276). 있으면 한국어 일반 답변의 문장 수 상한을 늘린다
+_DETAIL_REQUEST = re.compile(r"자세히|전체|처음부터\s*끝까지")
+# 정체를 묻는 말("너 진짜 엄마야?"). 솔직한 고백이 길이 제한에 끊기지 않게 뺀다
+_IDENTITY_QUESTION = re.compile(
+    r"(?:진짜|정말)\s*(?:사람|엄마|아빠|AI|인공지능)|(?:너|당신)\s*(?:AI|인공지능)|사람\s*맞아|AI\s*(?:야|니|맞아)"
+)
+# 문장 수에 안 넣는 짧은 말의 상한("응.", "아이고." 등). 공백·부호를 뺀 글자 수로 잰다
+_SHORT_UTTERANCE_LETTERS = 6
+# 한국어 일반 답변의 문장 수 상한(#276). 위험 신호가 있거나(danger) 확인 질문·액션 결과처럼
+# answer 경로로 가는 말, 정체를 묻는 말, 한국어가 아닌 통화에는 적용하지 않는다
+_SHORT_TURN_SENTENCE_CAP = 2
+# "자세히·전체·처음부터 끝까지" 요청에만 허용하는 상한
+_DETAILED_TURN_SENTENCE_CAP = 4
 # 말 끝 판단(#129)을 켰을 때 STT가 발화를 확정하는 침묵
 TURN_END_STT_SILENCE_SECONDS = 0.4
 # 덜 끝난 말에 답하기까지의 침묵. STT 침묵을 포함한다
@@ -1449,6 +1469,8 @@ class Call:
         # 보낼 소리가 바닥난 횟수와 그 멈춘 시간 총합(ms). 통화가 끝나면 로그로 한 번 남긴다 (#273)
         self._tts_underruns = 0
         self._tts_underrun_ms = 0
+        # 한국어 일반 답변을 문장 수 제한으로 줄인 횟수. 통화가 끝나면 로그로 한 번 남긴다 (#276)
+        self._length_capped = 0
         # 이번 _turn() 동안 이어 쓰는 Text to Dialogue 연결(#273). 없으면 아직 안 열었거나 Flash로
         # 넘어간 상태다. 끼어들면 바로 버린다(_interrupt)
         self._dialogue: DialogueSession | None = None
@@ -1625,6 +1647,12 @@ class Call:
                 self.ticket.sid,
                 self._tts_underruns,
                 self._tts_underrun_ms,
+            )
+        if self._length_capped:
+            logger.info(
+                "통화 답변을 길이 제한으로 줄인 횟수 sid=%s 횟수=%d",
+                self.ticket.sid,
+                self._length_capped,
             )
         # end: 이번 통화를 요약해 마지막 메시지로 보낸다 (ADR 0002 §4)
         await self.finish_acting()
@@ -3295,6 +3323,8 @@ class Call:
                 known: frozenset[str],
                 talking: bool,
                 harmed: str | None,
+                danger: bool,
+                user_message: str,
                 draft: _Draft | None = None,
                 resume: _Stopped | None = None,
             ) -> tuple[bool, bool, bool, bool]:
@@ -3303,8 +3333,8 @@ class Call:
                 생성 자체가 새로 실패했는지)를 돌려준다. 유출 문장은 say()를 거치지 않고
                 그대로 버려 self.said·history에도 남지 않는다(#120) - 한 번 남으면 다음
                 답변에서 그대로 반복될 수 있다. 인자로 받아 같은 턴 안에서 바뀌는 바깥
-                변수(made·check_in)를 가리키지 않게 한다. draft가 있으면 새로 만들지 않고
-                미리 만든 답을, resume이 있으면 멈춘 답의 나머지를 읽는다.
+                변수(made·check_in·danger·user_message)를 가리키지 않게 한다. draft가 있으면
+                새로 만들지 않고 미리 만든 답을, resume이 있으면 멈춘 답의 나머지를 읽는다.
 
                 app/ai_hub.py가 모델이 섞어 보내는 <think>…</think> 추론은 이미 거르고,
                 추론만 하다 비면 재시도 가능한 오류로 올린다(#115) - 그건 기존 reply_failures
@@ -3325,6 +3355,22 @@ class Call:
                 leaked_before = False
                 leaked_after = False
                 guard_blocked = False
+                # 한국어 일반 답변의 문장 수를 코드에서도 막는다(#276). 위험 신호·정체를 묻는
+                # 말·한국어가 아닌 통화는 뺀다. 확인 질문·액션 결과는 answer 경로로 가 이
+                # generate_once를 거치지 않는다
+                capped = (
+                    self.language == "ko"
+                    and not check_in
+                    and not danger
+                    and not _IDENTITY_QUESTION.search(user_message)
+                )
+                sentence_cap = (
+                    _DETAILED_TURN_SENTENCE_CAP
+                    if capped and _DETAIL_REQUEST.search(user_message)
+                    else _SHORT_TURN_SENTENCE_CAP
+                )
+                countable_said = 0
+                length_capped = False
 
                 def vetted(candidate: str) -> str | None:
                     """외국어·코드 조각을 지우고 119·112·109를 숫자로 고친 문장. 남는 말이 없거나,
@@ -3375,6 +3421,12 @@ class Call:
                         done, rest_local = split_sentences(rest_local + chunk, self.language)
                         stop = False
                         for i, sentence in enumerate(done, 1):
+                            if capped and countable_said >= sentence_cap:
+                                # 나머지는 만들지도 말하지도 않는다(#276) - 이미 받은 조각만
+                                # 버리고 스트림은 finally가 끊는다
+                                length_capped = True
+                                stop = True
+                                break
                             self._left = "\n".join([*done[i:], rest_local])
                             # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는
                             # 안내가 올 수 있다
@@ -3398,6 +3450,8 @@ class Call:
                                 self._end_script()
                                 stop = True
                                 break
+                            if _speakable_length(cleaned) > _SHORT_UTTERANCE_LETTERS:
+                                countable_said += 1
                         if stop:
                             break
                         self._left = rest_local
@@ -3412,11 +3466,17 @@ class Call:
                             self._left += next_chunk.result()
                 self._left = ""
                 had_failure = self.reply_failures > failures_before
+                # done으로 안 끊기고 끝까지 남은 마지막 문장(rest_local)도 상한을 본다 - 공백
+                # 없이 끝나 split_sentences가 아직 안 끊어낸 문장이라 위 for 루프를 거치지 않는다
+                length_capped = length_capped or (capped and countable_said >= sentence_cap)
+                if length_capped:
+                    self._length_capped += 1
+                    logger.info("통화 답변을 길이 제한으로 줄였다 sid=%s", self.ticket.sid)
                 # 생성 자체가 실패했으면 말하다 만 조각은 버린다 - 이미 말한 문장은 said에
-                # 남아 기록이 들린 말과 같다
+                # 남아 기록이 들린 말과 같다. 길이 제한으로 멈췄어도 남은 조각은 말하지 않는다
                 if (
                     not had_failure
-                    and not (leaked_before or leaked_after or guard_blocked)
+                    and not (leaked_before or leaked_after or guard_blocked or length_capped)
                     and rest_local.strip()
                     and (numbered := vetted(rest_local)) is not None
                 ):
@@ -3443,13 +3503,15 @@ class Call:
                 said_any, leaked_before, _leaked_after, had_failure = (
                     (True, False, False, False)
                     if acted
-                    else await generate_once(made, check_in, known, talking, harmed, draft, resume)
+                    else await generate_once(
+                        made, check_in, known, talking, harmed, danger, req.message, draft, resume
+                    )
                 )
                 self._drop_draft()  # 유출로 멈췄으면 남은 생성도 끊는다
                 if leaked_before:
                     # 아직 아무 말도 안 했으니 한 번만 다시 만들어 본다
                     said_any, leaked_before, _leaked_after, had_failure = await generate_once(
-                        made, check_in, known, talking, harmed
+                        made, check_in, known, talking, harmed, danger, req.message
                     )
                     self._drop_draft()
             except ProblemError:
