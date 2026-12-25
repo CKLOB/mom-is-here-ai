@@ -1064,7 +1064,7 @@ def test_clean_or_none_filters_labels_and_meta_but_keeps_real_speech(
 
 def test_clean_or_none_drops_sentences_that_closely_copy_a_rule_line() -> None:
     """규칙 문장과 글자 70% 이상 겹치면(라벨도 대괄호도 없어도) 유출로 본다."""
-    rule_line = "말수는 적지만 속정 깊은 한국 아빠처럼 말한다"
+    rule_line = "부드럽게 받아 주고 편을 들어 주는 다정한 한국 아빠처럼 말한다"
     assert rule_line in DAD_RULES_TEXT
     assert service.clean_or_none(rule_line, DAD_RULES_TEXT) is None
 

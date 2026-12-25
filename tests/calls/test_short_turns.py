@@ -14,6 +14,7 @@ from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
 from app.calls.service import (
+    DAD_TURN_RULE,
     DANGER_RETRY,
     DANGER_RULE,
     MOM_TURN_RULE,
@@ -105,9 +106,17 @@ DANGER: dict[Language, str] = {
     ids=["mom", "dad", "custom", "none"],
 )
 def test_short_rule_only_until_danger_appears(language: Language, who: dict[str, Any]) -> None:
-    # 기본 엄마(한국어)만 SHORT_TURN_RULE 대신 MOM_TURN_RULE을 쓴다(#278)
-    mom_tone = who.get("persona") == "mom" and language == "ko"
-    short_rule = MOM_TURN_RULE if mom_tone else SHORT_TURN_RULE
+    # 기본 엄마·아빠(한국어)만 SHORT_TURN_RULE 대신 MOM_TURN_RULE·DAD_TURN_RULE을 쓴다
+    # (#278, #281)
+    persona = who.get("persona")
+    if language != "ko":
+        short_rule = SHORT_TURN_RULE
+    elif persona == "mom":
+        short_rule = MOM_TURN_RULE
+    elif persona == "dad":
+        short_rule = DAD_TURN_RULE
+    else:
+        short_rule = SHORT_TURN_RULE
     normal, danger, after = systems(
         NORMAL[language], DANGER[language], NORMAL[language], language=language, **who
     )
