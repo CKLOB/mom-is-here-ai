@@ -732,10 +732,10 @@ def test_intro_is_short_and_greets_by_relation(
         ("mom", 13, "뭐 하고 있었어?"),
         ("mom", 19, "저녁은 먹었어?"),
         ("mom", 23, "아직 안 잤어?"),
-        ("dad", 7, "일어났냐?"),
-        ("dad", 13, "뭐 하냐?"),
-        ("dad", 19, "밥은 먹었냐?"),
-        ("dad", 23, "안 자고 있었냐?"),
+        ("dad", 7, "잘 잤어?"),
+        ("dad", 13, "뭐 하고 있었어?"),
+        ("dad", 19, "저녁은 먹었어?"),
+        ("dad", 23, "아직 안 잤어?"),
     ],
 )
 def test_intro_picks_time_of_day_line_for_mom_and_dad(
