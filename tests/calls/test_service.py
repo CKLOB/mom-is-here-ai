@@ -4,7 +4,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from anthropic.types import MessageParam
@@ -336,7 +336,10 @@ def batched(sentences: list[str]) -> list[str]:
 
 
 def make_call(
-    *replies: list[str | float], language: Language = "ko", history: list[ChatTurn] | None = None
+    *replies: list[str | float],
+    language: Language = "ko",
+    history: list[ChatTurn] | None = None,
+    persona: Literal["mom", "dad"] | None = None,
 ) -> tuple[Call, list[str]]:
     """가짜 LLM·TTS를 쓰는 통화와 실제로 읽은 문장 목록. 답변 조각의 숫자는 기다리는 초다."""
     left = iter(replies)
@@ -363,7 +366,9 @@ def make_call(
         summarize=lambda system, prompt: None,
     )
     ctx = CallContext(style="gentle", history=history or [])
-    ticket = CallTicket(sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language=language)
+    ticket = CallTicket(
+        sub="u", sid="s", ctx_hash="0" * 64, exp=0, jti="j", language=language, persona=persona
+    )
     return Call(cast(Any, FakeSocket()), ctx, ticket, deps, 60), read
 
 
