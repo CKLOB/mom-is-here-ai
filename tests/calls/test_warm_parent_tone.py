@@ -71,18 +71,37 @@ def test_avoid_reactions_rule_formats_or_is_empty() -> None:
     assert rule.count("아이고.") == 1  # 되풀이되는 반응은 한 번만 넣는다
 
 
-@pytest.mark.parametrize("persona", ["mom", "dad"])
-def test_warm_persona_first_short_reaction_is_exempt_and_total_capped_at_three(
-    persona: Literal["mom", "dad"],
-) -> None:
+def test_mom_first_short_reaction_is_exempt_and_total_capped_at_three() -> None:
     reply = f"{REACTION} {COOK}"
-    call, _ = make_call([reply], persona=persona)
+    call, _ = make_call([reply], persona="mom")
     asyncio.run(call._turn("나 오늘 힘들었어", 0.0))
     assert [t for t, _ in call.said] == [
         REACTION,
         "첫번째로 쌀을 깨끗하게 씻어줘야해.",
         "두번째로 물의 양을 적당히 맞춰야돼.",
     ]
+    assert call._length_capped == 1
+
+
+def test_dad_first_short_reaction_is_exempt_but_total_capped_at_two() -> None:
+    """아빠는 엄마보다 한 문장 더 줄인다(반응 + 할 말 하나, #289)."""
+    reply = f"{REACTION} {COOK}"
+    call, _ = make_call([reply], persona="dad")
+    asyncio.run(call._turn("나 오늘 힘들었어", 0.0))
+    assert [t for t, _ in call.said] == [REACTION, "첫번째로 쌀을 깨끗하게 씻어줘야해."]
+    assert call._length_capped == 1
+
+
+def test_dad_first_sentence_over_forty_letters_stops_without_a_second_sentence() -> None:
+    """첫 문장이 이미 40자가 넘으면 둘째 문장(할 말) 없이 거기서 멈춘다(#289)."""
+    long_first = (
+        "오늘 회사에서 있었던 일을 자세히 듣고 보니까 진짜 너무 속상했겠다 그래도 걱정은 "
+        "하지 말고 마음 편히 먹어."
+    )
+    reply = f"{long_first} {COOK}"
+    call, _ = make_call([reply], persona="dad")
+    asyncio.run(call._turn("나 오늘 힘들었어", 0.0))
+    assert [t for t, _ in call.said] == [long_first]
     assert call._length_capped == 1
 
 

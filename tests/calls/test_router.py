@@ -181,11 +181,30 @@ def start(
     *,
     persona: str | None = None,
     custom_relation: str | None = None,
+    check_in: bool = False,
 ) -> str:
-    """통화를 시작하고 실제로 한 인사말을 돌려준다."""
+    """통화를 시작하고 실제로 한 인사말을 돌려준다. 기본 엄마·아빠 인사는 통화마다 무작위로
+    고르므로(#289) intro()를 따로 불러 그대로 맞춰 보지 않고, 받은 인사말이 후보 중 하나인지
+    본다."""
     ws.send_text(ctx)
-    greeting = service.intro(persona=persona, custom_relation=custom_relation, custom_voice=False)
-    assert ws.receive_bytes() == f"<{greeting}>".encode()
+    received = ws.receive_bytes().decode()
+    assert received.startswith("<") and received.endswith(">")
+    greeting = received[1:-1]
+    if not custom_relation and persona in service._FIRST_LINE_KO:
+        notice = "AI 통화라는 것만 짧게 알려줄게."
+        lines = (
+            [service._FIRST_LINE_CHECK_IN_KO[persona]]
+            if check_in
+            else service._FIRST_LINE_KO[persona]
+        )
+        assert greeting in {f"{notice} {line}" for line in lines}
+    else:
+        assert greeting == service.intro(
+            persona=persona,
+            custom_relation=custom_relation,
+            custom_voice=False,
+            check_in=check_in,
+        )
     assert ws.receive_json() == {"type": "listening"}
     return greeting
 
@@ -725,29 +744,30 @@ def test_intro_is_short_and_greets_by_relation(
     assert len(greeting) <= 40
 
 
-@pytest.mark.parametrize(
-    ("persona", "hour", "expects"),
-    [
-        ("mom", 7, "잘 잤어?"),
-        ("mom", 13, "뭐 하고 있었어?"),
-        ("mom", 19, "저녁은 먹었어?"),
-        ("mom", 23, "아직 안 잤어?"),
-        ("dad", 7, "잘 잤어?"),
-        ("dad", 13, "뭐 하고 있었어?"),
-        ("dad", 19, "저녁은 먹었어?"),
-        ("dad", 23, "아직 안 잤어?"),
-    ],
-)
-def test_intro_picks_time_of_day_line_for_mom_and_dad(
-    monkeypatch: pytest.MonkeyPatch, persona: str, hour: int, expects: str
+@pytest.mark.parametrize("persona", ["mom", "dad"])
+@pytest.mark.parametrize("hour", [7, 13, 19, 23])
+def test_intro_picks_a_short_line_for_mom_and_dad_regardless_of_hour(
+    monkeypatch: pytest.MonkeyPatch, persona: str, hour: int
 ) -> None:
-    """전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 시간대에 맞는 첫마디로 받는다."""
+    """기본 엄마·아빠 첫마디는 시간대 표가 아니라 통화마다 무작위로 고른다(#289)."""
     monkeypatch.setattr(
         service, "_now", lambda: datetime(2026, 12, 22, hour, 0, tzinfo=ZoneInfo("Asia/Seoul"))
     )
     greeting = service.intro(persona=persona, custom_relation=None, custom_voice=False)
-    assert greeting.endswith(expects)
-    assert "응, 왜" not in greeting
+    notice = "AI 통화라는 것만 짧게 알려줄게."
+    lines = service._FIRST_LINE_KO[persona]
+    assert greeting in {f"{notice} {line}" for line in lines}
+
+
+@pytest.mark.parametrize("persona", ["mom", "dad"])
+def test_intro_check_in_uses_the_fixed_check_in_line(persona: str) -> None:
+    """AI가 먼저 거는 안부 전화는 "전화했네"처럼 어색한 문구 없는 고정 인사만 쓴다(#289)."""
+    greeting = service.intro(
+        persona=persona, custom_relation=None, custom_voice=False, check_in=True
+    )
+    notice = "AI 통화라는 것만 짧게 알려줄게."
+    line = service._FIRST_LINE_CHECK_IN_KO[persona]
+    assert greeting == f"{notice} {line}"
 
 
 def test_call_context_custom_persona_enters_prompt_after_safety_and_overrides_ticket_persona(
@@ -1328,7 +1348,7 @@ def test_check_in_continues_recent_talk_without_searching_knowledge(client: Test
 
     app.dependency_overrides[get_call_deps] = lambda: replace(fakes.deps(), retrieve=retrieve)
     with connect(client, ticket(CTX_WITH_HISTORY, checkIn=True, persona="mom")) as ws:
-        start(ws, CTX_WITH_HISTORY, persona="mom")
+        start(ws, CTX_WITH_HISTORY, persona="mom", check_in=True)
         # 사용자 발화가 없는 첫 안부라 heard_at이 없어 지연 메시지가 끼지 않는다
         assert ws.receive_bytes() == "<이사는 잘 끝났어? 짐은 다 풀었고?>".encode()
         time.sleep(0.05)
@@ -1506,8 +1526,12 @@ def test_empty_history_adds_no_past_chat_to_prompt(client: TestClient) -> None:
     system = fakes.prompts[0][0]
     assert f"{service.CALL_RULE} {service.PERSONA_RULE['ko']['mom']}" in system
     assert "지난채팅" not in system
-    # 전화를 받으며 실제로 한 말을 기억하라는 메모로 끝난다(#110)
-    assert system.endswith(f'"{greeting}"라고 말했다. 기억하고 자연스럽게 이어 간다.')
+    # 전화를 받으며 실제로 한 말을 기억하라는 메모 뒤에, 기본 엄마·아빠는 방금 자기를
+    # 밝혔으니 되풀이하지 말라는 메모로 끝난다(#110, #289)
+    assert system.endswith(
+        f'"{greeting}"라고 말했다. 기억하고 자연스럽게 이어 간다.'
+        " 방금 자기를 밝혔으니 다음 답에서 '엄마야'·'아빠야'를 다시 말하지 않는다."
+    )
 
 
 @pytest.mark.parametrize(("language", "name"), [("en", "영어"), ("ja", "일본어")])

@@ -10,6 +10,7 @@
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import time
 import unicodedata
@@ -270,7 +271,7 @@ DAD_TURN_RULE = (
     "자세히·전체·처음부터 끝까지 알려 달라고 할 때만 더 길게 말해도 된다. "
     "설명문이나 상담원 말투가 아니라 가족끼리 전화할 때 쓰는 쉬운 입말로 한다. 상대가 방금 "
     "한 말을 그대로 되풀이하거나 정해진 위로를 똑같이 반복하지 않는다. "
-    "길이는 반응을 빼고 잡담 25자, 고민 35자, 생활 질문 60자 안팎이다. "
+    "길이는 반응을 빼고 잡담 20자, 고민 30자, 생활 질문 45자 안팎이다. "
     "상대를 '우리 애기', '딸', '아들'처럼 부르지 않는다."
 )
 # CALL_VOICE_EMOTION이 켜져 있고 위험하지 않은 기본 엄마·아빠 턴에만 붙인다(#286). 코드가
@@ -880,6 +881,10 @@ CHECK_IN_TIMEOUT_SECONDS = 4.0
 MAX_REPLY_FAILURES = 3
 # 재생이 끝나고 이 시간 안에 온 확정 전사까지 AI 음성의 에코인지 본다. VAD 확정이 늦게 온다
 ECHO_SECONDS = 3.0
+# is_echo·_short_echo가 8자·3자 미만이라 보지 않는 아주 짧은 말까지, 재생 중이거나 끝난 직후
+# 이 시간 안에 왔고 AI가 방금 한 말에 그대로 들어 있으면 에코로 본다(#289). ECHO_SECONDS보다
+# 훨씬 좁게 둬 그 시간 뒤에 온 진짜 짧은 대답("아직 안 잤어"의 답 "안 잤어" 등)은 살린다
+_SHORT_ECHO_GRACE_SECONDS = 0.5
 # 말을 명령으로 바꾸는 것을 기다리는 상한. 넘으면 시킨 일을 못 했다고 한다. 실제로 p50 1.3초,
 # p95 2.3초다 (#225의 실제 모델 시험)
 _PLAN_SECONDS = 4.0
@@ -948,9 +953,15 @@ _DETAILED_TURN_SENTENCE_CAP = 4
 # 잰다. 이 이하면 _SHORT_TURN_SENTENCE_CAP에 세지 않는다 - 다른 역할은 그대로
 # _SHORT_UTTERANCE_LETTERS다
 _REACTION_LETTERS = 12
-# 반응을 빼고도 답 전체가 늘어지지 않게, 기본 엄마·아빠의 한 턴에서 말하는 문장 수 상한(반응
+# 반응을 빼고도 답 전체가 늘어지지 않게, 기본 엄마의 한 턴에서 말하는 문장 수 상한(반응
 # 하나 + _SHORT_TURN_SENTENCE_CAP). "자세히" 요청에는 적용하지 않는다
 _WARM_TURN_SENTENCE_CAP = _SHORT_TURN_SENTENCE_CAP + 1
+# 기본 아빠는 아직 말이 많아(#289) 반응까지 포함해 엄마보다 한 문장 더 줄인다(반응 하나 +
+# 할 말 하나, _SHORT_TURN_SENTENCE_CAP과 같다)
+_DAD_TURN_SENTENCE_CAP = _SHORT_TURN_SENTENCE_CAP
+# 기본 아빠의 첫 문장이 이미 이 글자(공백·부호 제외)를 넘으면 둘째 문장 없이 거기서
+# 멈춘다(#289). "자세히" 요청에는 적용하지 않는다
+_DAD_FIRST_SENTENCE_MAX_LETTERS = 40
 # 되풀이를 피하려고 참고하는 기본 엄마·아빠의 최근 반응 개수
 _RECENT_REACTIONS = 3
 # 말 끝 판단(#129)을 켰을 때 STT가 발화를 확정하는 침묵
@@ -1048,23 +1059,34 @@ def _time_slot(hour: int) -> Literal["morning", "day", "evening", "night"]:
     return "night"
 
 
-# 전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 시간대에 맞는 안부로 받는다. 실기기 QA(#110)
-# 피드백: 통화 서버는 사용자 이름을 모르므로(CallContext에 이름 필드가 없다) 호칭 없이 쓴다.
-# 다른 언어는 아직 이 표가 없어 기존 방식(역할 호칭 + "여보세요?")을 그대로 쓴다
-_FIRST_LINE_KO: dict[str, dict[str, str]] = {
-    "mom": {
-        "morning": "여보세요? 어, 잘 잤어?",
-        "day": "여보세요~? 어, 뭐 하고 있었어?",
-        "evening": "여보세요? 저녁은 먹었어?",
-        "night": "여보세요? 아직 안 잤어?",
-    },
-    "dad": {
-        "morning": "어, 잘 잤어?",
-        "day": "여보세요? 어, 뭐 하고 있었어?",
-        "evening": "어, 저녁은 먹었어?",
-        "night": "어, 아직 안 잤어?",
-    },
+# 전화를 건 쪽은 엄마·아빠이므로 "응, 왜?"가 아니라 짧은 첫마디로 받는다. 통화마다 하나를
+# 무작위로 골라(#289) 매번 같은 문장을 듣지 않게 한다. 통화 서버는 사용자 이름을 모르므로
+# (CallContext에 이름 필드가 없다) 호칭 없이 쓴다. 다른 언어는 아직 이 표가 없어 기존 방식
+# (역할 호칭 + "여보세요?")을 그대로 쓴다
+_FIRST_LINE_KO: dict[str, list[str]] = {
+    "mom": [
+        "어, 그래. 엄마야.",
+        "여보세요? 어, 엄마야.",
+        "응, 엄마야. 말해 봐.",
+        "어, 엄마 여기 있어. 왜?",
+        "어, 전화했네? 엄마야.",
+    ],
+    "dad": [
+        "어, 그래. 아빠야.",
+        "여보세요? 어, 아빠야.",
+        "어, 아빠야. 말해 봐.",
+        "그래, 아빠 듣고 있어.",
+        "어, 전화 잘했어. 아빠야.",
+    ],
 }
+# AI가 먼저 거는 안부 전화(check_in)용. _FIRST_LINE_KO의 "전화했네"·"왜?"·"말해 봐" 같은
+# 말은 전화를 받은 쪽이 아니라 건 쪽에게는 어색해 고정 문장만 쓴다(#289)
+_FIRST_LINE_CHECK_IN_KO: dict[str, str] = {
+    "mom": "여보세요? 엄마야.",
+    "dad": "여보세요? 아빠야.",
+}
+# 기본 엄마·아빠(한국어)의 다음 답에서 자기소개를 되풀이하지 않게 한다(#289)
+_NO_REPEAT_GREETING_KO = " 방금 자기를 밝혔으니 다음 답에서 '엄마야'·'아빠야'를 다시 말하지 않는다."
 
 
 def intro(
@@ -1073,6 +1095,7 @@ def intro(
     custom_relation: str | None,
     custom_voice: bool,
     language: Language = "ko",
+    check_in: bool = False,
 ) -> str:
     """통화 시작 고정 안내. 실기기 QA 피드백으로 AI라는 사실만 최대한 짧게 알리고, 바로
     그 역할(엄마·아빠 등) 말투로 받는다. LLM이 만들지 않으므로 빠지지 않는다 (ADR 0003 §2).
@@ -1088,7 +1111,9 @@ def intro(
     voice = " 목소리는 합성이야." if custom_voice else ""
     notice = f"AI 통화라는 것만 짧게 알려줄게.{voice}"
     if not custom_relation and persona in _FIRST_LINE_KO:
-        line = _FIRST_LINE_KO[persona][_time_slot(_now().hour)]
+        line = (
+            _FIRST_LINE_CHECK_IN_KO[persona] if check_in else random.choice(_FIRST_LINE_KO[persona])
+        )
         return f"{notice} {line}"
     if custom_relation:
         # 형오빠·누나언니·할머니·할아버지면 시간대에 맞는 인사로 받는다. 아니면 None이라
@@ -1142,6 +1167,13 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
     h, s = _letters(heard), _letters(spoken)
     if len(h) < _ECHO_MIN_LETTERS[language]:
         return False
+    return _fuzzy_echo_match(h, s)
+
+
+def _fuzzy_echo_match(h: str, s: str) -> bool:
+    """letters만 남은 두 글자열이 거의 같은지(오류 몇 개까지 허용). h가 짧아
+    errors가 0이면(_ECHO_LETTERS_PER_ERROR 미만) 그대로 들어 있는지만 본다(#289) -
+    "엄마야"처럼 아주 짧은 말까지 이 어림 비교에 걸려 엉뚱하게 버려지지 않는다."""
     if h in s:
         return True
     errors = len(h) // _ECHO_LETTERS_PER_ERROR
@@ -1163,6 +1195,26 @@ def is_echo(heard: str, spoken: str, language: Language) -> bool:
             return False
         ends = reached
     return any(s[end - 2 : end] == h[-2:] for end in ends)
+
+
+def _word_aligned_echo(said: str, words: list[str]) -> bool:
+    """said(letters만)가 words(AI가 한 말을 낱말 단위로 letters화한 것)에서, 어떤 낱말의
+    시작과 그대로 겹치는 구간으로 들어 있는지(#289). 낱말 경계를 무시한 단순 부분 글자열
+    비교는 "hi"가 "this" 속에 우연히 들어 있는 것 같은 전혀 무관한 말까지 에코로 잘못
+    본다 - 시작 위치를 낱말 시작으로 제한해 그런 우연한 겹침을 막는다. 끝은 낱말 경계가
+    아니어도 된다: STT가 뒷말을 놓쳐 낱말 중간에서 끊긴 진짜 에코도 잡아야 한다."""
+    starts = set[int]()
+    at = 0
+    for word in words:
+        starts.add(at)
+        at += len(word)
+    spoken = "".join(words)
+    offset = spoken.find(said)
+    while offset != -1:
+        if offset in starts:
+            return True
+        offset = spoken.find(said, offset + 1)
+    return False
 
 
 # AI가 말하는 중에 들어온 짧은 맞장구·끊기 말. is_echo()는 AI 자신의 말이 그대로 돌아오는
@@ -1515,9 +1567,19 @@ class Call:
             custom_relation=custom_relation,
             custom_voice=ticket.cloned_voice,
             language=self.language,
+            check_in=ticket.check_in,
         )
         # 시스템 프롬프트의 맨 끝. 한국어 통화는 지난 채팅으로 끝난다
         self.prompt_tail = f"\n\n{_GREETING_NOTE[self.language].format(greeting=self.greeting)}"
+        if (
+            self.language == "ko"
+            and not custom_relation
+            and not self._own_speech
+            and ticket.persona in _FIRST_LINE_KO
+        ):
+            # 기본 엄마·아빠의 새 짧은 첫마디는 "엄마야"·"아빠야"로 스스로를 밝힌다(#289).
+            # 다음 답에서 되풀이하지 않게 한다
+            self.prompt_tail += _NO_REPEAT_GREETING_KO
         self.prompt_tail += self.past_chat
         if self.language != "ko":
             self.prompt_tail += f"\n\n{in_language(CALL_LANGUAGE_RULE, self.language)}"
@@ -2508,8 +2570,9 @@ class Call:
                 continue
             if CRISIS[self.language].search(text):
                 self._crisis = True
-            # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다
-            if self._echo(text):
+            # 에코에 답하면 그 답이 다시 에코가 되어 AI가 혼자 대화를 이어 간다. is_echo·
+            # _short_echo보다 짧은 말도 재생 중이거나 끝난 직후라면 본다(_narrow_echo, #289)
+            if self._echo(text) or (self._narrow_echo(text, began) and not self._must_hear(text)):
                 logger.info("AI 음성의 에코로 보이는 전사를 버린다 sid=%s", self.ticket.sid)
                 self._keep_deadline("에코")
                 continue
@@ -2630,6 +2693,25 @@ class Call:
         않는다."""
         said = _letters(text)
         return len(said) >= 3 and self._echo_window() and said in _letters(" ".join(self.spoken))
+
+    def _narrow_echo(self, text: str, began: float) -> bool:
+        """재생 중이거나 끝난 직후 _SHORT_ECHO_GRACE_SECONDS 안에 시작된 짧은 말이 AI가 방금
+        한 말과 거의 같은지(#289). is_echo가 _ECHO_MIN_LETTERS보다 짧아 보지 않는 전사만
+        본다 - 짧은 인사말·답 일부("아직 안 잤어?", "짧게 알려줄게")가 사용자 말로 처리되던
+        문제를 잡는다. 긴 말은 is_echo·ECHO_SECONDS 쪽에 맡긴다: 그쪽이 테스트마다 조정하는
+        시간(ECHO_SECONDS)을 따르고, 이 좁은 창(_SHORT_ECHO_GRACE_SECONDS)은 그보다 훨씬
+        좁아 긴 말에 적용하면 ECHO_SECONDS를 짧게 둔 경우와 어긋난다. _word_aligned_echo로
+        낱말 경계에서 시작하는 겹침만 보므로, "hi"가 "this" 속에 우연히 들어 있는 것 같은
+        무관한 말까지 버리지 않는다."""
+        said = _letters(text)
+        if (
+            not said
+            or len(said) >= _ECHO_MIN_LETTERS[self.language]
+            or began > self.playing_until + _SHORT_ECHO_GRACE_SECONDS
+        ):
+            return False
+        words = [_letters(word) for word in " ".join(self.spoken).split()]
+        return _word_aligned_echo(said, words)
 
     def _awaiting(self) -> str:
         """지금 하는 말이 답이 될 수 있는 확인. 그 뒤에 다른 소리(침묵 안내 등)를 냈으면 없다."""
@@ -3682,13 +3764,18 @@ class Call:
                 )
                 # 기본 엄마·아빠는 짧은 반응(_REACTION_LETTERS자 이하) 첫 문장을 countable_said에
                 # 안 세어 바로 끊기지 않게 하되(#278, #281), "자세히" 요청에는 적용하지 않고 그
-                # 상한을 그대로 둔다. 반응까지 합쳐도 답 전체는 _WARM_TURN_SENTENCE_CAP을 넘지
-                # 않는다
+                # 상한을 그대로 둔다. 반응까지 합쳐도 답 전체는 warm_turn_cap을 넘지 않는다 -
+                # 아빠는 엄마보다 한 문장 더 줄인다(#289)
                 reaction_exempt = (
                     capped
                     and sentence_cap == _SHORT_TURN_SENTENCE_CAP
                     and self.ticket.persona in ("mom", "dad")
                     and not self._own_speech
+                )
+                warm_turn_cap = (
+                    _DAD_TURN_SENTENCE_CAP
+                    if self.ticket.persona == "dad"
+                    else _WARM_TURN_SENTENCE_CAP
                 )
                 countable_said = 0
                 total_said = 0
@@ -3755,8 +3842,8 @@ class Call:
                                 length_capped = True
                                 stop = True
                                 break
-                            if reaction_exempt and total_said >= _WARM_TURN_SENTENCE_CAP:
-                                # 반응까지 합친 기본 엄마·아빠의 총 문장 상한(#278, #281)
+                            if reaction_exempt and total_said >= warm_turn_cap:
+                                # 반응까지 합친 기본 엄마·아빠의 총 문장 상한(#278, #281, #289)
                                 length_capped = True
                                 stop = True
                                 break
@@ -3798,6 +3885,18 @@ class Call:
                             )
                             if _speakable_length(cleaned) > threshold:
                                 countable_said += 1
+                            if (
+                                capped
+                                and sentence_cap == _SHORT_TURN_SENTENCE_CAP
+                                and self.ticket.persona == "dad"
+                                and not self._own_speech
+                                and total_said == 1
+                                and _speakable_length(cleaned) > _DAD_FIRST_SENTENCE_MAX_LETTERS
+                            ):
+                                # 기본 아빠의 첫 문장이 이미 길면 둘째 문장 없이 멈춘다(#289)
+                                length_capped = True
+                                stop = True
+                                break
                         if stop:
                             break
                         self._left = rest_local
@@ -3815,9 +3914,7 @@ class Call:
                 # done으로 안 끊기고 끝까지 남은 마지막 문장(rest_local)도 상한을 본다 - 공백
                 # 없이 끝나 split_sentences가 아직 안 끊어낸 문장이라 위 for 루프를 거치지 않는다
                 length_capped = length_capped or (capped and countable_said >= sentence_cap)
-                length_capped = length_capped or (
-                    reaction_exempt and total_said >= _WARM_TURN_SENTENCE_CAP
-                )
+                length_capped = length_capped or (reaction_exempt and total_said >= warm_turn_cap)
                 if length_capped:
                     self._length_capped += 1
                     logger.info("통화 답변을 길이 제한으로 줄였다 sid=%s", self.ticket.sid)
