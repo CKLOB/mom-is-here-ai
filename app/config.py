@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     # 실시간 통화(AI-06)는 지연 우선 모델을 쓴다 (ADR 0003 §3)
     realtime_stt_model: str = "scribe_v2_realtime"
     call_tts_model: str = "eleven_flash_v2_5"
+    # 기본 엄마·아빠(한국어)의 답에 웃음·따뜻함·부드럽고 차분함 오디오 태그를 가끔 넣는다
+    # (#286). CALL_TTS_MODEL이 Flash뿐이거나(open_dialogue 없음) Dialogue 연결이 실패해
+    # Flash로 넘어간 턴에는 꺼도 켜도 적용되지 않는다 - 태그는 Flash가 그대로 읽어 버린다
+    call_voice_emotion: bool = False
     # 말이 끝났다고 보는 침묵 시간(초). 비우면 보내지 않아 제공자 기본값(1.5초)을 쓴다.
     # 너무 짧으면 천천히 말하는 사용자의 말이 끊긴다. 값 고르기는 docs/bench, 범위는 제공자 문서:
     # https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies
