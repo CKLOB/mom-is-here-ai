@@ -188,7 +188,7 @@ def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
 
 
 def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:
-    leaked = "순서가 있는 일은 여러 단계를 이어 말하거나 체크리스트로 정리하지 않는다."
+    leaked = "재료나 상황을 먼저 묻지 않는다."
     assert leaked in SHORT_TURN_RULE
     call, seen, read = leak_call(leaked, "김치부터 볶아.")
     asyncio.run(call._turn(NORMAL["ko"], 0.0))

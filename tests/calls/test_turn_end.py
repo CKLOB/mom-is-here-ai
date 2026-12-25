@@ -277,7 +277,11 @@ def talk(
 
         class Socket:
             async def send_bytes(self, data: bytes) -> None:
-                result.heard_at.append(round(loop.time() - began, 2))
+                # 재생 버퍼링(#273)으로 한 문장이 여러 조각으로 나뉘어 올 수 있다. 같은 시각에
+                # 온 조각은 앱이 소리를 새로 듣기 시작한 게 아니므로 한 번만 남긴다
+                now = round(loop.time() - began, 2)
+                if not result.heard_at or result.heard_at[-1] != now:
+                    result.heard_at.append(now)
 
             async def send_text(self, data: str) -> None:
                 result.sent.append(json.loads(data))
