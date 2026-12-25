@@ -172,6 +172,8 @@ class CallDeps:
     # AI가 말하는 중에 온 새 말에 멈추고 답한다 (#130). 끄면 모아 뒀다가 말이 끝난 뒤 답한다.
     # 위급한 말에는 이 값과 상관없이 멈춘다
     barge_in: bool = False
+    # 기본 엄마·아빠 한국어 통화에 오디오 태그로 감정을 가끔 넣는다 (#286)
+    voice_emotion: bool = False
     # finished가 판단하는 동안 답을 미리 만든다 (#218). 끝났다고 하기 전에는 소리로 내지 않는다
     early: bool = False
     # 규칙이 새 말로 본 말이 정말 AI의 말을 가로채려는 말인지 판단한다 (#219). finished와 함께
@@ -271,6 +273,17 @@ DAD_TURN_RULE = (
     "길이는 반응을 빼고 잡담 25자, 고민 35자, 생활 질문 60자 안팎이다. "
     "상대를 '우리 애기', '딸', '아들'처럼 부르지 않는다."
 )
+# CALL_VOICE_EMOTION이 켜져 있고 위험하지 않은 기본 엄마·아빠 턴에만 붙인다(#286). 코드가
+# 허용 목록·빈도를 한 번 더 막으므로(_extract_emotion_tag, generate_once) 모델이 못
+# 지켜도 안전하다. 대괄호 태그는 합성 지시일 뿐 대사가 아니라고 분명히 밝힌다
+VOICE_EMOTION_RULE = (
+    "[목소리 감정] 답 맨 앞에 다음 셋 가운데 하나만, 어울릴 때만 대괄호로 붙인다: [laughs], "
+    "[warmly], [softly]. 이 대괄호는 네가 소리 낼 말이 아니라 합성기에게 주는 지시다. "
+    "대부분의 답에는 아무것도 붙이지 않는다. 좋은 일이나 장난스러운 말에만 [laughs]를 붙인다. "
+    "속상하거나 걱정하는 말에는 [softly]를, 다정하게 감싸듯 말할 때는 [warmly]를 붙인다. "
+    "한 답에 하나만 붙이고, 이 셋 말고 다른 대괄호 지시(울음·한숨·속삭임·소리 지르기 등)는 "
+    "쓰지 않는다."
+)
 # 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다. 유출 검사 corpus(rules_text)에는 넣지
 # 않는다. 두 규칙의 제목은 _META가 거르는 이름이라 제목을 읽는 유출은 그래도 걸린다
 DANGER_RULE = (
@@ -350,6 +363,31 @@ def clean_or_none(sentence: str, rules: str) -> str | None:
             if copied / len(said) >= 0.7:
                 return None
     return sentence or None
+
+
+# 합성에 쓸 수 있는 오디오 태그 이름(대괄호 없이, #286). ElevenLabs v3·v4의 자유 형식
+# 지시라 철자가 비슷해도 되지만, 허용 목록 밖은 모두 지운다
+_EMOTION_TAGS = frozenset({"laughs", "warmly", "softly"})
+# 영문 오디오 태그만 본다. 한글 대괄호([역할]·[말하는 법] 등)는 _META가 유출로 거르는
+# 몫이라 여기서 건드리면 그 검사가 못 본다(#120, #286)
+_BRACKET_TAG = re.compile(r"\[([A-Za-z][A-Za-z ]{0,29})\]")
+
+
+def _extract_emotion_tag(sentence: str) -> tuple[str, str | None]:
+    """문장에서 영문 대괄호 지시를 모두 지운 말과, 그 가운데 허용된 첫 태그(#286). 유출
+    검사·기록·길이 계산은 모두 이 함수가 돌려준 말(태그 없이)만 본다 - clean_or_none보다
+    먼저 불러야 "laughs" 같은 낱말이 규칙 corpus와 우연히 겹쳐도 유출로 안 걸린다."""
+    found: str | None = None
+
+    def strip_tag(match: re.Match[str]) -> str:
+        nonlocal found
+        name = match.group(1).strip().lower()
+        if found is None and name in _EMOTION_TAGS:
+            found = f"[{name}]"
+        return ""
+
+    cleaned = re.sub(r"\s+", " ", _BRACKET_TAG.sub(strip_tag, sentence)).strip()
+    return cleaned, found
 
 
 # 티켓 persona별 말투 지시(#120 후속). 대사 예시("사용자: … / 너: …")를 넣었더니 모델이
@@ -724,6 +762,42 @@ CRISIS_WAIT: dict[Language, str] = {
     "en": "It's okay, take your time.",
     "ja": "大丈夫、ゆっくりでいいよ。",
 }
+# 작별 인사로 통화를 끝낼 때 읽는 고정 문장(#284). 한국어 통화에만 적용하고, 역할과 상관없이
+# 시간대만 본다. 끝나기 전 마지막 말이라 새 질문·조언은 붙이지 않는다
+FAREWELL_KO: dict[str, str] = {
+    "morning": "그래, 또 통화하자. 끊을게.",
+    "day": "그래, 또 통화하자. 끊을게.",
+    "evening": "그래, 또 통화하자. 끊을게.",
+    "night": "그래, 잘 자. 끊을게.",
+}
+# 작별 뜻이 분명한 말(#284). 애매하면 끊지 않는 쪽이 나아 좁게 잡는다 - 문장 끝(또는 전체)이
+# 이 가운데 하나와 겹쳐야 한다
+_FAREWELL_CUE = re.compile(
+    r"끊을게[.!~]?$|끊는다[.!~]?$|끊자[.!~]?$|끊어야\s*(?:겠|해|돼)|"
+    r"(?:나중에|다음에|또)\s*(?:다시\s*)?전화(?:할게|하자|할께)|"
+    r"잘\s*자[,.]?\s*끊어|"
+    r"^(?:그럼\s*)?들어갈게[.!~]?$|^들어가[.!~]?$"
+)
+# 작별처럼 보여도 아닌 흔한 경우(#284) - 끊는 대상이 전화가 아니거나 이미 일어난 일이다
+_NOT_FAREWELL = re.compile(r"가스|술|끊(?:겼|겨|긴)|끊어\s*버|끊지\s*마|끊어도\s*(?:돼|되)")
+# 작별과 함께 다른 부탁이 있으면 부탁부터 처리한다(#284) - 부탁이 섞였으면 끊지 않는다
+_FAREWELL_REQUEST = re.compile(r"줘|부탁|해\s*주라|해줄래|줄래\?|해도\s*돼")
+
+
+def is_farewell(text: str, language: Language) -> bool:
+    """작별 인사로 통화를 끝내도 될 만큼 뜻이 분명한 말인지(#284). 한국어 통화에만 적용하고,
+    다른 뜻·부정·물음·부탁이 섞였거나 애매하면 끝내지 않는다. 부분 전사가 아니라 확정된 말만
+    넘겨야 한다."""
+    if language != "ko":
+        return False
+    plain = text.strip()
+    if not plain or "?" in plain:
+        return False
+    if _NOT_FAREWELL.search(plain) or _FAREWELL_REQUEST.search(plain):
+        return False
+    return _FAREWELL_CUE.search(plain) is not None
+
+
 # 통화 시작에 실제로 한 인사말을 시스템 프롬프트에 남긴다. 그러지 않으면 "뭐 해?"라고 전화를
 # 받아 놓고 바로 다음 답에서 그 말을 한 적 없는 것처럼 군다(#110)
 _GREETING_NOTE: dict[Language, str] = {
@@ -792,6 +866,7 @@ CACHEABLE_FIXED_TEXTS: frozenset[str] = frozenset(
         *SILENCE_PROMPT.values(),
         *SILENCE_END.values(),
         *CRISIS_WAIT.values(),
+        *FAREWELL_KO.values(),
         *CHECK_IN.values(),
         *_NOTICES,
         *CHECK_APP_LINE.values(),
@@ -848,6 +923,9 @@ _MAX_SILENCE_PROMPTS = 1
 # 생활 질문에서 끊어서 안내한 직후 한 번만 침묵 허용 시간을 늘린다("거기까지 하고 말해 줘" 등).
 # 기본 침묵 허용(_SILENCE_PROMPT_SECONDS)보다 넉넉해야 실제로 "늘어난" 시간이 된다
 _SILENCE_GRACE_SECONDS = 210.0
+# 작별 인사를 들려준 뒤 다시 말이 없으면 끊기까지 기다리는 짧은 시간(#284). 인사 도중이나
+# 직후에 다시 말하면 평소처럼 끼어들기로 받아 이 기다림은 적용되지 않는다
+_FAREWELL_GRACE_SECONDS = 2.0
 _WAIT_FOR_TASK: dict[Language, re.Pattern[str]] = {
     "ko": re.compile(r"(?:하고|되면|끝나면|마치면)\s*(?:말해|알려|불러)"),
     "en": re.compile(r"(?:let me know|tell me|call me)\s+(?:when|once)"),
@@ -1283,6 +1361,10 @@ class _Silent(Exception):
     """오래 응답이 없어 통화를 끝낸다."""
 
 
+class _Farewell(Exception):
+    """작별 인사를 들려준 뒤 잠깐 기다렸고, 다시 말이 없어 통화를 끝낸다(#284)."""
+
+
 class _Made(NamedTuple):
     """답변 생성에 넘길 것과 그 근거."""
 
@@ -1559,6 +1641,9 @@ class Call:
         # 침묵 안내를 몇 번 했는지. 사용자가 다시 말하거나 AI가 새로 답하면(_turn) 0으로
         # 되돌아간다 - 그래야 안내 뒤에도 전처럼 완전한 침묵 시간을 다시 기다린다
         self._silence_prompts = 0
+        # 작별 인사를 들려줬는지(#284). _silence_watch가 이 뒤로는 _FAREWELL_GRACE_SECONDS만
+        # 기다리고 끝낸다. 새 턴이 시작되면(_start·_answer_held) 다시 False로 돌아간다
+        self._farewell_pending = False
         # 첫 소리를 못 받고 실패한 문장들에 쓴 시간. 실패하면 통화를 닫거나 안전 문장만 더 말하고
         # 닫으므로 되돌리지 않는다
         self._tts_failed_seconds = 0.0
@@ -1567,6 +1652,9 @@ class Call:
         self._tts_underrun_ms = 0
         # 한국어 일반 답변을 문장 수 제한으로 줄인 횟수. 통화가 끝나면 로그로 한 번 남긴다 (#276)
         self._length_capped = 0
+        # 가장 최근에 실제로 들려준 답이 오디오 태그를 썼는지(#286). 연달아 두 번 쓰지 않으려고
+        # 이번 턴 시작할 때 읽고 바로 False로 되돌린다 - 실제로 쓰면 flush가 다시 True로 둔다
+        self._emotion_last_turn = False
         # 이번 _turn() 동안 이어 쓰는 Text to Dialogue 연결(#273). 없으면 아직 안 열었거나 Flash로
         # 넘어간 상태다. 끼어들면 바로 버린다(_interrupt)
         self._dialogue: DialogueSession | None = None
@@ -1737,6 +1825,9 @@ class Call:
             logger.info("오랜 침묵으로 통화를 끝낸다 sid=%s", self.ticket.sid)
             async for pcm in self._paced(self._speak_safely(SILENCE_END[self.language])):
                 await self._play(pcm)
+        except* _Farewell:
+            # 작별 인사는 이미 들려줬다(_farewell). 새로 말할 것은 없다
+            logger.info("작별 인사로 통화를 끝낸다 sid=%s", self.ticket.sid)
         if self._tts_underruns:
             logger.info(
                 "통화 음성 전송이 바닥난 횟수 sid=%s 횟수=%d 멈춤합=%dms",
@@ -1819,6 +1910,12 @@ class Call:
             if self.muted or self._speaking() or self._held or self._cut_in:
                 continue
             idle = self._idle_seconds()
+            if self._farewell_pending:
+                # 작별 인사를 들려줬다(#284). 평소 침묵 기준보다 짧게만 기다리고 끝낸다 - 다시
+                # 말했으면 끼어들기가 이미 새 턴을 시작해 _farewell_pending이 꺼졌을 것이다
+                if idle >= _FAREWELL_GRACE_SECONDS:
+                    raise _Farewell
+                continue
             if self._silence_prompts < _MAX_SILENCE_PROMPTS:
                 threshold = (
                     _SILENCE_GRACE_SECONDS if self._silence_grace else _SILENCE_PROMPT_SECONDS
@@ -2010,13 +2107,15 @@ class Call:
         now = time.perf_counter()
         self.playing_until = max(now, self.playing_until) + len(pcm) / _BYTES_PER_SECOND
 
-    async def _utter(self, sentence: str) -> AsyncGenerator[None]:
+    async def _utter(self, sentence: str, *, record: str | None = None) -> AsyncGenerator[None]:
         """문장을 음성으로 보낸다. 조각을 보낼 때마다 넘겨준다. 답의 첫 소리는 사용자가 말하는
-        중이면 기다린다."""
+        중이면 기다린다. record가 있으면 self.spoken·self.said에는 sentence 대신 record를
+        남긴다(#286) - 오디오 태그가 붙은 합성 요청과 기록할 말이 다를 때 쓴다."""
         if not self._echo_window():  # 앞서 한 말의 에코는 더 오지 않는다
             self.spoken.clear()
-        self.spoken.append(sentence)
-        guarded = sentence in SAFETY_LINES
+        recorded = record if record is not None else sentence
+        self.spoken.append(recorded)
+        guarded = recorded in SAFETY_LINES
         if guarded:
             if not self._guarded():
                 self._guard_from = max(time.perf_counter(), self.playing_until)
@@ -2032,7 +2131,7 @@ class Call:
         finally:
             if guarded:
                 self._guard_until = self.playing_until
-        self.said.append((sentence, self.playing_until))
+        self.said.append((recorded, self.playing_until))
 
     async def _tts(self, sentence: str, guarded: bool) -> AsyncIterator[bytes]:
         """문장 하나의 PCM 원천(#273). CALL_TTS_MODEL이 v3·v4면 Text to Dialogue 연결로 이어
@@ -2597,7 +2696,12 @@ class Call:
         self._stop_waiting()
         # 태스크가 시작하기 전에 끊겨도 이 말을 잃지 않는다
         self._question, self._audible, self._unsure = text[:2000], False, False
-        self.turn = self.group.create_task(self._turn(text, heard_at))
+        # 새 턴이니 앞서 작별 인사를 들려줬어도 취소한다(#284) - 이어서 듣는다
+        self._farewell_pending = False
+        if self._should_end_on(text):
+            self.turn = self.group.create_task(self._farewell(text))
+        else:
+            self.turn = self.group.create_task(self._turn(text, heard_at))
 
     def _hold(self, text: str) -> None:
         """확정 전사를 모아 두고 말이 끝났는지 묻는다. 덜 끝났으면 침묵이 모두 합쳐
@@ -2647,10 +2751,43 @@ class Call:
         self._held = self._cut_in = ""
         self._forget_stopped()
         self._unsure = unsure
+        # 새 턴이니 앞서 작별 인사를 들려줬어도 취소한다(#284) - 이어서 듣는다
+        self._farewell_pending = False
         # 새 태스크를 만들면 시작 전에 통화가 끝날 때 이 말이 기록에서 빠진다. 이 태스크가 턴이 된다
         self.turn, self._holding = self._holding, None
+        if self._should_end_on(text):
+            await self._farewell(text)
+            return
         # 지연은 마지막 확정 전사부터 잰다. 판단과 보류로 기다린 시간이 들어간다
         await self._turn(text, self._held_at)
+
+    def _should_end_on(self, text: str) -> bool:
+        """작별 인사로 통화를 끝내도 되는지(#284). 안전·확인·앱에 시킨 일이 걸려 있으면
+        끝내지 않는다 - 애매할 때 끝내는 쪽이 더 나쁘다."""
+        if not text.strip() or self._crisis or self._untold or self._awaiting():
+            return False
+        if self._acting is not None and not self._acting.done():
+            return False
+        turns = [*self.ctx.history, *self.history, ChatTurn(role="user", content=text[:2000])]
+        if has_danger(turns) or has_self_harm(turns):
+            return False
+        return is_farewell(text, self.language)
+
+    async def _farewell(self, text: str) -> None:
+        """작별 인사에 역할과 상관없이 짧게 받고, 통화를 끝낼 준비를 한다(#284). 턴을 만들지
+        않고 고정 문장만 들려줘 평소처럼 self.turn 취소로 끼어들기를 받는다. 합성이 실패해도
+        통화가 열린 채 남지 않게 끝낼 준비는 그대로 한다."""
+        self._record_said()
+        self.history.append(ChatTurn(role="user", content=text[:2000]))
+        line = FAREWELL_KO[_time_slot(_now().hour)]
+        try:
+            async for pcm in self._paced(self._speak_safely(line)):
+                await self._play(pcm)
+        except Exception:
+            logger.warning("작별 인사 합성에 실패했다 sid=%s", self.ticket.sid, exc_info=True)
+        self.history.append(ChatTurn(role="assistant", content=line))
+        await self._play_out()
+        self._farewell_pending = True
 
     def _draft_answer(self) -> None:
         """말이 끝났는지 판단하는 동안 보류한 말의 답을 미리 만든다. 앞서 만들던 답은 버린다. 부분
@@ -2981,6 +3118,19 @@ class Call:
             language=self.language,
         )
 
+    def _emotion_eligible(self, *, danger: bool, check_in: bool) -> bool:
+        """오디오 태그를 써도 되는 턴인지(#286). 기본 엄마·아빠의 한국어 턴이고, 위험·안부가
+        아니고, 바로 앞 답이 이미 태그를 썼으면 안 된다."""
+        return (
+            self.deps.voice_emotion
+            and self.language == "ko"
+            and self.ticket.persona in ("mom", "dad")
+            and not self._own_speech
+            and not danger
+            and not check_in
+            and not self._emotion_last_turn
+        )
+
     async def _prepare(
         self, req: ChatRequest, past: Sequence[ChatTurn], was_cut: bool, *, check_in: bool = False
     ) -> _Made:
@@ -3035,7 +3185,12 @@ class Call:
             self.deps.can_change_on_phone if self._can_use_phone else self.deps.can_change
         )
         can_change = rule_of_changes if changes else ""
-        rules = [f"{CALL_RULE}{persona}", rule, avoid, cut_rule, no_changes, can_change]
+        emotion = (
+            VOICE_EMOTION_RULE
+            if self._emotion_eligible(danger=rule == DANGER_RULE, check_in=check_in)
+            else ""
+        )
+        rules = [f"{CALL_RULE}{persona}", rule, avoid, cut_rule, no_changes, can_change, emotion]
         rules += [CALL_SCOPE_RULE, ANSWER_RULE]
         system = "\n\n".join([system, *filter(None, rules)])
         if can_change and self._done:
@@ -3197,6 +3352,9 @@ class Call:
             self._asked, self._echoed = "", False
 
             batch = ""
+            # 다음 flush가 합성할 때만 batch 앞에 붙일 오디오 태그(#286). 기록에는 들어가지
+            # 않는다 - batch·pieces와 달리 clean_or_none 등을 거치지 않는다
+            emotion_tag = ""
             # batch를 이루는 원래 문장들. 끼어들기로 중간에 잘려도 실제로 들은 문장만
             # self.said에 남게, 묶음의 재생 시간을 문장 글자 수 비례로 나눠 되돌린다
             pieces: list[str] = []
@@ -3226,15 +3384,23 @@ class Call:
 
             async def flush(*, force: bool, early: dict[str, int] = early) -> None:
                 """배치된 문장을 묶어 한 번에 음성으로 보낸다. 가드는 이미 문장마다 거쳤다.
-                공백·부호를 뺀 글자가 least보다 적으면(force가 아니면) 다음 문장과 더 묶는다."""
-                nonlocal heard_at, batch, pieces, least, stages
+                공백·부호를 뺀 글자가 least보다 적으면(force가 아니면) 다음 문장과 더 묶는다.
+                오디오 태그는 Text to Dialogue(v4 Turbo)로 보낼 때만 앞에 붙인다(#286) - Flash로
+                넘어갔으면 글자 그대로 읽어 버리니 반드시 뗀다. 기록(self.said)은 always 태그
+                없는 sentence만 본다."""
+                nonlocal heard_at, batch, pieces, least, stages, emotion_tag
                 if not batch or (not force and _speakable_length(batch) < least):
                     return
                 mark("합성시작")
                 least = _TTS_BATCH_MIN_LETTERS
                 sentence, said_pieces, batch, pieces = batch, pieces, "", []
+                tag, emotion_tag = emotion_tag, ""
+                dialogue_active = bool(self.deps.open_dialogue) and self._dialogue_ok
+                speak_text = f"{tag} {sentence}" if tag and dialogue_active else sentence
+                if tag and dialogue_active:
+                    self._emotion_last_turn = True
                 before = self.playing_until
-                async for _ in self._utter(sentence):
+                async for _ in self._utter(speak_text, record=sentence):
                     if heard_at:
                         ms = round((time.perf_counter() - heard_at) * 1000)
                         heard_at = 0.0
@@ -3253,13 +3419,15 @@ class Call:
                         entries.append((piece, before + span * done / total))
                     self.said[-1:] = entries
 
-            async def say(sentence: str) -> bool:
+            async def say(sentence: str, *, tag: str | None = None) -> bool:
                 """마크다운 제거 뒤 가드를 거친다. 통과하면 다음 문장과 묶일 수 있게 배치에
                 더한다(flush의 최소 글자 수 이상 모이거나, 스트림 조각이 늦게 오거나, 답이
                 끝나면 flush가 합성한다). 걸리면 쌓여 있던 배치는 그대로 들려주고, 대체 문장은
                 뒷 문장과 묶이지 않게 따로 바로 합성한다. 고정 안전 문장(SAFETY_LINES)도
-                끼어들기 가드가 정확한 문자열로만 맞춰보게 묶지 않고 따로 바로 합성한다."""
-                nonlocal batch, pieces
+                끼어들기 가드가 정확한 문자열로만 맞춰보게 묶지 않고 따로 바로 합성한다.
+                tag가 있으면 이 문장이 들어갈 배치를 합성할 때만 앞에 붙인다(#286) - 기록·
+                길이 계산은 이미 뗀 sentence만 본다."""
+                nonlocal batch, pieces, emotion_tag
                 sentence = chat.strip_markdown(sentence).strip()
                 if not sentence:
                     return True
@@ -3279,7 +3447,8 @@ class Call:
                     logger.warning("통화 답변 문장이 가드에 걸려 대체 문장으로 바꾼다")
                     self._script.append(FALLBACK[self.language])
                     await flush(force=True)
-                    batch, pieces = FALLBACK[self.language], [FALLBACK[self.language]]
+                    fallback = FALLBACK[self.language]
+                    batch, pieces, emotion_tag = fallback, [fallback], ""
                     await flush(force=True)
                     return False
                 if _WAIT_FOR_TASK[self.language].search(sentence):
@@ -3287,9 +3456,11 @@ class Call:
                 self._script.append(sentence)
                 if sentence in SAFETY_LINES:
                     await flush(force=True)
-                    batch, pieces = sentence, [sentence]
+                    batch, pieces, emotion_tag = sentence, [sentence], ""
                     await flush(force=True)
                 else:
+                    if tag and not emotion_tag:
+                        emotion_tag = tag
                     batch = f"{batch} {sentence}" if batch else sentence
                     pieces.append(sentence)
                     await flush(force=False)
@@ -3522,6 +3693,12 @@ class Call:
                 countable_said = 0
                 total_said = 0
                 length_capped = False
+                # 오디오 태그 한 번(#286). 바로 앞 턴이 썼으면(self._emotion_last_turn) 이번
+                # 턴은 자격이 없다 - 바로 False로 되돌려 실제로 쓰면 flush가 다시 켠다
+                emotion_eligible = self._emotion_eligible(danger=danger, check_in=check_in)
+                self._emotion_last_turn = False
+                tag_claimed = False
+                pending_tag: str | None = None
 
                 def vetted(candidate: str) -> str | None:
                     """외국어·코드 조각을 지우고 119·112·109를 숫자로 고친 문장. 남는 말이 없거나,
@@ -3584,6 +3761,11 @@ class Call:
                                 stop = True
                                 break
                             self._left = "\n".join([*done[i:], rest_local])
+                            # 대괄호 오디오 태그는 유출 검사·기록·길이 계산에 들어가기 전에
+                            # 뗀다(#286) - "laughs" 같은 낱말이 규칙 corpus와 겹쳐도 안전하다
+                            sentence, found_tag = _extract_emotion_tag(sentence)
+                            if found_tag and pending_tag is None:
+                                pending_tag = found_tag
                             # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는
                             # 안내가 올 수 있다
                             if (numbered := vetted(sentence)) is None:
@@ -3601,7 +3783,10 @@ class Call:
                                 break
                             # say()는 가드에 걸려도(ok=False) 대체 문장을 실제로 말한다
                             said_any = True
-                            if not await say(cleaned):
+                            tag = pending_tag if emotion_eligible and not tag_claimed else None
+                            if tag:
+                                tag_claimed, pending_tag = True, None
+                            if not await say(cleaned, tag=tag):
                                 guard_blocked = True
                                 self._end_script()
                                 stop = True
@@ -3642,16 +3827,23 @@ class Call:
                     not had_failure
                     and not (leaked_before or leaked_after or guard_blocked or length_capped)
                     and rest_local.strip()
-                    and (numbered := vetted(rest_local)) is not None
                 ):
-                    cleaned = filtered(numbered)
-                    if cleaned is None:
-                        leaked_after = leaked_after or said_any
-                        leaked_before = leaked_before or not said_any
-                    else:
-                        said_any = True
-                        if not await say(cleaned):
-                            guard_blocked = True
+                    # 공백 없이 끝나 위 for 루프를 거치지 않은 문장이라 태그를 여기서도 뗀다(#286)
+                    rest_local, found_tag = _extract_emotion_tag(rest_local)
+                    if found_tag and pending_tag is None:
+                        pending_tag = found_tag
+                    if (numbered := vetted(rest_local)) is not None:
+                        cleaned = filtered(numbered)
+                        if cleaned is None:
+                            leaked_after = leaked_after or said_any
+                            leaked_before = leaked_before or not said_any
+                        else:
+                            said_any = True
+                            tag = pending_tag if emotion_eligible and not tag_claimed else None
+                            if tag:
+                                tag_claimed, pending_tag = True, None
+                            if not await say(cleaned, tag=tag):
+                                guard_blocked = True
                 # 답(이번 시도)이 끝났으니 20자가 안 돼도 남은 배치를 들려준다
                 await flush(force=True)
                 return said_any, leaked_before, leaked_after, had_failure
