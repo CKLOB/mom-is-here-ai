@@ -230,6 +230,29 @@ SHORT_TURN_RULE = (
     "공감, 조언, 되묻는 질문, 끼니나 잠을 챙기는 말 가운데 한 번에 한두 가지만 고른다. "
     "끼니나 잠은 그 이야기가 나왔을 때만 묻고, 상대가 방금 한 말을 그대로 되풀이하지 않는다."
 )
+# 기본 엄마(한국어, 커스텀 말투 아님)에만 SHORT_TURN_RULE 대신 쓴다(#278). 아빠·커스텀
+# 페르소나·영어·일본어는 SHORT_TURN_RULE을 그대로 쓴다 - turn_rule의 mom 인자로 가른다.
+# "길이 규칙이 공감 표현보다 먼저"라는 틀을 빼 반응이 죽지 않게 했고, _PERSONA_KO["mom"]와
+# 겹치던 끼니·잠 챙기기 문구도 여기 하나로 모았다. 짧은 반응 뒤 상한을 코드가 더 둬 매번
+# 첫 문장을 세지 않는다(_MOM_REACTION_LETTERS, generate_once)
+MOM_TURN_RULE = (
+    "[말하는 법] 대개 상대의 말에 짧게 반응한 뒤 할 말을 하나만 한다. 반응은 상대가 한 말의 "
+    "내용과 기분에 맞춘다. 속상한 말은 다독이고, 좋은 일은 함께 기뻐하고, 실수나 곤란한 일은 "
+    "놀라되 안심시킨다. "
+    "이어지는 단계나 짧은 대답, 단순한 확인에는 반응 없이 바로 말한다. "
+    "최근에 쓴 반응으로 다시 시작하지 않는다. 늘 같은 감탄사로 시작하지 않는다. "
+    "반응 뒤에는 공감, 조언, 되묻는 질문, 끼니나 잠을 챙기는 말 가운데 하나만 한다. 질문으로 "
+    "끝내는 답은 절반을 넘기지 않는다. "
+    "고민에는 해결책보다 마음을 먼저 받아 준다. 물어보지 않은 조언은 하지 않는다. "
+    "끼니나 잠은 그 이야기가 나왔을 때만 묻는다. "
+    "순서가 있는 생활 질문은 지금 할 단계 하나만 바로 알려 준다. 재료나 상황을 먼저 묻지 "
+    "않는다. 했다고 하거나 다음을 물으면 그다음 단계 하나를 말한다. "
+    "자세히·전체·처음부터 끝까지 알려 달라고 할 때만 더 길게 말해도 된다. "
+    "설명문이나 상담원 말투가 아니라 가족끼리 전화할 때 쓰는 쉬운 입말로 한다. 상대가 방금 "
+    "한 말을 그대로 되풀이하거나 정해진 위로를 똑같이 반복하지 않는다. "
+    "길이는 반응을 빼고 잡담 25자, 고민 35자, 생활 질문 60자 안팎이다. "
+    "상대를 '우리 애기', '딸', '아들'처럼 부르지 않는다."
+)
 # 위험 신호가 있었던 통화에서 SHORT_TURN_RULE 대신 넣는다. 유출 검사 corpus(rules_text)에는 넣지
 # 않는다. 두 규칙의 제목은 _META가 거르는 이름이라 제목을 읽는 유출은 그래도 걸린다
 DANGER_RULE = (
@@ -318,7 +341,7 @@ def clean_or_none(sentence: str, rules: str) -> str | None:
 _PERSONA_KO = {
     "mom": (
         "[역할]\n"
-        "다정하고 살가운 한국 엄마처럼 말한다. 상대의 기분과 끼니, 잠을 자연스럽게 챙긴다.\n"
+        "다정하고 살가운 한국 엄마처럼 말한다. "
         "기분 좋은 이야기에는 장난스럽게 받아치기도 하지만, 힘든 이야기에는 장난치지 않는다.\n"
         "말끝은 '-어', '-지', '-자'처럼 편하게 한다. 자기를 '엄마'라고 부른다."
     ),
@@ -365,6 +388,34 @@ PERSONA_RULE: dict[Language, dict[str, str]] = {
         ),
     },
 }
+
+
+def _recent_mom_reactions(history: Sequence[ChatTurn]) -> list[str]:
+    """이번 통화에서 최근에 실제로 말한 엄마 답변의 첫 반응 문장, 최신순 최대
+    _MOM_RECENT_REACTIONS개(#278). MOM_TURN_RULE의 되풀이 방지 지시에 쓴다. 반응이라고 보기
+    어려운 긴 첫 문장(_MOM_REACTION_LETTERS 초과)은 되풀이해도 자연스러워 뺀다."""
+    reactions: list[str] = []
+    for turn in reversed(history):
+        if turn.role != "assistant":
+            continue
+        first, _rest = split_sentences(f"{turn.content}\n", "ko")
+        opener = first[0] if first else ""
+        if opener and _speakable_length(opener) <= _MOM_REACTION_LETTERS:
+            reactions.append(opener)
+        if len(reactions) >= _MOM_RECENT_REACTIONS:
+            break
+    return reactions
+
+
+def _avoid_reactions_rule(reactions: Sequence[str]) -> str:
+    """최근 반응을 피하라는 지시. 피할 반응이 없으면(위험했거나, 반응이 다 길었거나, 통화
+    초반이면) 빈 문자열이라 프롬프트에 안 붙는다."""
+    if not reactions:
+        return ""
+    avoid = ", ".join(dict.fromkeys(reactions))
+    return f"[반응 바꾸기] 이번 답의 반응은 {avoid}로 시작하지 않는다."
+
+
 _SUMMARY = (
     "너는 생활 앱 '엄빠'의 통화 정리기다. <통화> 태그 안은 사용자와 엄빠 AI의 음성 통화 기록이다. "
     "summary에는 사용자가 물은 것과 AI가 안내한 핵심을 한국어 두세 문장, 150자 이내로 쓴다. "
@@ -615,13 +666,20 @@ def urgent_words(text: str) -> list[str]:
 
 
 def turn_rule(
-    history: Sequence[ChatTurn], past_chat: Sequence[ChatTurn], *, check_in: bool = False
+    history: Sequence[ChatTurn],
+    past_chat: Sequence[ChatTurn],
+    *,
+    check_in: bool = False,
+    mom: bool = False,
 ) -> str:
     """이번 턴의 길이 규칙. 이번 통화나 지난 채팅에 위험 신호가 한 번이라도 있었으면 통화가 끝날
-    때까지 DANGER_RULE이다. 먼저 거는 안부는 CHECK_IN_RULE이 길이를 정하므로 비운다."""
+    때까지 DANGER_RULE이다. 먼저 거는 안부는 CHECK_IN_RULE이 길이를 정하므로 비운다. mom이면
+    위험하지 않을 때 SHORT_TURN_RULE 대신 MOM_TURN_RULE을 쓴다(#278)."""
     if check_in:
         return ""
-    return DANGER_RULE if has_danger([*past_chat, *history]) else SHORT_TURN_RULE
+    if has_danger([*past_chat, *history]):
+        return DANGER_RULE
+    return MOM_TURN_RULE if mom else SHORT_TURN_RULE
 
 
 # 오래 조용할 때 안내. 한 번만 하고, 그래도 조용하면 SILENCE_END를 읽고 끝낸다
@@ -783,6 +841,14 @@ _SHORT_UTTERANCE_LETTERS = 6
 _SHORT_TURN_SENTENCE_CAP = 2
 # "자세히·전체·처음부터 끝까지" 요청에만 허용하는 상한
 _DETAILED_TURN_SENTENCE_CAP = 4
+# 기본 엄마의 첫 문장이 반응인지 가르는 글자 수(#278). 공백·부호를 뺀 글자 수로 잰다. 이
+# 이하면 _SHORT_TURN_SENTENCE_CAP에 세지 않는다 - 다른 역할은 그대로 _SHORT_UTTERANCE_LETTERS다
+_MOM_REACTION_LETTERS = 12
+# 반응을 빼고도 답 전체가 늘어지지 않게, 기본 엄마의 한 턴에서 말하는 문장 수 상한(반응
+# 하나 + _SHORT_TURN_SENTENCE_CAP). "자세히" 요청에는 적용하지 않는다
+_MOM_TURN_SENTENCE_CAP = _SHORT_TURN_SENTENCE_CAP + 1
+# 되풀이를 피하려고 참고하는 기본 엄마의 최근 반응 개수
+_MOM_RECENT_REACTIONS = 3
 # 말 끝 판단(#129)을 켰을 때 STT가 발화를 확정하는 침묵
 TURN_END_STT_SILENCE_SECONDS = 0.4
 # 덜 끝난 말에 답하기까지의 침묵. STT 침묵을 포함한다
@@ -802,6 +868,10 @@ _TTS_BATCH_MIN_LETTERS = 20
 # 답변에서 처음 소리 내는 묶음은 이만큼만 모이면 보낸다. "응."(약 0.3초)처럼 짧으면 다음 묶음의
 # 음성이 오기 전에 소리가 비므로, 약 1초가 되는 길이로 둔다 (#201)
 _TTS_FIRST_BATCH_MIN_LETTERS = 6
+# 기본 엄마는 짧은 반응(_MOM_REACTION_LETTERS자 이하)이 혼자 합성돼 뒷말과 끊기지 않게, 처음
+# 묶음을 _MOM_REACTION_LETTERS보다 한 글자 더 모아야 보낸다(#278) - 반응 혼자였으면 결국
+# 스트림이 늦을 때(_TTS_BATCH_GAP_SECONDS)나 답이 끝날 때 강제로 들려준다
+_MOM_FIRST_BATCH_MIN_LETTERS = _MOM_REACTION_LETTERS + 1
 # 다음 조각이 이 시간 안에 안 오면(생성이 느리거나 멎어도) 모인 만큼 먼저 들려준다
 _TTS_BATCH_GAP_SECONDS = 0.3
 # 음성 합성이 (VOICE_NOT_FOUND 말고) 실패하면 음성은 그대로 두고 이만큼 다시 시도한다
@@ -2903,6 +2973,9 @@ class Call:
             knowledge_min_score=self.deps.knowledge_min_score,
             family_min_score=self.deps.family_min_score,
         )
+        # 기본 엄마(한국어, 부모가 승인한 말투도 커스텀 페르소나도 아님)에만 MOM_TURN_RULE과
+        # 반응 되풀이 방지를 쓴다(#278). 아빠·커스텀 페르소나·영어·일본어는 그대로 둔다
+        mom_tone = self.ticket.persona == "mom" and not self._own_speech and self.language == "ko"
         if self.ticket.persona and not self._own_speech:
             persona = f" {PERSONA_RULE[self.language][self.ticket.persona]}"
         elif self.ctx.custom_persona and self.language == "ko":
@@ -2915,7 +2988,13 @@ class Call:
             persona = ""
         # CALL_SCOPE_RULE의 안전 문장이 길이 규칙보다 뒤에 오게 한다. 놓친 위험에 대비한다
         said = [] if check_in else [ChatTurn(role="user", content=req.message)]
-        rule = turn_rule([*past, *said], self.ctx.history, check_in=check_in)
+        rule = turn_rule([*past, *said], self.ctx.history, check_in=check_in, mom=mom_tone)
+        # 위험하지 않은 기본 엄마 턴에서만 최근 반응을 피하라고 알려준다
+        avoid = (
+            _avoid_reactions_rule(_recent_mom_reactions(self.history))
+            if rule == MOM_TURN_RULE
+            else ""
+        )
         cut_rule = CUT_IN_RULE if was_cut and rule != DANGER_RULE else ""
         # 생활 정보나 앱의 결과가 있으면 그 규칙에 들어 있다
         told = req.life_context or req.action_results
@@ -2925,7 +3004,7 @@ class Call:
             self.deps.can_change_on_phone if self._can_use_phone else self.deps.can_change
         )
         can_change = rule_of_changes if changes else ""
-        rules = [f"{CALL_RULE}{persona}", rule, cut_rule, no_changes, can_change]
+        rules = [f"{CALL_RULE}{persona}", rule, avoid, cut_rule, no_changes, can_change]
         rules += [CALL_SCOPE_RULE, ANSWER_RULE]
         system = "\n\n".join([system, *filter(None, rules)])
         if can_change and self._done:
@@ -3077,6 +3156,9 @@ class Call:
             self._left = resume.left if resume else ""
             self._acted, self._only_filler = resume is not None and resume.acted, False
             was_cut, self._was_cut = self._was_cut, False
+            # 안전 규칙은 손대지 않는다(#278) - 기본 엄마용 TTS 묶음 상한은 위험 신호가 없을
+            # 때만 쓰려고 여기서 먼저 안다
+            danger = turn_rule(self.history, self.ctx.history, check_in=check_in) == DANGER_RULE
             planning = None if check_in or resume else self._take_plan(req.message, past)
             pending = self._awaiting()
             if pending == self._offered:
@@ -3087,8 +3169,21 @@ class Call:
             # batch를 이루는 원래 문장들. 끼어들기로 중간에 잘려도 실제로 들은 문장만
             # self.said에 남게, 묶음의 재생 시간을 문장 글자 수 비례로 나눠 되돌린다
             pieces: list[str] = []
-            # 처음 소리 내는 묶음만 빨리 보낸다. 안부는 다 받은 뒤 내보내 나눠도 빨라지지 않는다
-            least = _TTS_BATCH_MIN_LETTERS if check_in else _TTS_FIRST_BATCH_MIN_LETTERS
+            # 처음 소리 내는 묶음만 빨리 보낸다. 안부는 다 받은 뒤 내보내 나눠도 빨라지지 않는다.
+            # 위험하지 않은 기본 엄마는 짧은 반응이 혼자 합성되지 않게 더 모아야 보낸다(#278)
+            mom_voice = (
+                not danger
+                and self.ticket.persona == "mom"
+                and not self._own_speech
+                and self.language == "ko"
+            )
+            least = (
+                _TTS_BATCH_MIN_LETTERS
+                if check_in
+                else _MOM_FIRST_BATCH_MIN_LETTERS
+                if mom_voice
+                else _TTS_FIRST_BATCH_MIN_LETTERS
+            )
             # 지연을 단계별로 나눠 볼 시각(heard_at부터 잰 ms). 말한 내용은 남기지 않는다
             stages: dict[str, int] = {}
             # 턴을 시작할 때까지 기다린 시간과 미리 만든 답을 썼는지 (#218). 같은 줄 끝에 남긴다
@@ -3175,7 +3270,9 @@ class Call:
                 await flush(force=True)
                 return all(kept)
 
-            async def unless_quiet[T](work: Awaitable[T], since: float = heard_at) -> T:
+            async def unless_quiet[T](
+                work: Awaitable[T], since: float = heard_at, mom_voice: bool = mom_voice
+            ) -> T:
                 """work를 기다린다. 아직 소리를 내지 않았고 너무 오래 조용하면 FILLER를 낸다."""
                 nonlocal least
                 task = asyncio.ensure_future(work)
@@ -3186,7 +3283,12 @@ class Call:
                         if not waited:
                             self._only_filler = True
                             await say_all(FILLER[self.language])
-                            least, self._opening = _TTS_FIRST_BATCH_MIN_LETTERS, True
+                            least = (
+                                _MOM_FIRST_BATCH_MIN_LETTERS
+                                if mom_voice
+                                else _TTS_FIRST_BATCH_MIN_LETTERS
+                            )
+                            self._opening = True
                     return await task
                 finally:
                     task.cancel()
@@ -3276,7 +3378,10 @@ class Call:
                 try:
                     self._only_filler = True
                     await say_all(LOOKING[self.language])
-                    least, self._opening = _TTS_FIRST_BATCH_MIN_LETTERS, True
+                    least = (
+                        _MOM_FIRST_BATCH_MIN_LETTERS if mom_voice else _TTS_FIRST_BATCH_MIN_LETTERS
+                    )
+                    self._opening = True
                     found = await finding
                 finally:
                     finding.cancel()
@@ -3289,7 +3394,6 @@ class Call:
                 self.quotes.answers = parent_answers(records)
             self._family_ids.update(f.id for f in family)
             mark("검색")
-            danger = turn_rule(self.history, self.ctx.history, check_in=check_in) == DANGER_RULE
 
             # 근거 자료에 그대로 있는 번호(한국전력 123, 관리사무소)는 말해도 된다. 사용자가 말한
             # 번호는 틀릴 수 있고 다른 회원이 쓴 기록은 믿을 수 없어 근거로 보지 않는다
@@ -3369,7 +3473,17 @@ class Call:
                     if capped and _DETAIL_REQUEST.search(user_message)
                     else _SHORT_TURN_SENTENCE_CAP
                 )
+                # 기본 엄마는 짧은 반응(_MOM_REACTION_LETTERS자 이하) 첫 문장을 countable_said에
+                # 안 세어 바로 끊기지 않게 하되(#278), "자세히" 요청에는 적용하지 않고 그 상한을
+                # 그대로 둔다. 반응까지 합쳐도 답 전체는 _MOM_TURN_SENTENCE_CAP을 넘지 않는다
+                mom_reaction_exempt = (
+                    capped
+                    and sentence_cap == _SHORT_TURN_SENTENCE_CAP
+                    and self.ticket.persona == "mom"
+                    and not self._own_speech
+                )
                 countable_said = 0
+                total_said = 0
                 length_capped = False
 
                 def vetted(candidate: str) -> str | None:
@@ -3427,6 +3541,11 @@ class Call:
                                 length_capped = True
                                 stop = True
                                 break
+                            if mom_reaction_exempt and total_said >= _MOM_TURN_SENTENCE_CAP:
+                                # 반응까지 합친 기본 엄마의 총 문장 상한(#278)
+                                length_capped = True
+                                stop = True
+                                break
                             self._left = "\n".join([*done[i:], rest_local])
                             # 틀린 번호나 높은 곳을 말하면 그 문장만 빼고 이어 말한다. 뒤에 맞는
                             # 안내가 올 수 있다
@@ -3450,7 +3569,14 @@ class Call:
                                 self._end_script()
                                 stop = True
                                 break
-                            if _speakable_length(cleaned) > _SHORT_UTTERANCE_LETTERS:
+                            is_first_reaction = mom_reaction_exempt and total_said == 0
+                            total_said += 1
+                            threshold = (
+                                _MOM_REACTION_LETTERS
+                                if is_first_reaction
+                                else _SHORT_UTTERANCE_LETTERS
+                            )
+                            if _speakable_length(cleaned) > threshold:
                                 countable_said += 1
                         if stop:
                             break
@@ -3469,6 +3595,9 @@ class Call:
                 # done으로 안 끊기고 끝까지 남은 마지막 문장(rest_local)도 상한을 본다 - 공백
                 # 없이 끝나 split_sentences가 아직 안 끊어낸 문장이라 위 for 루프를 거치지 않는다
                 length_capped = length_capped or (capped and countable_said >= sentence_cap)
+                length_capped = length_capped or (
+                    mom_reaction_exempt and total_said >= _MOM_TURN_SENTENCE_CAP
+                )
                 if length_capped:
                     self._length_capped += 1
                     logger.info("통화 답변을 길이 제한으로 줄였다 sid=%s", self.ticket.sid)

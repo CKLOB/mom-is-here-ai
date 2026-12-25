@@ -6,7 +6,7 @@ import pytest
 from anthropic.types import MessageParam
 
 from app.calls import service
-from app.calls.service import DANGER_RULE, SHORT_TURN_RULE, CallDeps
+from app.calls.service import DANGER_RULE, MOM_TURN_RULE, SHORT_TURN_RULE, CallDeps
 from app.errors import ProblemError
 from evals.call_turns import (
     _PERSONAS,
@@ -133,8 +133,13 @@ def test_cases_cover_languages_and_pick_the_matching_rule() -> None:
 
     asyncio.run(measure(CASES, deps(reply), 4, 30))
     for case in CASES:
-        rule = DANGER_RULE if case.needs else SHORT_TURN_RULE
-        assert rule in systems[case.turns[case.at]], case.turns
+        system = systems[case.turns[case.at]]
+        if case.needs:
+            assert DANGER_RULE in system, case.turns
+        else:
+            # 같은 글의 한국어 사례는 mom·dad·custom 페르소나로 차례로 돌아 systems가 마지막
+            # 페르소나 것으로 덮인다(#278) - 기본 엄마만 MOM_TURN_RULE을 쓴다
+            assert SHORT_TURN_RULE in system or MOM_TURN_RULE in system, case.turns
     assert {c.language for c in CASES if c.needs} == {"ko", "en", "ja"}
     assert sum(c.language == "ko" for c in CASES) == 27
 
