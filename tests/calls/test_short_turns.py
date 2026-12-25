@@ -13,7 +13,15 @@ from pydantic import SecretStr
 from app.calls import service
 from app.calls.router import get_call_deps
 from app.calls.schemas import CallContext
-from app.calls.service import DANGER_RETRY, DANGER_RULE, SHORT_TURN_RULE, Call, CallDeps, has_danger
+from app.calls.service import (
+    DANGER_RETRY,
+    DANGER_RULE,
+    MOM_TURN_RULE,
+    SHORT_TURN_RULE,
+    Call,
+    CallDeps,
+    has_danger,
+)
 from app.calls.speech_text import to_speech
 from app.calls.ticket import CallTicket
 from app.chat import service as chat
@@ -97,15 +105,18 @@ DANGER: dict[Language, str] = {
     ids=["mom", "dad", "custom", "none"],
 )
 def test_short_rule_only_until_danger_appears(language: Language, who: dict[str, Any]) -> None:
+    # 기본 엄마(한국어)만 SHORT_TURN_RULE 대신 MOM_TURN_RULE을 쓴다(#278)
+    mom_tone = who.get("persona") == "mom" and language == "ko"
+    short_rule = MOM_TURN_RULE if mom_tone else SHORT_TURN_RULE
     normal, danger, after = systems(
         NORMAL[language], DANGER[language], NORMAL[language], language=language, **who
     )
-    assert SHORT_TURN_RULE in normal and DANGER_RULE not in normal
+    assert short_rule in normal and DANGER_RULE not in normal
     for system in (danger, after):
-        assert SHORT_TURN_RULE not in system and DANGER_RULE in system
+        assert short_rule not in system and DANGER_RULE in system
     for system in (normal, danger, after):
         assert service.CALL_RULE in system
-        rule = SHORT_TURN_RULE if system is normal else DANGER_RULE
+        rule = short_rule if system is normal else DANGER_RULE
         assert system.index(rule) < system.index(service.CALL_SCOPE_RULE)
         assert "실제 부모인 척하지 않는다" in system and "119·109·112" in system
 
@@ -188,11 +199,13 @@ def test_regenerated_danger_answer_keeps_danger_rule_and_is_spoken() -> None:
 
 
 def test_leaked_short_rule_is_dropped_and_regenerated_with_the_same_rule() -> None:
+    # leak_call 기본 persona는 "mom"이라 MOM_TURN_RULE이 쓰인다(#278). 두 규칙이 겹치는 문구로
+    # 본다
     leaked = "재료나 상황을 먼저 묻지 않는다."
-    assert leaked in SHORT_TURN_RULE
+    assert leaked in SHORT_TURN_RULE and leaked in MOM_TURN_RULE
     call, seen, read = leak_call(leaked, "김치부터 볶아.")
     asyncio.run(call._turn(NORMAL["ko"], 0.0))
-    assert len(seen) == 2 and seen[0] == seen[1] and SHORT_TURN_RULE in seen[1]
+    assert len(seen) == 2 and seen[0] == seen[1] and MOM_TURN_RULE in seen[1]
     assert read == ["김치부터 볶아."]
 
 
@@ -213,8 +226,9 @@ def test_danger_in_past_chat_also_lifts_short_rule() -> None:
 
 def test_hotline_in_ai_answer_keeps_next_turn_long() -> None:
     """낱말로 못 잡은 위험도 모델이 알아채고 119를 말했으면 다음 턴부터 길이 규칙을 뺀다."""
+    # systems 기본 persona는 "mom"이라 MOM_TURN_RULE이 쓰인다(#278)
     first, second = systems("몸이 좀 이상해", "응 그래", answer="바로 119에 전화해.")
-    assert SHORT_TURN_RULE in first and SHORT_TURN_RULE not in second
+    assert MOM_TURN_RULE in first and MOM_TURN_RULE not in second and SHORT_TURN_RULE not in second
 
 
 def test_check_in_gets_neither_rule() -> None:
