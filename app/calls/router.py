@@ -167,6 +167,7 @@ async def get_call_deps(settings: SettingsDep) -> AsyncIterator[service.CallDeps
             look_up=look_up,
             web=web_search.web_search(settings),
             barge_in=settings.call_barge_in,
+            voice_emotion=settings.call_voice_emotion,
             # AI Hub의 동시 실행 자리(기본 1개)는 모든 사용자가 나눠 쓴다. 버릴 수 있는 답으로 막지
             # 않는다
             early=settings.call_early_answer
