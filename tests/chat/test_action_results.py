@@ -237,3 +237,40 @@ def test_chat_that_can_change_the_app_does_not_say_it_cannot() -> None:
     assert "노하우도 시키면" in chat.system and "가족 레시피도" not in chat.system
     chat.ask(ADDED)
     assert CAN_CHANGE not in chat.system
+
+
+def test_chat_does_not_promise_a_phone_task_it_did_not_understand() -> None:
+    chat = Chat("응.")
+    body = ChatRequest.model_validate({"message": "멜론 열어줘", "style": "gentle"})
+
+    list(service.chat(body, lambda q: [], chat.stream, chat.extract, can_change=True))
+    assert "앱 열기" in chat.system and "하겠다고 말하지 않는다" in chat.system
+
+
+@pytest.mark.parametrize(
+    ("message", "language", "chunks", "kept"),
+    [
+        ("멜론 열어줘", "ko", ("멜론을 ", "열게요."), False),
+        ("멜론 열어줘", "ko", ("응, 바로 열어 줄게!",), False),
+        ("Open Spotify", "en", ("I’ll open Spotify.",), False),
+        ("スポティファイを開いて", "ja", ("スポティファイを", "開くね。"), False),
+        ("멜론 열어줘", "ko", ("아직 못 열었어.",), True),
+        # 시킨 말이 아니면 그대로 둔다
+        ("오늘 시험이야", "ko", ("응원 보낼게!",), True),
+        # 다른 이야기가 있는 긴 답은 그대로 둔다
+        ("병뚜껑 열어줘", "ko", ("고무장갑을 끼고 돌려 봐. " * 5, "그래도 안 되면 열게."), True),
+    ],
+)
+def test_promise_without_a_command_is_replaced(
+    message: str, language: str, chunks: tuple[str, ...], kept: bool
+) -> None:
+    chat = Chat(*chunks)
+    body = {"message": message, "style": "gentle", "language": language}
+
+    *deltas, _ = service.chat(
+        ChatRequest.model_validate(body), lambda q: [], chat.stream, chat.extract, can_change=True
+    )
+    text = "".join(d.text for d in deltas if isinstance(d, ChatDelta))
+    assert (text.strip() == "".join(chunks).strip()) is kept
+    if not kept:
+        assert any(word in text for word in ("아직 못", "haven't", "まだ"))

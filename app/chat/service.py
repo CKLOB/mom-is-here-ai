@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from anthropic.types import MessageParam
 from pydantic import create_model
 
+from app.actions.device import without_promise
 from app.actions.groups import NO_GROUPS, Groups, can_change_rule
 from app.actions.results import (
     CHECK_APP_LINE,
@@ -1208,6 +1209,9 @@ def chat(
         # 사용자가 한 말과 참고자료·프로필(system)에 나온 낱말은 섞인 말로 보지 않는다
         said = [*(t.content for t in req.history if t.role == "user"), req.message]
         chunks = remove_fragments_from_stream(chunks, " ".join(said), system)
+
+    if can_change and not results:
+        chunks = without_promise(chunks, req.message, req.language)
 
     def guard(source: Iterator[str]) -> Generator[ChatDelta, None, str]:
         return guarded_deltas(source, quotes, req.language, harmed, needs_109=_needs_109(req))

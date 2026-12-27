@@ -8,6 +8,7 @@ evals/action_plan.py의 --device 문항과 함께 넓힌다.
 """
 
 import re
+from collections.abc import Iterator
 
 from app.actions.orders import names_list, own_sentences
 from app.actions.results import DeviceKind, plain
@@ -79,6 +80,10 @@ _SHOP = (
     r"쿠팡(?!\s?이츠)|쇼핑(?!\s?(?:목록|리스트))|11번가|지마켓|옥션|최저가"
     r"|\bamazon\b|\bshopping\b"
 )
+# 붙여 쓴 지도 앱의 이름과 홀로 쓴 "맵". "로드맵", "マインドマップ"은 아니다 (#292)
+_MAP_KO = r"(?:카카오|네이버|구글|애플)\s?맵|(?<![가-힣])맵(?=을|에서|(?![가-힣]))"
+_MAP_EN = r"(?:kakao|naver|google|apple)\s?maps?"
+_MAP_JA = r"(?:カカオ|ネイバー|グーグル|アップル)\s?マップ|(?<![ァ-ヶー])マップ"
 # 앞의 것이 먼저다: "유튜브에서 서울역 가는 길 찾아 줘"는 영상이다
 _APPS: dict[str, re.Pattern[str]] = {
     "VIDEO": re.compile(
@@ -115,11 +120,11 @@ _APPS: dict[str, re.Pattern[str]] = {
         rf"|ナビを?(?:つけ|開い|し){_JA}"
     ),
     "MAP_SEARCH": re.compile(
-        r"(?:지도|근처|주변|가까운(?!\s?(?:시일|날|일정))).{0,40}?"
+        rf"(?:지도|{_MAP_KO}|근처|주변|가까운(?!\s?(?:시일|날|일정))).{{0,40}}?"
         rf"(?:찾아|검색해|열어|켜|보여|띄워){_KO}"
         rf"|{_EN}(?:find|search|look up|show me|open)\b.{{0,60}}"
-        r"\b(?:nearby|near|nearest|closest|maps?)\b"
-        rf"|(?:地図|近く).{{0,40}}(?:探し|検索し|調べ|開い|見せ){_JA}"
+        rf"\b(?:nearby|near|nearest|closest|maps?|{_MAP_EN})\b"
+        rf"|(?:地図|{_MAP_JA}|近く).{{0,40}}(?:探し|検索し|調べ|開い|見せ){_JA}"
     ),
 }
 # 찾을 말이 아니라 여는 앱을 부른 말. 앱마다 달라 "쿠팡에서 지도 찾아 줘"의 "지도"는 남는다
@@ -127,7 +132,8 @@ _APP_NAMES = {
     "VIDEO": r"유튜브|동영상|영상|youtube|videos?|ユーチューブ|動画",
     "SHOPPING": r"네이버|쿠팡|쇼핑|11번가|지마켓|옥션|아마존|amazon|shopping"
     r"|アマゾン|ショッピング|通販",
-    "MAP_SEARCH": r"네이버|카카오|구글|google|지도|맵|maps?|地図|グーグル|マップ",
+    "MAP_SEARCH": r"네이버|카카오|구글|애플|kakao|naver|google|apple|지도|맵|maps?"
+    r"|地図|カカオ|ネイバー|グーグル|アップル|マップ",
 }
 # 다른 사람이 늘 하는 일을 말했다: "엄마가 아침마다 깨워 줘". "아프다고"처럼 옮길 말의 앞은 아니다
 _THEY_DO = re.compile(
@@ -246,3 +252,44 @@ def replaces(pending: str | None, *kinds: str) -> bool:
     return bool(pending) and any(
         kind in kinds and asked.search(pending or "") for kind, asked in _ASKED.items()
     )
+
+
+# 알아듣지 못해 명령이 없는데 하겠다고 한 답 (#292). 앞에서 앱을 연 대화가 있으면 모델이 "열게요"를
+# 따라 하고, 규칙으로 말려도 가끔 남는다
+_WANTS_PHONE = re.compile(
+    rf"(?:열어|켜|틀어|띄워|실행해|맞춰|보내|걸어|깨워){_KO}"
+    rf"|{_EN}(?:open|launch|start|play|turn on|set|send|text|call|wake)\b"
+    rf"|(?:開い|開け|起動し|つけ|かけ|流し|送っ|セットし|起こし){_JA}"
+)
+_PROMISES = re.compile(
+    r"(?:열|켤|틀|띄울|실행할|맞출|보낼|걸|깨울"
+    r"|(?:열어|켜|틀어|띄워|실행해|맞춰|보내|걸어|깨워)\s?(?:줄|드릴))게(?:요)?(?![가-힣])"
+    r"|\b(?:i['’]?ll|i will|let me) (?:open|launch|start|play|turn on|set|send|text|call|wake)\b"
+    r"|\bopening\b"
+    r"|(?:開く|開ける|起動する|つける|かける|流す|送る|セットする|起こす)(?:ね|よ)"
+    r"|(?:開き|起動し|つけ|かけ|流し|送り|セットし|起こし)ます",
+    re.IGNORECASE,
+)
+_NOT_DONE = {
+    "ko": "아직 못 했어. 다시 말해 주거나 폰에서 직접 해 줘.",
+    "en": "I haven't done that yet. Please say it again, or do it on your phone.",
+    "ja": "まだできてないよ。もう一度言うか、スマホで直接やってみてね。",
+}
+# 하겠다고만 하는 답은 짧다. 이보다 길면 다른 이야기도 있는 답이라 그대로 내보낸다
+_PROMISE_LENGTH = 60
+
+
+def without_promise(chunks: Iterator[str], message: str, language: str) -> Iterator[str]:
+    """폰이 할 일을 시켰는데 명령이 없을 때, 하겠다고만 한 짧은 답을 못 했다는 말로 바꾼다."""
+    if not any(map(_WANTS_PHONE.search, _sentences(message))):
+        yield from chunks
+        return
+    held = ""
+    for chunk in chunks:
+        held += chunk
+        if len(held) > _PROMISE_LENGTH:
+            yield held
+            yield from chunks
+            return
+    if held:
+        yield _NOT_DONE[language] if _PROMISES.search(held) else held
