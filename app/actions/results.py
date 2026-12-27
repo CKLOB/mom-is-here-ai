@@ -65,7 +65,13 @@ MoreKind = Literal[
 ]
 # 폰이 실행하는 일. 앱이 deviceCapabilities를 보냈을 때만 시킬 수 있다 (#238)
 DeviceKind = Literal[
-    "SET_ALARM", "CANCEL_ALARM", "SEND_SMS", "CALL_CONTACT", "OPEN_APP", "FILL_DELIVERY_CART"
+    "SET_ALARM",
+    "CANCEL_ALARM",
+    "SEND_SMS",
+    "CALL_CONTACT",
+    "AI_CALL",
+    "OPEN_APP",
+    "FILL_DELIVERY_CART",
 ]
 ActionKind = Literal[BaseKind, MoreKind, DeviceKind]
 DEVICE = frozenset(get_args(DeviceKind))
@@ -548,6 +554,7 @@ _PHONE_WORK: dict[str, tuple[str, str]] = {
     "CANCEL_ALARM": ("remove the alarm", "アラームを消す"),
     "SEND_SMS": ("send the text", "メッセージを送る"),
     "CALL_CONTACT": ("open the call screen", "電話の画面を開く"),
+    "AI_CALL": ("find the number so the AI can call", "AIが電話できるように番号を探す"),
     "OPEN_APP": ("open the app", "アプリを開く"),
     "FILL_DELIVERY_CART": ("fill the delivery cart", "デリバリーのカートに入れる"),
 }

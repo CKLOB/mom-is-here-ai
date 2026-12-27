@@ -43,7 +43,9 @@ class ActionDevice(CamelModel):
         default=None, exclude_if=_unsaid, description="문자나 전화를 받을 사람을 부른 말"
     )
     body: str | None = Field(
-        default=None, exclude_if=_unsaid, description="보낼 문자. 사용자가 한 말로만 되어 있다"
+        default=None,
+        exclude_if=_unsaid,
+        description="보낼 문자나 AI가 전화로 전할 말. 사용자가 한 말로만 되어 있다",
     )
     app: DeviceApp | None = Field(default=None, exclude_if=_unsaid, description="OPEN_APP이 열 앱")
     destination: str | None = Field(default=None, exclude_if=_unsaid)

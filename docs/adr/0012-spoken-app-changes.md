@@ -149,3 +149,9 @@
 - 통화는 전사가 틀리면 틀린 이름으로 저장한다. 얼마나 되는지는 [실제 통화에서 볼 것](../bench/call-actions.md)으로 잰다.
 - 채팅의 답변 요청(`/v1/chat`)에는 `deviceCapabilities`가 없다. 폰에 시킨 말이 명령이 되지 않으면, 채팅의 답변 모델은 폰이 그 일을 할 수 있는지 모른다.
 - AI와 server에 같은 비밀값을 넣어야 한다. 한쪽만 바꾸면 401이 와서 못 했다고 말한다.
+
+## 추가: AI가 대신 거는 전화 (server #291, 2026-12-28)
+
+- `deviceCapabilities`에 `AI_CALL`이 있을 때만 "민수한테 전화해서 늦는다고 전해 줘"를 `AI_CALL`로 만든다. 없으면 전과 같이 `CALL_CONTACT`다. 값은 `device.name`과 `device.body`다.
+- 남의 폰이 울리므로 모델에 맡기지 않는다. `app/actions/device.py`의 `ai_call`이 한 문장으로 분명히 말한 것만 알아듣고, 모델의 출력 형식에는 이 종류가 없다.
+- 전화를 걸고 결과를 알리는 일은 server가 한다(server ADR 0035).
