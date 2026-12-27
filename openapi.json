@@ -1303,6 +1303,7 @@
               "CANCEL_ALARM",
               "SEND_SMS",
               "CALL_CONTACT",
+              "AI_CALL",
               "OPEN_APP",
               "FILL_DELIVERY_CART"
             ],
@@ -1583,7 +1584,7 @@
               }
             ],
             "title": "Body",
-            "description": "보낼 문자. 사용자가 한 말로만 되어 있다"
+            "description": "보낼 문자나 AI가 전화로 전할 말. 사용자가 한 말로만 되어 있다"
           },
           "app": {
             "anyOf": [

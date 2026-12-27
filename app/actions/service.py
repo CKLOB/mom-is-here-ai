@@ -28,7 +28,7 @@ from app.actions.corrected import (
     waiting,
     without_old,
 )
-from app.actions.device import asked_app, only_app_name, only_asks_sms, replaces
+from app.actions.device import ai_call, asked_app, only_app_name, only_asks_sms, replaces
 from app.actions.follow_up import FILLER, FollowUp, follow_up, is_asking
 from app.actions.groups import (
     NO_GROUPS,
@@ -380,6 +380,7 @@ _FIELDS: dict[ActionKind, tuple[str, ...]] = {
     "CANCEL_ALARM": ("date", "time", "all", "device"),
     "SEND_SMS": ("device",),
     "CALL_CONTACT": ("device",),
+    "AI_CALL": ("device",),
     "OPEN_APP": ("device",),
     "FILL_DELIVERY_CART": ("device",),
 }
@@ -928,10 +929,23 @@ def corrected(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionComman
     return commands
 
 
+def _ai_call(req: PlanRequest) -> ActionCommand | None:
+    """AI가 대신 거는 전화 (server #291). 이 일을 모르는 옛 앱에는 전처럼 전화 화면을 연다."""
+    if "AI_CALL" not in (req.device_capabilities or []) or not (said := ai_call(req.message)):
+        return None
+    name, body = said
+    if _SOMEONE.fullmatch(name.casefold()):
+        return None
+    return ActionCommand(kind="AI_CALL", device=ActionDevice(name=name, body=body))
+
+
 def by_rule(req: PlanRequest, groups: Groups = NO_GROUPS) -> list[ActionCommand] | None:
     """모델 없이 정할 수 있으면 그 명령들, 모델에 물어야 하면 None."""
     if _in_danger(req):
         return []
+    if call := _ai_call(req):
+        # 앞의 일을 기다리고 있었으면 server가 새 명령을 받고 닫는다
+        return [call]
     undo = undo_words(req.message)
     if undo == "back":
         return [ActionCommand(kind="UNDO")]

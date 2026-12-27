@@ -293,3 +293,44 @@ def without_promise(chunks: Iterator[str], message: str, language: str) -> Itera
             return
     if held:
         yield _NOT_DONE[language] if _PROMISES.search(held) else held
+
+
+# AI가 대신 전화해 전할 말 (server #291). 남의 폰이 울리는 일이라 모델에 맡기지 않고, 누구에게
+# 무엇을 전할지 한 문장으로 분명히 말한 것만 알아듣는다
+# ponytail: 돌려 말한 것은 놓치고 전처럼 전화 화면을 연다. 실제로 쓴 말을 모아 넓힌다
+_TELL = r"(?:전해|전달해|말해|얘기해|이야기해|알려|물어봐|여쭤봐)"
+_LEAD = r"\s*(?:(?:아니(?:야|요)?|음+|어+|저기|그럼)[\s,.]+)?"
+_NAME_KO = r"(?P<name>[가-힣a-z]{1,10}(?: [가-힣a-z]{1,10})?)"
+_AI_CALLS = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        rf"{_LEAD}{_NAME_KO}(?:한테|에게|께|에)\s?(?:네가\s|대신\s)?전화(?:를)?\s?"
+        rf"(?:해서|걸어서|해\s?가지고|로)[\s,]+(?P<body>.+?)(?:(?<=[다냐라자까])고|(?<=지))\s?"
+        rf"(?:좀\s)?{_TELL}{_PLEASE}[\s.!~]*",
+        rf"{_LEAD}{_NAME_KO}(?:한테|에게|께)\s(?P<body>.+?[다냐라자까])고\s?(?:대신\s)?"
+        rf"전화(?:를)?\s?(?:좀\s)?(?:해|걸어){_PLEASE}[\s.!~]*",
+        r"(?:please )?call (?P<name>[a-z]+(?: [a-z]+)?) and (?:tell (?:him|her|them)|say)"
+        r"(?: that)? (?P<body>.+?)[\s.!]*",
+        r"(?P<name>[^\s、。に]{1,10})に電話して、?(?P<body>.+?)(?:って|と)"
+        r"(?:伝えて|言って|聞いて)(?:ください|ね|くれる)?[\s。!]*",
+    )
+)
+# "내일 아침에 전화해서"의 때는 받는 사람이 아니다. 때를 정해 거는 전화는 하지 못한다
+_WHEN_NAME = re.compile(
+    r"(?:^|\s)(?:오늘|내일|모레|이따\S*|나중\S*|지금|방금|아까|어제|매일|아침|점심|저녁|밤|새벽|오전|오후"
+    r"|주말|\S+(?:요일|시간?|분))(?:\s|$)"
+)
+
+
+def ai_call(message: str) -> tuple[str, str] | None:
+    """AI가 대신 전화할 사람과 전할 말. 분명히 시킨 말이 아니면 None이다."""
+    if len(message) > 300:
+        return None
+    text = " ".join(message.split())
+    said = next((m for p in _AI_CALLS if (m := p.fullmatch(text))), None)
+    if said is None:
+        return None
+    name, body = said["name"].removeprefix("우리 "), said["body"].strip()
+    if _EMERGENCY.search(name) or _WHEN_NAME.search(name) or re.search(rf"\S{_TO}\s", body):
+        return None
+    return name, body
