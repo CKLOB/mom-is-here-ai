@@ -274,3 +274,21 @@ def test_promise_without_a_command_is_replaced(
     assert (text.strip() == "".join(chunks).strip()) is kept
     if not kept:
         assert any(word in text for word in ("아직 못", "haven't", "まだ"))
+
+
+@pytest.mark.parametrize(
+    ("message", "history"),
+    [
+        ("불났어 119에 전화 걸어줘", []),
+        ("엄마한테 전화 걸어줘", [{"role": "user", "content": "집에 불났어"}]),
+    ],
+)
+def test_emergency_notice_is_never_replaced(message: str, history: list[dict[str, str]]) -> None:
+    answer = "얼른 밖으로 나가서 119에 신고해. 전화 걸어 줄게."
+    chat = Chat(answer)
+    body = {"message": message, "style": "gentle", "history": history}
+
+    *deltas, _ = service.chat(
+        ChatRequest.model_validate(body), lambda q: [], chat.stream, chat.extract, can_change=True
+    )
+    assert "119" in "".join(d.text for d in deltas if isinstance(d, ChatDelta))
