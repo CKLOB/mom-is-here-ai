@@ -1210,7 +1210,11 @@ def chat(
         said = [*(t.content for t in req.history if t.role == "user"), req.message]
         chunks = remove_fragments_from_stream(chunks, " ".join(said), system)
 
-    if can_change and not results:
+    # app.chat.crisis가 이 모듈을 쓰는 app.calls.service를 부르므로 여기서 부른다
+    from app.chat.crisis import in_danger
+
+    # 위급하면 짧은 답에 긴급 안내가 있을 수 있어 바꾸지 않는다
+    if can_change and not results and not in_danger(req):
         chunks = without_promise(chunks, req.message, req.language)
 
     def guard(source: Iterator[str]) -> Generator[ChatDelta, None, str]:
