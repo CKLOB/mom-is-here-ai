@@ -8,7 +8,7 @@ from pydantic import SecretStr
 
 from app import llm
 from app.actions import service
-from app.actions.device import device_kind
+from app.actions.device import asks_device, device_kind
 from app.actions.groups import NO_GROUPS, Groups, asks_shared, can_change_rule, kinds_of
 from app.actions.judge import IS_ORDER, question
 from app.actions.results import ActionResult, agrees, direct_answer, missing, results_prompt
@@ -552,6 +552,20 @@ def test_app_is_told_what_it_can_do_only_when_the_phone_can() -> None:
     assert "alarm" in question(ON).instructions
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "로드맵 보여줘",
+        "마인드맵 열어줘",
+        "Open the roadmap",
+        "ロードマップを見せて",
+        "카카오맵 별로야",
+    ],
+)
+def test_other_maps_do_not_open_the_map_app(message: str) -> None:
+    assert not asks_device("OPEN_APP", message)
+
+
 def test_long_words_do_not_hang() -> None:
     started = time.monotonic()
     for word in ("문자 ", "알람 ", "택시 ", "배달 에서 ", "지도 근처 ", "전화 한테 ", "send text "):
@@ -600,6 +614,17 @@ def test_store_is_not_a_menu(menus: Any, items: Any) -> None:
         ("지도 열어 줘", "MAP_SEARCH", "지도", None),
         ("네이버 지도 열어 줘", "MAP_SEARCH", "네이버 지도", None),
         ("지도에서 약국 찾아 줘", "MAP_SEARCH", "약국", "약국"),
+        # 붙여 쓴 지도 앱의 이름 (#292)
+        ("카카오맵 열어줘", "MAP_SEARCH", "카카오맵", None),
+        ("네이버맵 열어줘", "MAP_SEARCH", "네이버맵", None),
+        ("구글맵 열어줘", "MAP_SEARCH", "구글맵", None),
+        ("애플 맵 열어줘", "MAP_SEARCH", "애플 맵", None),
+        ("맵 열어줘", "MAP_SEARCH", "맵", None),
+        ("카카오맵에서 약국 찾아줘", "MAP_SEARCH", "약국", "약국"),
+        ("Open KakaoMap", "MAP_SEARCH", "KakaoMap", None),
+        ("Open Naver Map", "MAP_SEARCH", "Naver Map", None),
+        ("カカオマップを開いて", "MAP_SEARCH", "カカオマップ", None),
+        ("マップを開いて", "MAP_SEARCH", "マップ", None),
         ("유튜브에서 김치찌개 영상 찾아 줘", "VIDEO", "김치찌개 영상", "김치찌개 영상"),
         # 다른 앱의 이름은 찾을 말이다
         ("쿠팡에서 지도 찾아 줘", "SHOPPING", "지도", "지도"),

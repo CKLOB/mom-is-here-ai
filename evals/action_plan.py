@@ -1423,6 +1423,8 @@ DEVICE: dict[str, tuple[Case, ...]] = {
     "app": (
         _o("강남역 가는 길 찾아 줘", _app("MAP_ROUTE", destination="강남역")),
         _o("근처 약국 찾아 줘", _app("MAP_SEARCH", query="약국")),
+        _o("카카오맵 열어줘", _app("MAP_SEARCH")),
+        _o("카카오맵에서 약국 찾아줘", _app("MAP_SEARCH", query="약국")),
         _o("택시 불러 줘", _app("TAXI")),
         _o("서울역 가는 택시 잡아 줘", _app("TAXI", destination="서울역")),
         _o(
@@ -1447,7 +1449,10 @@ DEVICE: dict[str, tuple[Case, ...]] = {
             language="en",
         ),
         _o("Play lo-fi on YouTube", _app("VIDEO", query="lo-fi"), language="en"),
+        _o("Open KakaoMap", _app("MAP_SEARCH"), language="en"),
+        _o("カカオマップを開いて", _app("MAP_SEARCH"), language="ja"),
         _o("タクシー呼んで", _app("TAXI"), language="ja"),
+        _n("로드맵 보여줘"),
         _n("택시 탔어"),
         _n("택시비가 너무 비싸"),
         _n("택시 불러야 하나"),
