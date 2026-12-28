@@ -17,8 +17,9 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
-# 이번 말 → 명령일 수 있으면 True. 늦거나 실패하면 예외 없이 False라 규칙의 결정대로 한다
-IsOrder = Callable[[str], bool]
+# 이번 말 → 명령일 수 있으면 True, 아니면 False. 늦거나 실패하면 예외 없이 None이라 규칙의 결정대로
+# 한다
+IsOrder = Callable[[str], bool | None]
 
 # 문구를 바꾸면 evals/action_plan.py --judge로 다시 잰다
 IS_ORDER = turn_end.Question(
@@ -99,4 +100,9 @@ def order_judge(settings: Settings) -> IsOrder | None:
     """plan에 넘길 판단. 키가 없으면 None이라 규칙만 쓴다."""
     if not settings.opengateway_api_key:
         return None
-    return lambda message: (probability(settings, message) or 0.0) >= THRESHOLD
+
+    def is_order(message: str) -> bool | None:
+        p = probability(settings, message)
+        return None if p is None else p >= THRESHOLD
+
+    return is_order
