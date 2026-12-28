@@ -301,8 +301,9 @@ def test_speech_over_the_answer_is_not_prepared(monkeypatch: pytest.MonkeyPatch)
         (2.5, "…두 번째 질문"),
         (3.5, "두 번째 질문"),
     ]
-    r = talk(monkeypatch, script, [(0.1, True)], early=True, sentence_seconds=2.0)
-    assert [text for _, text in r.answered] == ["첫 질문이야"]
+    r = talk(monkeypatch, script, [(0.1, True)] * 2, early=True, sentence_seconds=2.0)
+    # AI의 말이 끝나는 3.1초 뒤에 확정돼야 답을 만들기 시작한다
+    assert r.answered == [(1.0, "첫 질문이야"), (3.5, "두 번째 질문")]
 
 
 def test_echo_of_the_answer_is_not_prepared(monkeypatch: pytest.MonkeyPatch) -> None:
