@@ -252,26 +252,26 @@ def test_one_flickering_partial_does_not_stop(monkeypatch: pytest.MonkeyPatch) -
     assert cut(monkeypatch, script).interrupted == []
 
 
-def test_turned_off_drops_speech_heard_while_answering_and_answers_what_comes_after(
+def test_turned_off_answers_speech_heard_while_answering_after_playback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """끼어들기가 꺼져 있으면 AI가 답하는 중에 들린 말은 버린다(모아 두지 않는다). 재생이 끝난
-    뒤에 온 새 질문에는 그대로 답한다."""
-    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?"), (15.0, "그래서 어떻게 됐어?")]
+    """끼어들기가 꺼져 있으면 멈추지 않지만, AI가 답하는 중에 들린 말도 재생이 끝나면 답한다.
+    맞장구에는 답하지 않는다."""
+    script = [*partials(NEW["ko"], 2.0), (4.6, "아 진짜?"), (18.0, "그래서 어떻게 됐어?")]
     r = cut(monkeypatch, script, barge_in=False)
     assert r.interrupted == []
-    assert r.answered == [(1.0, ASK["ko"]), (15.0, "그래서 어떻게 됐어?")]
+    assert r.answered == [(1.0, ASK["ko"]), (13.0, NEW["ko"]), (18.0, "그래서 어떻게 됐어?")]
 
 
-def test_speech_that_overlapped_playback_is_dropped_even_if_final_arrives_late(
+def test_speech_that_overlapped_playback_is_answered_when_final_arrives_late(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """끼어들기가 꺼져 있을 때, 재생 중에 시작한 말은 확정 전사가 재생이 다 끝난 뒤에 와도
-    똑같이 버린다 - 기준은 마지막 부분 전사 시각이지 확정이 도착한 시각이 아니다."""
+    """끼어들기가 꺼져 있을 때, 재생 끝자락에 시작한 말은 확정 전사가 재생 뒤에 오면 바로
+    답한다."""
     script = [(12.3, "…아 진짜"), (12.5, "…아 진짜 그랬어"), (16.0, "아 진짜 그랬어")]
     r = cut(monkeypatch, script, barge_in=False)
     assert r.interrupted == []
-    assert r.answered == [(1.0, ASK["ko"])]
+    assert r.answered == [(1.0, ASK["ko"]), (16.0, "아 진짜 그랬어")]
 
 
 def test_urgent_speech_during_playback_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:

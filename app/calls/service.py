@@ -1597,9 +1597,8 @@ class Call:
         self.reply_failures = 0
         # AI가 말하는 중에 들어온 확정 전사. 하던 말을 끊지 않고 모아 뒀다가 끝나면 이어서 답한다
         self._pending_text: str | None = None
-        # 지금 듣는 말이 AI가 답하는 소리 위에서 시작됐는지와 마지막 부분 전사 시각.
-        # 확정은 말이 끝나고 늦게 오므로 첫 부분 전사 때 정한다
-        self._voice_over: bool | None = None
+        # 지금 듣는 말의 부분 전사가 왔는지와 마지막 부분 전사 시각
+        self._voicing = False
         self._voice_to = 0.0
         # 지금 듣는 말의 부분 전사 간격 중 가장 긴 것(초)과 다음 답의 지연 로그에 남길 값 (#218)
         self._partial_gap = 0.0
@@ -2532,8 +2531,9 @@ class Call:
 
         실기기 QA에서 에코·잡음에 AI가 계속 끊겨 자동 끼어들기를 없앴다가(#82), 분명한 새 말에만
         멈추는 끼어들기를 설정(deps.barge_in)으로 되살렸다(#130). 위급한 말에는 설정과 상관없이
-        멈춘다. 멈출지는 _cuts_in이 정하고, 판단 모델(deps.cuts_in)이 있으면 위급하지 않은 말은
-        한 번 더 묻는다(#219).
+        멈춘다. 꺼져 있어도 AI가 말하는 중에 한 말을 버리지 않는다. 버리면 사용자가 같은 말을 다시
+        해야 해 대화가 되지 않는다. 멈출지는 _cuts_in이 정하고, 판단 모델(deps.cuts_in)이 있으면
+        위급하지 않은 말은 한 번 더 묻는다(#219).
 
         AI가 말하는 중이 아닐 때는 "응"도 걸러내지 않는다 - 안부처럼 AI가 방금 물은 말에
         대한 짧은 대답일 수 있다("점심 먹었어?" → "응"). 의미 없는 한마디에도 LLM이
@@ -2546,14 +2546,14 @@ class Call:
             if not heard.final:
                 if text:
                     now = time.perf_counter()
-                    gap = 0.0 if self._voice_over is None else now - self._voice_to
+                    gap = now - self._voice_to if self._voicing else 0.0
                     self._partial_gap = max(self._partial_gap, gap)
                     self._voice_to = now
                     # 비어 있지 않은 부분 전사는 사용자가 말하고 있다는 뜻이다. 침묵 시간을
                     # 초기화해서 말하는 중에 침묵 안내나 종료로 끼어들지 않게 한다
                     self._last_activity = self._voice_to
-                    if self._voice_over is None:
-                        self._voice_over, self._voice_from = self._answering_aloud(), now
+                    if not self._voicing:
+                        self._voicing, self._voice_from = True, now
                     if not (self._echo(text) or self._short_echo(text)):
                         self._talking_until = now + _RESUME_SECONDS
                         self._quiet.clear()
@@ -2564,7 +2564,7 @@ class Call:
             self._quiet.set()
             stt_ms = self._partial_ms()
             began = self._voice_from = self._began()
-            over = self._talked_over()
+            self._voicing = False
             if not text:
                 self._keep_deadline("빈확정")
                 continue
@@ -2577,9 +2577,6 @@ class Call:
                 self._keep_deadline("에코")
                 continue
             verdict = listening_verdict(text, self.language)
-            if over and verdict != "stop" and not self._must_hear(text):
-                logger.info("AI가 말하는 중에 시작된 말을 버린다 sid=%s", self.ticket.sid)
-                continue
             echoed = (self._can_act or self._can_search) and self._short_echo(text)
             if echoed and any(
                 _letters(text) in _letters(notice[self.language]) for notice in (FILLER, LOOKING)
@@ -2594,9 +2591,7 @@ class Call:
                 if early:
                     self._asked = ""
             echoed = echoed and early
-            reacted = verdict == "drop" or (
-                self.deps.barge_in and bool(_REACTION[self.language].fullmatch(_letters(text)))
-            )
+            reacted = verdict == "drop" or bool(_REACTION[self.language].fullmatch(_letters(text)))
             if self._stopped and verdict != "stop":
                 spoken = " ".join(self.spoken)
                 if reacted:
@@ -2653,7 +2648,7 @@ class Call:
         """방금 확정된 말의 부분 전사 간격 중 가장 긴 것과 마지막 부분 전사부터 확정까지. 부분
         전사가 없었으면 비어 있다."""
         gap, self._partial_gap = self._partial_gap, 0.0
-        if self._voice_over is None:
+        if not self._voicing:
             return {}
         since = time.perf_counter() - self._voice_to
         return {"부분간격": round(gap * 1000), "부분뒤확정": round(since * 1000)}
@@ -2666,23 +2661,9 @@ class Call:
         if self._stt_ms:
             self._stt_ms["부분간격"] = longest
 
-    def _answering_aloud(self) -> bool:
-        """답변 소리가 나가는 중인지. 시작 안내 중이거나 답을 만드는 중(FILLER 포함)이면 아니다."""
-        return self._audible and not self._only_filler and self._speaking()
-
-    def _talked_over(self) -> bool:
-        """끼어들기가 꺼져 있을 때, 방금 확정된 말이 AI가 답하는 중에 시작됐는지. 답이 끝난 뒤로도
-        1초 넘게 이어졌으면 질문으로 본다."""
-        over, self._voice_over = self._voice_over, None
-        if self.deps.barge_in or self._cut_in:
-            return False
-        if over is None:
-            return self._answering_aloud()
-        return over and self._voice_to <= self.playing_until + 1.0
-
     def _began(self) -> float:
         """방금 확정된 말이 들리기 시작한 때. 부분 전사가 없었으면 말이 끝났을 때로 어림한다."""
-        if self._voice_over is not None:
+        if self._voicing:
             return self._voice_from
         silence = TURN_END_STT_SILENCE_SECONDS if self.deps.finished else _HOLD_SILENCE_SECONDS
         return time.perf_counter() - silence
