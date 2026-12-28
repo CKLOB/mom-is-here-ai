@@ -487,11 +487,11 @@ DETERGENT = {"kind": "ADD_SHOPPING", "title": "세제"}
 
 
 class Judge:
-    def __init__(self, verdict: bool) -> None:
+    def __init__(self, verdict: bool | None) -> None:
         self.verdict = verdict
         self.asked: list[str] = []
 
-    def __call__(self, message: str) -> bool:
+    def __call__(self, message: str) -> bool | None:
         self.asked.append(message)
         return self.verdict
 
@@ -513,7 +513,7 @@ def test_judge_saves_an_order_the_rules_missed() -> None:
 @pytest.mark.parametrize(
     ("message", "patch"),
     [
-        # 규칙이 이미 명령일 수 있다고 했다
+        # 분명히 시킨 말
         ("우유 장보기에 추가해줘", {}),
         # 분명한 말
         ("안녕", {}),
@@ -552,6 +552,47 @@ def test_judge_is_asked_when_any_part_is_unclear(message: str) -> None:
     plan(req(message), Model(), judge)
 
     assert judge.asked == [message]
+
+
+@pytest.mark.parametrize("message", ["월급 들어왔어", "그냥 심심해서 전화했어", "お腹すいた"])
+def test_small_talk_skips_the_slow_model(message: str) -> None:
+    """규칙이 모델로 보내던 말이다. 판단이 아니라고 하면 모델을 기다리지 않는다."""
+    judge, model = Judge(False), Model()
+
+    assert plan(req(message), model, judge).commands == []
+    assert judge.asked == [message] and model.calls == []
+
+
+@pytest.mark.parametrize("verdict", [True, None])
+def test_doubtful_order_reaches_the_model_unless_the_judge_says_no(verdict: bool | None) -> None:
+    """판단이 늦거나 실패하면(None) 규칙대로 모델에 묻는다. 시킨 일을 놓치지 않는다."""
+    model = Model({"kind": "CHECK_SHOPPING", "title": "우유"})
+
+    assert plan(req("우유 샀어"), model, Judge(verdict)).commands
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "patch"),
+    [
+        ("우유 샀어", {"pending": PENDING}),
+        (
+            "세 시",
+            {
+                "history": [
+                    {"role": "user", "content": "내일 미용실 일정 넣어줘"},
+                    {"role": "assistant", "content": "몇 시로 넣을까?"},
+                ]
+            },
+        ),
+    ],
+)
+def test_answers_to_our_question_are_not_judged(message: str, patch: dict[str, Any]) -> None:
+    judge = Judge(False)
+
+    plan(req(message, **patch), Model(), judge)
+
+    assert judge.asked == []
 
 
 def test_truncation_is_told() -> None:

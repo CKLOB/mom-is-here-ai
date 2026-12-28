@@ -52,6 +52,7 @@ from app.actions.orders import (
     asks_to_mark,
     hesitates,
     is_clear,
+    is_clear_order,
     list_order,
     may_be_order,
     only_canceled,
@@ -985,6 +986,23 @@ def is_unsure(req: PlanRequest, groups: Groups = NO_GROUPS) -> bool:
     )
 
 
+def is_doubtful(req: PlanRequest, groups: Groups = NO_GROUPS) -> bool:
+    """규칙이 모델로 보내지만 "월급 들어왔어"처럼 명령이 아닐 수 있어 먼저 판단 모델에 물을 말인지.
+
+    모델은 1~2초가 걸려 통화의 답이 그만큼 늦는다. 분명히 시킨 말, 앞말에 이어지는 말, 켠 묶음의
+    말은 판단이 놓칠 수 있어 묻지 않고 모델로 보낸다."""
+    return (
+        by_rule(req, groups) is None
+        and not req.pending
+        and not is_asking(req.history)
+        and not _follow_up(req, groups)
+        and not corrected(req, groups)
+        and not is_clear_order(req.message)
+        and not list_order(req.message)
+        and not may_be_more(req.message, groups)
+    )
+
+
 def _prompt(req: PlanRequest, now: dt.datetime, note: str = "", *, longest: int = _MAX_TURN) -> str:
     history = "\n".join(
         f"사용자: {t.content[:longest]}" if t.role == "user" else f"AI: {t.content[:_MAX_TURN]}"
@@ -1123,8 +1141,11 @@ def plan(
     것으로 다룬다.
     """
     decided = by_rule(req, groups)
-    if decided == [] and is_order and is_unsure(req, groups) and is_order(req.message):
-        decided = None
+    if is_order and decided == [] and is_unsure(req, groups):
+        if is_order(req.message):
+            decided = None
+    elif is_order and is_doubtful(req, groups) and is_order(req.message) is False:
+        decided = []
     if decided is not None:
         return PlanResponse(commands=decided)
     now = req.now.astimezone(_KST)
