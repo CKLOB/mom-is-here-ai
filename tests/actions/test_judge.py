@@ -87,9 +87,9 @@ def test_failure_follows_the_rules_without_leaking(
     assert is_order is not None
 
     serve(status=500)
-    assert not is_order(SAID)
+    assert is_order(SAID) is None
     serve(1.5)
-    assert not is_order(SAID)
+    assert is_order(SAID) is None
 
     assert "HTTP 500" in caplog.text
     assert SAID not in caplog.text and "secret-key" not in caplog.text
